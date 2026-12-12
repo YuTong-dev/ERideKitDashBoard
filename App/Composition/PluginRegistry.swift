@@ -5,6 +5,7 @@ import Foundation
 import PluginBatteryANTBMS
 import PluginBatteryDalyBMS
 import PluginBatteryJKBMS
+import PluginControllerAPT
 import PluginControllerFarDriver
 import PluginControllerLingbo
 import PluginDisplayNinebot
@@ -59,6 +60,7 @@ enum PluginRegistry {
         OpenCastDisplayPlugin.settingsDescriptor,
         LingboControllerDriver.settingsDescriptor,
         FarDriverControllerDriver.settingsDescriptor,
+        APTControllerDriver.settingsDescriptor,
         JKBMSDriver.settingsDescriptor,
         ANTBMSDriver.settingsDescriptor,
         DalyBMSDriver.settingsDescriptor
@@ -229,6 +231,12 @@ enum PluginRegistry {
                 config: config,
                 circumferenceMeters: profile.calibration.circumferenceMeters
             )
+        case APTControllerDriver.pluginID:
+            let config = APTVehicleConfig.decode(from: profile, pluginID: APTControllerDriver.pluginID)
+            return APTControllerDriver(
+                config: config,
+                circumferenceMeters: profile.calibration.circumferenceMeters
+            )
         default:
             return nil
         }
@@ -336,6 +344,8 @@ enum PluginRegistry {
             return LingboVehicleConfig().encodedData()
         case FarDriverControllerDriver.pluginID:
             return FarDriverVehicleConfig().encodedData()
+        case APTControllerDriver.pluginID:
+            return APTVehicleConfig().encodedData()
         case JKBMSDriver.pluginID:
             return JKBMSConfig().encodedData()
         case ANTBMSDriver.pluginID:

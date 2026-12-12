@@ -257,6 +257,7 @@ private struct MockControllerDriver: MotorControllerDriver {
         observations: [TelemetryObservation] = [],
         defaultPollIntervalMs: Int = 100,
         nextPollIntervalMs: Int = 100,
+        writeCharacteristicUUIDs: [String] = ["FFF2"],
         pollHandler: (@Sendable (Double?, Double?, TimeInterval) -> (command: Data, suggestedIntervalMs: Int)?)? = nil
     ) {
         self.linkProfile = BLELinkProfile(
@@ -264,7 +265,7 @@ private struct MockControllerDriver: MotorControllerDriver {
             pluginID: "plugin.controller.mock",
             serviceUUIDs: ["FFF0"],
             notifyCharacteristicUUIDs: ["FFF1"],
-            writeCharacteristicUUIDs: ["FFF2"],
+            writeCharacteristicUUIDs: writeCharacteristicUUIDs,
             isAlwaysPowered: isAlwaysPowered
         )
         self.confidenceMap = confidenceMap
@@ -1449,5 +1450,86 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         await fulfillment(of: [nudgedConnectExp], timeout: 1.5)
         XCTAssertTrue(client2.state.isConnected)
         client2.stop()
+    }
+
+    func testGenericControllerClientDelegatesMultiWriteUUIDResolutionToSession() async throws {
+        // 1. Multi-write-UUID driver delegates resolution (charUUID == nil) to BLELinkSession
+        let broker = MockBLERadioBroker()
+        let ctrlID = UUID()
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(id: ctrlID, name: "MultiCharCtrl", rssi: -45, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+
+        let connectedExp = expectation(description: "multi-char connected")
+        let didFulfillMulti = LockedState(false)
+        let driver = MockControllerDriver(
+            confidenceMap: [ctrlID: 90],
+            writeCharacteristicUUIDs: ["FFE2", "FFE1", "FF02"]
+        )
+        let client = GenericControllerClient(
+            driver: driver,
+            broker: broker,
+            bindBrokerDiscovery: false
+        )
+        client.onStateChanged = { state in
+            if case .connected = state {
+                didFulfillMulti.withLock { done in
+                    if !done {
+                        done = true
+                        connectedExp.fulfill()
+                    }
+                }
+            }
+        }
+
+        client.start()
+        await fulfillment(of: [connectedExp], timeout: 2.0)
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let session = try XCTUnwrap(broker.currentSession(for: .controller))
+        XCTAssertFalse(session.writtenPayloads.isEmpty)
+        XCTAssertTrue(
+            session.writtenPayloads.allSatisfy { $0.charUUID == nil },
+            "Multi-write-UUID drivers must pass nil so BLELinkSession resolves the first discovered write characteristic"
+        )
+        client.stop()
+
+        // 2. Single-write-UUID driver preserves explicit write UUID behavior
+        let singleBroker = MockBLERadioBroker()
+        let singleID = UUID()
+        singleBroker.setDiscovered([
+            BLEDiscoveredPeripheral(id: singleID, name: "SingleCharCtrl", rssi: -45, advertisedServiceUUIDs: ["FFF0"])
+        ], notify: false)
+
+        let singleExp = expectation(description: "single-char connected")
+        let didFulfillSingle = LockedState(false)
+        let singleDriver = MockControllerDriver(
+            confidenceMap: [singleID: 90],
+            writeCharacteristicUUIDs: ["FFF2"]
+        )
+        let singleClient = GenericControllerClient(
+            driver: singleDriver,
+            broker: singleBroker,
+            bindBrokerDiscovery: false
+        )
+        singleClient.onStateChanged = { state in
+            if case .connected = state {
+                didFulfillSingle.withLock { done in
+                    if !done {
+                        done = true
+                        singleExp.fulfill()
+                    }
+                }
+            }
+        }
+
+        singleClient.start()
+        await fulfillment(of: [singleExp], timeout: 2.0)
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let singleSession = try XCTUnwrap(singleBroker.currentSession(for: .controller))
+        XCTAssertFalse(singleSession.writtenPayloads.isEmpty)
+        XCTAssertTrue(singleSession.writtenPayloads.allSatisfy { $0.charUUID == "FFF2" })
+        singleClient.stop()
     }
 }

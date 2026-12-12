@@ -528,7 +528,9 @@ public final class GenericControllerClient: @unchecked Sendable {
     private func sendCommand(_ data: Data) {
         guard let session else { return }
         do {
-            try session.write(data, auditFrame: data, to: driver.linkProfile.writeCharacteristicUUIDs.first)
+            let writeUUIDs = driver.linkProfile.writeCharacteristicUUIDs
+            let targetUUID = writeUUIDs.count == 1 ? writeUUIDs.first : nil
+            try session.write(data, auditFrame: data, to: targetUUID)
         } catch {
             emitLog("控制器指令发送失败: \(error.localizedDescription)")
         }

@@ -331,4 +331,132 @@ final class BLEWriteQueueTests: XCTestCase {
         }
         wait(for: [exp], timeout: 2.0)
     }
+
+    func testBLELinkSessionSelectsWritableWriteCharacteristicOverNonWritablePriority() {
+        let discovered: [String: [String]] = [
+            "FFE0": ["FFE1", "FFE2"],
+            "FFF0": ["FFF1", "FFF2"]
+        ]
+        let preferred = ["FFE2", "FFE1", "FFF2", "FFF1"]
+
+        // Non-writable FFE2 alongside writable FFE1 -> skips FFE2 and selects writable FFE1
+        let resolvedShared = BLELinkSession.selectWriteCharacteristicUUID(
+            explicit: nil,
+            discoveredMap: discovered,
+            writableUUIDs: ["FFE1", "FFF2"],
+            preferredWriteUUIDs: preferred
+        )
+        XCTAssertEqual(resolvedShared, "FFE1")
+
+        // Split board where FFE2 is writable -> selects highest-priority writable FFE2
+        let resolvedSplit = BLELinkSession.selectWriteCharacteristicUUID(
+            explicit: nil,
+            discoveredMap: discovered,
+            writableUUIDs: ["FFE2"],
+            preferredWriteUUIDs: preferred
+        )
+        XCTAssertEqual(resolvedSplit, "FFE2")
+
+        // Empty writable metadata falls back cleanly to priority order
+        let resolvedFallback = BLELinkSession.selectWriteCharacteristicUUID(
+            explicit: nil,
+            discoveredMap: discovered,
+            writableUUIDs: [],
+            preferredWriteUUIDs: preferred
+        )
+        XCTAssertEqual(resolvedFallback, "FFE2")
+
+        // Explicit UUID selection preserved
+        let resolvedExplicit = BLELinkSession.selectWriteCharacteristicUUID(
+            explicit: "FFF2",
+            discoveredMap: discovered,
+            writableUUIDs: ["FFE1", "FFF2"],
+            preferredWriteUUIDs: preferred
+        )
+        XCTAssertEqual(resolvedExplicit, "FFF2")
+    }
+
+    func testBLELinkSessionScopesSilentWriteInboundResetByService() {
+        // 1. Dual-service board (FFE0 UART + FFF0 aux): FFF1 traffic must NOT cancel FFE2's silent-write flip
+        let dualServices: [String: [String]] = [
+            "FFE0": ["FFE1", "FFE2"],
+            "FFF0": ["FFF1", "FFF2"]
+        ]
+        let dualSubscribed: Set<String> = ["FFE1", "FFF1"]
+        let dualMonitors = ["FFE2", "FFF2"]
+
+        XCTAssertEqual(
+            BLELinkSession.writeMonitorKeysAffectedByInbound(
+                characteristicUUID: "FFF1",
+                characteristicKeysByService: dualServices,
+                subscribedNotifyUUIDs: dualSubscribed,
+                writeMonitorKeys: dualMonitors
+            ),
+            ["FFF2"]
+        )
+        XCTAssertEqual(
+            BLELinkSession.writeMonitorKeysAffectedByInbound(
+                characteristicUUID: "0000FFE1-0000-1000-8000-00805F9B34FB",
+                characteristicKeysByService: dualServices,
+                subscribedNotifyUUIDs: dualSubscribed,
+                writeMonitorKeys: dualMonitors
+            ),
+            ["FFE2"]
+        )
+
+        // 2. Dual-service board where auxiliary FFF0 is notify-only (no FFF2): FFF1 traffic still must NOT cancel FFE2
+        let auxNotifyOnly: [String: [String]] = [
+            "FFE0": ["FFE1", "FFE2"],
+            "FFF0": ["FFF1"]
+        ]
+        XCTAssertEqual(
+            BLELinkSession.writeMonitorKeysAffectedByInbound(
+                characteristicUUID: "FFF1",
+                characteristicKeysByService: auxNotifyOnly,
+                subscribedNotifyUUIDs: ["FFE1", "FFF1"],
+                writeMonitorKeys: ["FFE2"]
+            ),
+            []
+        )
+
+        // 3. Reversed FFE0 (FFE1 write, FFE2 notify): FFE2 inbound cancels FFE1's monitor
+        let reversedFFE0: [String: [String]] = [
+            "FFE0": ["FFE1", "FFE2"]
+        ]
+        XCTAssertEqual(
+            BLELinkSession.writeMonitorKeysAffectedByInbound(
+                characteristicUUID: "FFE2",
+                characteristicKeysByService: reversedFFE0,
+                subscribedNotifyUUIDs: ["FFE2"],
+                writeMonitorKeys: ["FFE1"]
+            ),
+            ["FFE1"]
+        )
+
+        // 4. Split TX/RX services (FFE0 notify-only, FFE5 write-only): FFE1 inbound clears FFE9 fallback
+        let splitTxRx: [String: [String]] = [
+            "FFE0": ["FFE1"],
+            "FFE5": ["FFE9"]
+        ]
+        XCTAssertEqual(
+            BLELinkSession.writeMonitorKeysAffectedByInbound(
+                characteristicUUID: "FFE1",
+                characteristicKeysByService: splitTxRx,
+                subscribedNotifyUUIDs: ["FFE1"],
+                writeMonitorKeys: ["FFE9"]
+            ),
+            ["FFE9"]
+        )
+
+        // 5. Unknown service metadata preserves legacy fallback (clears all monitors)
+        XCTAssertEqual(
+            BLELinkSession.writeMonitorKeysAffectedByInbound(
+                characteristicUUID: "FFE1",
+                characteristicKeysByService: [:],
+                subscribedNotifyUUIDs: [],
+                writeMonitorKeys: ["FFE2", "FFF2"]
+            ),
+            ["FFE2", "FFF2"]
+        )
+    }
 }
