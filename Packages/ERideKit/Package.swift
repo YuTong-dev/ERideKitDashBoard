@@ -28,6 +28,7 @@ let package = Package(
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -121,6 +122,10 @@ let package = Package(
         ),
         .target(
             name: "PluginControllerLingbo",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerYanxin",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -226,6 +231,10 @@ let package = Package(
         .testTarget(
             name: "PluginControllerLingboTests",
             dependencies: ["PluginControllerLingbo", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerYanxinTests",
+            dependencies: ["PluginControllerYanxin", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginVehicleNinebotTests",
