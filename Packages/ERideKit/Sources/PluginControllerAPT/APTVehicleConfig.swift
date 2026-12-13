@@ -103,6 +103,18 @@ public enum APTCharacteristicPreset: String, Codable, CaseIterable, Equatable, S
             return [APTProtocol.fe40WriteCharacteristicUUIDString]
         }
     }
+
+    public var additionalChannels: [BLEGATTChannel] {
+        switch self {
+        case .auto:
+            return APTProtocol.autoAdditionalChannels
+        case .ffe0SplitFFE2, .ffe0SharedFFE1,
+             .ff00SplitFF02, .ff00SharedFF01,
+             .fff0SplitFFF2, .fff0SharedFFF1,
+             .fe400001:
+            return []
+        }
+    }
 }
 
 /// Per-vehicle configuration persisted under `VehicleProfile.pluginConfigs[APTControllerDriver.pluginID]`.

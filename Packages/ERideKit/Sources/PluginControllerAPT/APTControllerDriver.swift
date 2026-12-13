@@ -24,8 +24,10 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
     public static let excludedNameKeywords: [String] = [
         "NINEBOT", "SEGWAY", "YUANQU", "FARDRIVER", "FARD", "CONTROLDM",
         "LINGBO", "LBMC", "SUNIU", "速牛", "HW_", "HOBBYWING", "好盈",
+        "VITMC", "BLE_VIT", "YANXIN", "雁鑫", "BST", "SPD",
         "ANT@", "ANT-", "ANT_", "ANTBMS", "ANTBLE", "JK-", "JK_", "JIKONG",
         "JBD", "DALY", "DL-", "DL_", "DLBMS",
+        "XIAOHA", "LANBAO", "LUXING", "TIANPOWER", "YANYANG",
         "HBB", "LEDDMX", "APPLE", "AIRPOD"
     ]
 
@@ -34,18 +36,54 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
     )
 
     public static let acceptedNotifyUUIDSet: Set<String> = Set(
-        APTProtocol.preferredNotifyUUIDs.map { $0.uppercased() }
+        (APTProtocol.preferredNotifyUUIDs + APTProtocol.autoAdditionalChannels.map(\.notifyCharacteristicUUID))
+            .map { $0.uppercased() }
     )
 
     public static let maxTrackedNotifyStreams: Int = 8
 
-    /// Timing windows calibrated alongside `silentWriteFlipTimeoutSeconds = 0.65` so `.auto` tests
-    /// BOTH BLE write modes (`.withoutResponse` and `.withResponse`) inside each probe tier and
-    /// reaches all 4 variants well inside `GenericControllerClient`'s default 6.0s watchdog
-    /// (`1.45s` A8 with `0.75s` init retry -> `1.30s` V5 -> `1.30s` V6 -> `1.30s` AUSI -> wrap at `5.35s`).
-    public static let autoA8WindowSeconds: TimeInterval = 1.45
-    public static let a8InitRetrySeconds: TimeInterval = 0.75
-    public static let binaryTierWindowSeconds: TimeInterval = 1.30
+    /// Comfortable per-tier probe windows backed by `GenericControllerClient`'s
+    /// `extraHandshakeGraceSeconds` and `minimumWriteModeProbeSeconds` foundation hooks:
+    /// Pass 1 probes A8 (`2.4s`, init retry at `1.4s`) -> V5 (`1.8s`) -> V6 (`1.8s`) -> AUSI (`1.8s`)
+    /// (`7.8s` total) before write-mode flip (`8.3s`) restarts cleanly from A8 in the alternate write mode.
+    public static let autoA8WindowSeconds: TimeInterval = 2.4
+    public static let a8InitRetrySeconds: TimeInterval = 1.4
+    public static let binaryTierWindowSeconds: TimeInterval = 1.8
+
+    public static func minimumWriteModeProbeSeconds(for mode: APTProtocolMode) -> TimeInterval {
+        switch mode {
+        case .auto:
+            return autoA8WindowSeconds + (3.0 * binaryTierWindowSeconds) + 0.5
+        case .a8, .legacy, .ausi:
+            return 0
+        }
+    }
+
+    public static func extraHandshakeGraceSeconds(for mode: APTProtocolMode) -> TimeInterval {
+        switch mode {
+        case .auto:
+            return 2.0 * minimumWriteModeProbeSeconds(for: .auto)
+        case .a8:
+            return 2.5
+        case .legacy:
+            return 3.5
+        case .ausi:
+            return 4.5
+        }
+    }
+
+    public static func silentWriteFlipTimeoutSeconds(for mode: APTProtocolMode) -> TimeInterval {
+        switch mode {
+        case .auto:
+            return minimumWriteModeProbeSeconds(for: .auto)
+        case .a8:
+            return autoA8WindowSeconds + 0.1
+        case .legacy:
+            return (2.0 * binaryTierWindowSeconds) + 0.2
+        case .ausi:
+            return (3.0 * binaryTierWindowSeconds) + 0.1
+        }
+    }
 
     private struct BinaryPollTier: Sendable {
         let variant: APTProtocolVariant
@@ -65,6 +103,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         var lockedNotifyCharacteristicUUID: String?
         var retiredValidFrames: Int = 0
         var retiredDroppedBytes: Int = 0
+        var retiredChecksumErrors: Int = 0
         var binaryTiers: [BinaryPollTier] = []
         var autoTryingA8: Bool = true
         var activeTierIndex: Int = 0
@@ -122,6 +161,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             for (key, stream) in notifyStreams where key != normalizedChar {
                 retiredValidFrames += stream.a8Accumulator.validFrames + stream.legacyAccumulator.validFrames
                 retiredDroppedBytes += stream.a8Accumulator.droppedBytes + stream.legacyAccumulator.droppedBytes
+                retiredChecksumErrors += stream.a8Accumulator.checksumErrors
             }
             if let kept = notifyStreams[normalizedChar] {
                 notifyStreams = [normalizedChar: kept]
@@ -145,19 +185,27 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         }
 
         func totalFrameStats() -> (validFrames: Int, droppedBytes: Int) {
+            let summary = totalSummaryStats()
+            return (summary.validFrames, summary.droppedBytes)
+        }
+
+        func totalSummaryStats() -> (validFrames: Int, droppedBytes: Int, checksumErrors: Int) {
             var valid = retiredValidFrames
             var dropped = retiredDroppedBytes
+            var checksumErrs = retiredChecksumErrors
             for stream in notifyStreams.values {
                 valid += stream.a8Accumulator.validFrames + stream.legacyAccumulator.validFrames
                 dropped += stream.a8Accumulator.droppedBytes + stream.legacyAccumulator.droppedBytes
+                checksumErrs += stream.a8Accumulator.checksumErrors
             }
-            return (valid, dropped)
+            return (valid, dropped, checksumErrs)
         }
 
         mutating func resetNotifyStreamsAndLock() {
             for stream in notifyStreams.values {
                 retiredValidFrames += stream.a8Accumulator.validFrames + stream.legacyAccumulator.validFrames
                 retiredDroppedBytes += stream.a8Accumulator.droppedBytes + stream.legacyAccumulator.droppedBytes
+                retiredChecksumErrors += stream.a8Accumulator.checksumErrors
             }
             notifyStreams.removeAll(keepingCapacity: true)
             lockedNotifyCharacteristicUUID = nil
@@ -190,6 +238,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
     private let lock = NSLock()
     private var config: APTVehicleConfig
     private var circumferenceMeters: Double
+    private var gearRatio: Double
+    private var speedCalibrationFactor: Double
     private var session = SessionState()
 
     public init(
@@ -198,6 +248,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
     ) {
         self.config = config
         self.circumferenceMeters = Self.clampCircumference(circumferenceMeters)
+        self.gearRatio = Self.clampGearRatio(config.gearRatio)
+        self.speedCalibrationFactor = Self.clampSpeedCalibrationFactor(config.speedCalibrationFactor)
         self.session.resetForSession(mode: config.protocolMode)
     }
 
@@ -220,6 +272,35 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
     public var frameStats: (validFrames: Int, droppedBytes: Int) {
         lock.withLock { session.totalFrameStats() }
     }
+
+    public var checksumErrorCount: Int {
+        lock.withLock { session.totalSummaryStats().checksumErrors }
+    }
+
+    public var capabilities: ControllerCapabilityProfile {
+        ControllerCapabilityProfile(
+            supportsAutoParamSync: false,
+            usesPolePairsForSpeed: false,
+            usesWheelGeometryForSpeed: true,
+            supportsSpeedCalibrationFactor: true,
+            passwordPolicy: .none,
+            usesRandomAddressPerBoot: true,
+            supportsAdaptivePolling: false,
+            supportsProtocolModeSelection: true
+        )
+    }
+
+    public var extraHandshakeGraceSeconds: TimeInterval {
+        let mode = lock.withLock { config.protocolMode }
+        return Self.extraHandshakeGraceSeconds(for: mode)
+    }
+
+    public var minimumWriteModeProbeSeconds: TimeInterval {
+        let mode = lock.withLock { config.protocolMode }
+        return Self.minimumWriteModeProbeSeconds(for: mode)
+    }
+
+    public var supportsWriteModeAutoFlip: Bool { true }
 
     public var defaultPollIntervalMs: Int {
         lock.withLock { () -> Int in
@@ -257,7 +338,10 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             isAlwaysPowered: cfg.isAlwaysPowered,
             gattSettleDelaySeconds: 0.1,
             requiresUnfilteredForegroundScan: true,
-            silentWriteFlipTimeoutSeconds: 0.65
+            silentWriteFlipTimeoutSeconds: Self.silentWriteFlipTimeoutSeconds(for: cfg.protocolMode),
+            additionalChannels: preset.additionalChannels,
+            allowGenericEndpointFallback: true,
+            usesRandomAddressPerBoot: true
         )
     }
 
@@ -344,13 +428,23 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
     // MARK: - MotorControllerDriver Lifecycle
 
     public func configure(profile: VehicleProfile) {
+        configure(profile: profile, secret: nil)
+    }
+
+    public func configure(profile: VehicleProfile, secret: String?) {
+        _ = secret
         let decoded = APTVehicleConfig.decode(from: profile, pluginID: pluginID)
         let clampedCirc = Self.clampCircumference(profile.calibration.circumferenceMeters)
+        let resolvedGearRatio = Self.resolveGearRatio(calibration: profile.calibration, config: decoded)
+        let resolvedSpeedFactor = Self.resolveSpeedCalibrationFactor(calibration: profile.calibration, config: decoded)
+
         lock.withLock {
             let modeChanged = self.config.protocolMode != decoded.protocolMode
             let presetChanged = self.config.characteristicPreset != decoded.characteristicPreset
             self.config = decoded
             self.circumferenceMeters = clampedCirc
+            self.gearRatio = resolvedGearRatio
+            self.speedCalibrationFactor = resolvedSpeedFactor
             if modeChanged {
                 self.session.resetForSession(mode: decoded.protocolMode)
             } else {
@@ -361,12 +455,76 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
                     latest.speedKmh = APTProtocol.computeSpeedKmh(
                         rawRpm: latest.rawRpm,
                         circumferenceMeters: clampedCirc,
-                        gearRatio: decoded.gearRatio,
-                        speedCalibrationFactor: decoded.speedCalibrationFactor
+                        gearRatio: resolvedGearRatio,
+                        speedCalibrationFactor: resolvedSpeedFactor
                     )
                     self.session.latestTelemetry = latest
                 }
             }
+        }
+    }
+
+    public func requiresSessionReconnect(
+        from oldProfile: VehicleProfile,
+        oldSecret: String?,
+        to newProfile: VehicleProfile,
+        newSecret: String?
+    ) -> Bool {
+        if oldSecret != newSecret { return true }
+        if oldProfile.controllerPluginID != newProfile.controllerPluginID { return true }
+        let oldCfg = APTVehicleConfig.decode(from: oldProfile, pluginID: pluginID)
+        let newCfg = APTVehicleConfig.decode(from: newProfile, pluginID: pluginID)
+        if oldCfg.protocolMode != newCfg.protocolMode { return true }
+        if oldCfg.characteristicPreset != newCfg.characteristicPreset { return true }
+        return false
+    }
+
+    public func recomputeDerivedObservationIfPossible(
+        timestamp: Date,
+        uptime: TimeInterval
+    ) -> TelemetryObservation? {
+        let origin = TelemetryOrigin(domain: .controller, pluginID: pluginID, displayLabel: displayName)
+        return lock.withLock { () -> TelemetryObservation? in
+            guard var latest = session.latestTelemetry else {
+                return nil
+            }
+            latest.speedKmh = APTProtocol.computeSpeedKmh(
+                rawRpm: latest.rawRpm,
+                circumferenceMeters: circumferenceMeters,
+                gearRatio: gearRatio,
+                speedCalibrationFactor: speedCalibrationFactor
+            )
+            latest.updatedAt = timestamp.timeIntervalSince1970
+            latest.uptime = uptime
+            session.latestTelemetry = latest
+            return makeObservationLocked(
+                telemetry: latest,
+                origin: origin,
+                config: config,
+                timestamp: timestamp,
+                uptime: uptime
+            )
+        }
+    }
+
+    public func onWriteModeFlipped(uptime: TimeInterval) -> [ControllerOutboundFrame] {
+        let safeUptime: TimeInterval? = uptime.isFinite ? uptime : nil
+        return lock.withLock { () -> [ControllerOutboundFrame] in
+            let mode = config.protocolMode
+            if !session.tierLocked {
+                if mode == .auto {
+                    session.autoTryingA8 = true
+                }
+                session.activeTierIndex = 0
+                session.confirmedA8Layout = nil
+                session.confirmedA8FrameCount = 0
+                session.consecutiveA8LayoutMisses = 0
+                session.resetA8Streams()
+                session.resetLegacyStreams()
+            }
+            session.tierStartedUptime = safeUptime
+            session.a8InitRetried = false
+            return initialHandshakeFramesLocked(mode: mode)
         }
     }
 
@@ -383,6 +541,12 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         }
     }
 
+    public func initialHandshakeFrames() -> [ControllerOutboundFrame] {
+        lock.withLock { () -> [ControllerOutboundFrame] in
+            initialHandshakeFramesLocked(mode: config.protocolMode)
+        }
+    }
+
     public func pollCommand(
         speedKmh: Double?,
         powerWatts: Double?,
@@ -391,57 +555,151 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         _ = speedKmh
         _ = powerWatts
         return lock.withLock { () -> (command: Data, suggestedIntervalMs: Int)? in
-            let mode = config.protocolMode
-            if session.tierStartedUptime == nil {
-                session.tierStartedUptime = nowUptime
-            }
-            let started = session.tierStartedUptime ?? nowUptime
-            let elapsed = max(0, nowUptime - started)
-
-            if session.usesA8(mode: mode) {
-                if mode == .auto && !session.tierLocked && elapsed >= Self.autoA8WindowSeconds {
-                    session.autoTryingA8 = false
-                    session.activeTierIndex = 0
-                    session.tierStartedUptime = nowUptime
-                    session.resetLegacyStreams()
-                    guard let tier = session.binaryTiers.first else {
-                        return (command: APTProtocol.cmdRealtimeV5, suggestedIntervalMs: APTProtocol.legacyV5PollIntervalMs)
-                    }
-                    return (command: tier.command, suggestedIntervalMs: tier.intervalMs)
-                }
-
-                if !session.tierLocked && !session.a8InitRetried && elapsed >= Self.a8InitRetrySeconds {
-                    session.a8InitRetried = true
-                    return (command: APTProtocol.a8InitPacket, suggestedIntervalMs: APTProtocol.a8InitDelayMs)
-                }
-
-                return (command: APTProtocol.a8RealtimePacket, suggestedIntervalMs: APTProtocol.a8PollIntervalMs)
-            }
-
-            if !session.tierLocked && session.binaryTiers.count > 1 && elapsed >= Self.binaryTierWindowSeconds {
-                if mode == .auto && session.activeTierIndex + 1 >= session.binaryTiers.count {
-                    session.autoTryingA8 = true
-                    session.activeTierIndex = 0
-                    session.tierStartedUptime = nowUptime
-                    session.a8InitRetried = false
-                    session.confirmedA8Layout = nil
-                    session.confirmedA8FrameCount = 0
-                    session.consecutiveA8LayoutMisses = 0
-                    session.resetA8Streams()
-                    return (command: APTProtocol.a8InitPacket, suggestedIntervalMs: APTProtocol.a8InitDelayMs)
-                }
-                session.activeTierIndex = (session.activeTierIndex + 1) % session.binaryTiers.count
-                session.tierStartedUptime = nowUptime
-                session.resetLegacyStreams()
-            }
-
-            guard !session.binaryTiers.isEmpty else {
-                return (command: APTProtocol.cmdRealtimeV5, suggestedIntervalMs: APTProtocol.legacyV5PollIntervalMs)
-            }
-            let tierIdx = min(session.activeTierIndex, session.binaryTiers.count - 1)
-            let tier = session.binaryTiers[tierIdx]
-            return (command: tier.command, suggestedIntervalMs: tier.intervalMs)
+            let plan = evaluatePollLocked(nowUptime: nowUptime, includeFollowupRealtimeAfterInit: false)
+            guard let first = plan.frames.first else { return nil }
+            let interval = plan.nextPollIntervalMs ?? APTProtocol.legacyV5PollIntervalMs
+            return (command: first.data, suggestedIntervalMs: interval)
         }
+    }
+
+    public func nextPollPlan(
+        speedKmh: Double?,
+        powerWatts: Double?,
+        nowUptime: TimeInterval,
+        connectedAtUptime: TimeInterval,
+        lastRealtimeUptime: TimeInterval?,
+        lastWriteUptime: TimeInterval?
+    ) -> ControllerTickPlan {
+        _ = speedKmh
+        _ = powerWatts
+        _ = connectedAtUptime
+        _ = lastRealtimeUptime
+        _ = lastWriteUptime
+        return lock.withLock { () -> ControllerTickPlan in
+            evaluatePollLocked(nowUptime: nowUptime, includeFollowupRealtimeAfterInit: true)
+        }
+    }
+
+    private func initialHandshakeFramesLocked(mode: APTProtocolMode) -> [ControllerOutboundFrame] {
+        if session.usesA8(mode: mode) {
+            return [
+                ControllerOutboundFrame(data: APTProtocol.a8InitPacket, delayAfterMs: APTProtocol.a8InitDelayMs),
+                ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)
+            ]
+        }
+        guard !session.binaryTiers.isEmpty else {
+            return [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)]
+        }
+        let tierIdx = min(session.activeTierIndex, session.binaryTiers.count - 1)
+        return [ControllerOutboundFrame(data: session.binaryTiers[tierIdx].command, delayAfterMs: 0)]
+    }
+
+    private func evaluatePollLocked(
+        nowUptime: TimeInterval,
+        includeFollowupRealtimeAfterInit: Bool
+    ) -> ControllerTickPlan {
+        let mode = config.protocolMode
+        let safeNow = nowUptime.isFinite ? nowUptime : 0
+        if session.tierStartedUptime == nil {
+            session.tierStartedUptime = safeNow
+        }
+        let started = session.tierStartedUptime ?? safeNow
+        let rawElapsed = safeNow - started
+        let elapsed = (rawElapsed.isFinite && rawElapsed > 0) ? rawElapsed : 0
+
+        if session.usesA8(mode: mode) {
+            if mode == .auto && !session.tierLocked && elapsed >= Self.autoA8WindowSeconds {
+                session.autoTryingA8 = false
+                session.activeTierIndex = 0
+                session.tierStartedUptime = safeNow
+                session.resetLegacyStreams()
+                guard let tier = session.binaryTiers.first else {
+                    return ControllerTickPlan(
+                        frames: [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)],
+                        nextPollIntervalMs: APTProtocol.legacyV5PollIntervalMs,
+                        diagnosticMessage: "APT 自动探测：A8 无响应，切换至旧版协议 \(APTProtocolVariant.legacyV5.displayLabel)"
+                    )
+                }
+                return ControllerTickPlan(
+                    frames: [ControllerOutboundFrame(data: tier.command, delayAfterMs: 0)],
+                    nextPollIntervalMs: tier.intervalMs,
+                    diagnosticMessage: "APT 自动探测：A8 无响应，切换至旧版协议 \(tier.variant.displayLabel)"
+                )
+            }
+
+            if !session.tierLocked && !session.a8InitRetried && elapsed >= Self.a8InitRetrySeconds {
+                session.a8InitRetried = true
+                if includeFollowupRealtimeAfterInit {
+                    return ControllerTickPlan(
+                        frames: [
+                            ControllerOutboundFrame(data: APTProtocol.a8InitPacket, delayAfterMs: APTProtocol.a8InitDelayMs),
+                            ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)
+                        ],
+                        nextPollIntervalMs: APTProtocol.a8PollIntervalMs,
+                        diagnosticMessage: "APT A8 握手未收到回复，重发初始化帧"
+                    )
+                }
+                return ControllerTickPlan(
+                    frames: [ControllerOutboundFrame(data: APTProtocol.a8InitPacket, delayAfterMs: APTProtocol.a8InitDelayMs)],
+                    nextPollIntervalMs: APTProtocol.a8InitDelayMs,
+                    diagnosticMessage: "APT A8 握手未收到回复，重发初始化帧"
+                )
+            }
+
+            return ControllerTickPlan(
+                frames: [ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)],
+                nextPollIntervalMs: APTProtocol.a8PollIntervalMs
+            )
+        }
+
+        var rotationDiagnostic: String?
+        if !session.tierLocked && session.binaryTiers.count > 1 && elapsed >= Self.binaryTierWindowSeconds {
+            if mode == .auto && session.activeTierIndex + 1 >= session.binaryTiers.count {
+                session.autoTryingA8 = true
+                session.activeTierIndex = 0
+                session.tierStartedUptime = safeNow
+                session.a8InitRetried = false
+                session.confirmedA8Layout = nil
+                session.confirmedA8FrameCount = 0
+                session.consecutiveA8LayoutMisses = 0
+                session.resetA8Streams()
+                if includeFollowupRealtimeAfterInit {
+                    return ControllerTickPlan(
+                        frames: [
+                            ControllerOutboundFrame(data: APTProtocol.a8InitPacket, delayAfterMs: APTProtocol.a8InitDelayMs),
+                            ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)
+                        ],
+                        nextPollIntervalMs: APTProtocol.a8PollIntervalMs,
+                        diagnosticMessage: "APT 自动探测：二进制档位无响应，回绕重探新版 A8"
+                    )
+                }
+                return ControllerTickPlan(
+                    frames: [ControllerOutboundFrame(data: APTProtocol.a8InitPacket, delayAfterMs: APTProtocol.a8InitDelayMs)],
+                    nextPollIntervalMs: APTProtocol.a8InitDelayMs,
+                    diagnosticMessage: "APT 自动探测：二进制档位无响应，回绕重探新版 A8"
+                )
+            }
+            session.activeTierIndex = (session.activeTierIndex + 1) % session.binaryTiers.count
+            session.tierStartedUptime = safeNow
+            session.resetLegacyStreams()
+            let nextTier = session.binaryTiers[session.activeTierIndex]
+            rotationDiagnostic = "APT 协议探测切换至 \(nextTier.variant.displayLabel)"
+        }
+
+        guard !session.binaryTiers.isEmpty else {
+            return ControllerTickPlan(
+                frames: [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)],
+                nextPollIntervalMs: APTProtocol.legacyV5PollIntervalMs,
+                diagnosticMessage: rotationDiagnostic
+            )
+        }
+        let tierIdx = min(session.activeTierIndex, session.binaryTiers.count - 1)
+        let tier = session.binaryTiers[tierIdx]
+        return ControllerTickPlan(
+            frames: [ControllerOutboundFrame(data: tier.command, delayAfterMs: 0)],
+            nextPollIntervalMs: tier.intervalMs,
+            diagnosticMessage: rotationDiagnostic
+        )
     }
 
     public func ingestNotification(
@@ -471,6 +729,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             let mode = config.protocolMode
             let snapshotCfg = config
             let snapshotCirc = circumferenceMeters
+            let snapshotGearRatio = gearRatio
+            let snapshotSpeedFactor = speedCalibrationFactor
             let currentlyA8 = session.usesA8(mode: mode)
 
             if currentlyA8 || (mode == .auto && !session.tierLocked) {
@@ -480,6 +740,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
                     origin: origin,
                     config: snapshotCfg,
                     circumferenceMeters: snapshotCirc,
+                    gearRatio: snapshotGearRatio,
+                    speedCalibrationFactor: snapshotSpeedFactor,
                     timestamp: timestamp,
                     uptime: uptime
                 )
@@ -500,6 +762,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
                 origin: origin,
                 config: snapshotCfg,
                 circumferenceMeters: snapshotCirc,
+                gearRatio: snapshotGearRatio,
+                speedCalibrationFactor: snapshotSpeedFactor,
                 timestamp: timestamp,
                 uptime: uptime
             )
@@ -524,6 +788,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         origin: TelemetryOrigin,
         config: APTVehicleConfig,
         circumferenceMeters: Double,
+        gearRatio: Double,
+        speedCalibrationFactor: Double,
         timestamp: Date,
         uptime: TimeInterval
     ) -> [TelemetryObservation] {
@@ -531,6 +797,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         defer { session.notifyStreams[streamKey] = stream }
 
         let (frames, _) = stream.a8Accumulator.feed(data)
+        session.notifyStreams[streamKey] = stream
         guard !frames.isEmpty else { return [] }
 
         var observations: [TelemetryObservation] = []
@@ -610,8 +877,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             let speedKmh = APTProtocol.computeSpeedKmh(
                 rawRpm: sample.rawRpm,
                 circumferenceMeters: circumferenceMeters,
-                gearRatio: config.gearRatio,
-                speedCalibrationFactor: config.speedCalibrationFactor
+                gearRatio: gearRatio,
+                speedCalibrationFactor: speedCalibrationFactor
             )
 
             let telemetry = APTTelemetry(
@@ -641,7 +908,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
 
             session.detectedVariant = variant
             session.latestTelemetry = telemetry
-            observations.append(makeObservation(
+            observations.append(makeObservationLocked(
                 telemetry: telemetry,
                 origin: origin,
                 config: config,
@@ -659,6 +926,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         origin: TelemetryOrigin,
         config: APTVehicleConfig,
         circumferenceMeters: Double,
+        gearRatio: Double,
+        speedCalibrationFactor: Double,
         timestamp: Date,
         uptime: TimeInterval
     ) -> [TelemetryObservation] {
@@ -666,6 +935,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         defer { session.notifyStreams[streamKey] = stream }
 
         let (frames, _) = stream.legacyAccumulator.feed(data)
+        session.notifyStreams[streamKey] = stream
         guard !frames.isEmpty else { return [] }
 
         let tierIdx = min(session.activeTierIndex, max(0, session.binaryTiers.count - 1))
@@ -690,8 +960,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
                 rawFrame,
                 variant: variant,
                 circumferenceMeters: circumferenceMeters,
-                gearRatio: config.gearRatio,
-                speedCalibrationFactor: config.speedCalibrationFactor,
+                gearRatio: gearRatio,
+                speedCalibrationFactor: speedCalibrationFactor,
                 timestamp: timestamp.timeIntervalSince1970,
                 uptime: uptime
             ) else {
@@ -701,7 +971,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             session.tierLocked = true
             session.detectedVariant = variant
             session.latestTelemetry = telemetry
-            observations.append(makeObservation(
+            observations.append(makeObservationLocked(
                 telemetry: telemetry,
                 origin: origin,
                 config: config,
@@ -713,7 +983,7 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
         return observations
     }
 
-    private func makeObservation(
+    private func makeObservationLocked(
         telemetry: APTTelemetry,
         origin: TelemetryOrigin,
         config: APTVehicleConfig,
@@ -763,6 +1033,24 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             diag["apt.iqActRaw"] = "\(iqAct)"
         }
 
+        let stats = session.totalSummaryStats()
+        let throttleDisplayText: String? = telemetry.throttleVoltageVolts.flatMap { volts in
+            volts.isFinite ? String(format: "%.2f V", volts) : nil
+        }
+        let faultSummary: String? = telemetry.faultFlags.flatMap { flags in
+            flags != 0 ? String(format: "故障码 0x%04X", flags) : nil
+        }
+        let controllerSummary = ControllerTelemetrySummary(
+            protocolLabel: telemetry.variant.displayLabel,
+            brakeActive: telemetry.brakeActive,
+            throttleDisplayText: throttleDisplayText,
+            faultSummary: faultSummary,
+            rawFrameHex: telemetry.rawFrameHex,
+            validFrames: stats.validFrames,
+            checksumErrors: stats.checksumErrors,
+            hasFault: (telemetry.faultFlags ?? 0) != 0
+        )
+
         return TelemetryObservation(
             origin: origin,
             observedUptime: uptime,
@@ -779,7 +1067,8 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             controllerGear: telemetry.gear,
             batteryVoltageVolts: telemetry.busVoltageVolts,
             powerEvidence: powerEvidence,
-            diagnostics: diag
+            diagnostics: diag,
+            controllerSummary: controllerSummary
         )
     }
 
@@ -808,6 +1097,40 @@ public final class APTControllerDriver: MotorControllerDriver, @unchecked Sendab
             return CalibrationSpec.defaultCircumferenceMeters
         }
         return value
+    }
+
+    private static func clampGearRatio(_ value: Double) -> Double {
+        guard value.isFinite else { return CalibrationSpec.defaultGearRatio }
+        return max(0.2, min(20.0, value))
+    }
+
+    private static func clampSpeedCalibrationFactor(_ value: Double) -> Double {
+        guard value.isFinite else { return CalibrationSpec.defaultSpeedCalibrationFactor }
+        return max(
+            CalibrationSpec.minSpeedCalibrationFactor,
+            min(CalibrationSpec.maxSpeedCalibrationFactor, value)
+        )
+    }
+
+    private static func resolveGearRatio(
+        calibration: CalibrationSpec,
+        config: APTVehicleConfig
+    ) -> Double {
+        if calibration.manualOverrideGearRatio
+            || abs(calibration.gearRatio - CalibrationSpec.defaultGearRatio) > 0.0001 {
+            return clampGearRatio(calibration.gearRatio)
+        }
+        return clampGearRatio(config.gearRatio)
+    }
+
+    private static func resolveSpeedCalibrationFactor(
+        calibration: CalibrationSpec,
+        config: APTVehicleConfig
+    ) -> Double {
+        if abs(calibration.speedCalibrationFactor - CalibrationSpec.defaultSpeedCalibrationFactor) > 0.0001 {
+            return clampSpeedCalibrationFactor(calibration.speedCalibrationFactor)
+        }
+        return clampSpeedCalibrationFactor(config.speedCalibrationFactor)
     }
 
     private static func acceptsNotifyCharacteristic(
