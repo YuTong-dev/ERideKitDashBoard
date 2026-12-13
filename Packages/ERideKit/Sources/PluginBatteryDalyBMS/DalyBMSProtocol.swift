@@ -654,10 +654,11 @@ public enum DalyBMSProtocol {
 
         let faultCode: UInt64
         if faultWord3A != nil || faultWord3B != nil || faultWord3C != nil || faultWord3D != nil {
-            faultCode = (UInt64(faultWord3A ?? 0) << 48)
-                | (UInt64(faultWord3B ?? 0) << 32)
-                | (UInt64(faultWord3C ?? 0) << 16)
-                | UInt64(faultWord3D ?? 0)
+            let wordA = UInt64(faultWord3A ?? 0) << 48
+            let wordB = UInt64(faultWord3B ?? 0) << 32
+            let wordC = UInt64(faultWord3C ?? 0) << 16
+            let wordD = UInt64(faultWord3D ?? 0)
+            faultCode = (wordA | wordB) | (wordC | wordD)
         } else {
             faultCode = 0
         }
