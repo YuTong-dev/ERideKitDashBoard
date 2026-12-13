@@ -4,7 +4,7 @@
 import ERideDomain
 import Foundation
 
-/// Slot 4 (`SmartBMSDriver`) implementation for Daly Smart BMS (`FFF0`/`FFF1`/`FFF2`, `0xA5` & `0xD2 0x03`).
+/// Slot 4 (`SmartBMSDriver`) implementation for Daly / 100Balance Smart BMS (`FFF0`/`FFE0`, `0xA5`, `0xD2 0x03`, & `0x81`/`0x51` 48S).
 public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
     public static let pluginID = "battery.daly_bms"
 
@@ -12,7 +12,7 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
         pluginID: pluginID,
         slotKind: .batteryAndRange,
         displayName: "Daly / 达锂智能 BMS",
-        summary: "FFF0/FFF1/FFF2 0xA5 / 0xD2 只读电芯与 SOC 遥测",
+        summary: "FFF0/FFE0 0xA5 / 0xD2 / 0x81 只读电芯与 SOC 遥测",
         supportsBLEScanning: true,
         supportsDedicatedSettingsSheet: false
     )
@@ -28,7 +28,7 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
     ]
 
     public static let defaultWhitelistedNameKeywords: [String] = [
-        "DL-", "DL_", "DLBMS", "DALY", "DALYBMS"
+        "DL-", "DL_", "DLBMS", "DALY", "DALYBMS", "100BALANCE"
     ]
 
     public let pluginID: String = DalyBMSDriver.pluginID
@@ -37,7 +37,7 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
 
     private struct SessionState {
         var detectedVariant: DalyBMSProtocolVariant?
-        var autoPollModbusNext = false
+        var autoProbeIndex = 0
         var pollStepIndex = 0
         var latestFrameTag = ""
 
@@ -58,6 +58,7 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
         var socPercent: Double?
 
         var cellCount: Int?
+        var tempSensorCount: Int?
         var cellVoltagesByIndex: [Int: Double] = [:]
         var temperaturesByIndex: [Int: Double] = [:]
         var maxCellVoltageVolts: Double?
@@ -70,6 +71,14 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
         var maxTempIndex: Int?
         var minTempC: Double?
         var minTempIndex: Int?
+
+        var remainingCapacityAh: Double?
+        var cycleCount: Int?
+        var chargeMosfetOn: Bool?
+        var dischargeMosfetOn: Bool?
+        var balancingActive: Bool?
+        var faultCode: UInt64 = 0
+        var faultSummary: String?
 
         mutating func reset() { self = SessionState() }
     }
@@ -118,7 +127,14 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             isAlwaysPowered: false,
             gattSettleDelaySeconds: 0.1,
             requiresUnfilteredForegroundScan: false,
-            silentWriteFlipTimeoutSeconds: 2.5
+            silentWriteFlipTimeoutSeconds: 2.5,
+            additionalChannels: [
+                BLEGATTChannel(
+                    serviceUUID: "FFE0",
+                    writeCharacteristicUUID: "FFE1",
+                    notifyCharacteristicUUID: "FFE1"
+                )
+            ]
         )
     }
 
@@ -129,7 +145,7 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
         let hasFFF0 = normalizedServices.contains(DalyBMSProtocol.serviceUUIDString) || normalizedServices.contains("FFF0")
         let hasFFE0 = normalizedServices.contains(DalyBMSProtocol.ffe0ServiceUUIDString) || normalizedServices.contains("FFE0")
         let hasFF00 = normalizedServices.contains(DalyBMSProtocol.ff00ServiceUUIDString) || normalizedServices.contains("FF00")
-        if (hasFFE0 || hasFF00) && !hasFFF0 { return 0 }
+        if hasFF00 && !hasFFF0 { return 0 }
 
         let candidateNames = [peripheral.name, peripheral.localName ?? ""]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
@@ -147,10 +163,28 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
 
         let customKeywords = lock.withLock { config.whitelistedNameKeywords }
         let whitelist = Self.defaultWhitelistedNameKeywords + customKeywords
-        guard candidateNames.contains(where: { upper in whitelist.contains { !$0.isEmpty && upper.contains($0) } }) else {
+        let matchesName = candidateNames.contains { upper in
+            whitelist.contains { !$0.isEmpty && upper.contains($0) }
+        }
+        let matchesManufacturerID: Bool = {
+            guard let companyID = DalyBMSProtocol.extractManufacturerCompanyID(from: peripheral.manufacturerData) else {
+                return false
+            }
+            return DalyBMSProtocol.manufacturerCompanyIDs.contains(companyID)
+        }()
+
+        guard matchesName || matchesManufacturerID else {
             return 0
         }
-        return hasFFF0 ? 90 : 80
+
+        if matchesName {
+            if hasFFF0 { return 90 }
+            if hasFFE0 { return 85 }
+            return 80
+        }
+        if hasFFF0 { return 85 }
+        if hasFFE0 { return 80 }
+        return 75
     }
 
     public func configure(profile: VehicleProfile) {
@@ -178,8 +212,14 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             return cmds.map { DalyBMSProtocol.buildA5ReadRequest(command: $0, hostAddress: cfg.hostAddress) }
         case .modbusD2:
             return [DalyBMSProtocol.queryModbusBulk]
+        case .modbus81:
+            return [DalyBMSProtocol.queryModbus81Bulk]
         case .auto, nil:
-            return [DalyBMSProtocol.buildA5ReadRequest(command: .packStatus, hostAddress: cfg.hostAddress), DalyBMSProtocol.queryModbusBulk]
+            return [
+                DalyBMSProtocol.queryModbusBulk,
+                DalyBMSProtocol.queryModbus81Bulk,
+                DalyBMSProtocol.buildA5ReadRequest(command: .packStatus, hostAddress: cfg.hostAddress)
+            ]
         }
     }
 
@@ -190,6 +230,8 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             switch effective {
             case .modbusD2:
                 return DalyBMSProtocol.queryModbusBulk
+            case .modbus81:
+                return DalyBMSProtocol.queryModbus81Bulk
             case .classicA5:
                 let seq: [DalyReadOnlyCommand] = config.pollExtendedFrames
                     ? [.packStatus, .tempExtreme, .mosAndCapacity, .packStatus, .cellExtreme, .cellVoltages, .packStatus, .systemCounts, .temperatures, .packStatus, .cellBalancing, .faultFlags]
@@ -198,16 +240,25 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
                 sessionState.pollStepIndex = (sessionState.pollStepIndex + 1) % seq.count
                 return DalyBMSProtocol.buildA5ReadRequest(command: cmd, hostAddress: config.hostAddress)
             case .auto, nil:
-                let useModbus = sessionState.autoPollModbusNext
-                sessionState.autoPollModbusNext.toggle()
-                return useModbus ? DalyBMSProtocol.queryModbusBulk : DalyBMSProtocol.buildA5ReadRequest(command: .packStatus, hostAddress: config.hostAddress)
+                let probes: [Data] = [
+                    DalyBMSProtocol.queryModbusBulk,
+                    DalyBMSProtocol.queryModbus81Bulk,
+                    DalyBMSProtocol.buildA5ReadRequest(command: .packStatus, hostAddress: config.hostAddress)
+                ]
+                let cmd = probes[sessionState.autoProbeIndex % probes.count]
+                sessionState.autoProbeIndex = (sessionState.autoProbeIndex + 1) % probes.count
+                return cmd
             }
         }
     }
 
     public func ingestNotification(data: Data, characteristicUUID: String, timestamp: Date, uptime: TimeInterval) -> [TelemetryObservation] {
         let normalizedChar = Self.normalizeServiceUUID(characteristicUUID)
-        if !normalizedChar.isEmpty, normalizedChar != DalyBMSProtocol.notifyUUIDString { return [] }
+        if !normalizedChar.isEmpty,
+           normalizedChar != DalyBMSProtocol.notifyUUIDString,
+           normalizedChar != DalyBMSProtocol.ffe1CharacteristicUUIDString {
+            return []
+        }
 
         let (frames, snapshotCfg) = lock.withLock { (accumulator.feed(data, variant: config.protocolVariant), config) }
         guard !frames.isEmpty else { return [] }
@@ -261,9 +312,20 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             if let i = temps.minTempIndex { sessionState.minTempIndex = i }
         case .a5MOSStatus(let mos):
             sessionState.latestMOSStatus = mos; sessionState.latestFrameTag = "0x93"; lockA5()
+            sessionState.chargeMosfetOn = mos.chargingMOSFET
+            sessionState.dischargeMosfetOn = mos.dischargingMOSFET
+            if let rem = mos.remainingCapacityAh { sessionState.remainingCapacityAh = rem }
         case .a5SystemCounts(let counts):
             sessionState.latestSystemCounts = counts; sessionState.latestFrameTag = "0x94"; lockA5()
-            if let n = counts.cellCount { sessionState.cellCount = n; recomputeCellExtremesFromMap() }
+            if let n = counts.cellCount {
+                sessionState.cellCount = n
+                recomputeCellExtremesFromMap()
+                if let bal = sessionState.latestBalancing {
+                    sessionState.balancingActive = !bal.activeCellIndices.filter { $0 <= n }.isEmpty
+                }
+            }
+            if let t = counts.tempSensorCount { sessionState.tempSensorCount = t }
+            if let c = counts.cycles { sessionState.cycleCount = c }
         case .a5CellVoltages(let cellFrame):
             sessionState.latestFrameTag = "0x95"; lockA5()
             for entry in cellFrame.cells { sessionState.cellVoltagesByIndex[entry.index] = entry.value }
@@ -277,18 +339,29 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             }
         case .a5Balancing(let bal):
             sessionState.latestBalancing = bal; sessionState.latestFrameTag = "0x97"; lockA5()
+            let maxCells = sessionState.cellCount ?? 48
+            sessionState.balancingActive = !bal.activeCellIndices.filter { $0 <= maxCells }.isEmpty
         case .a5Faults(let faults):
             sessionState.latestFaults = faults; sessionState.latestFrameTag = "0x98"; lockA5()
+            sessionState.faultCode = faults.faultCode
+            sessionState.faultSummary = faults.activeFaults.isEmpty
+                ? (faults.faultCode == 0 ? nil : String(format: "达锂告警 0x%llX", faults.faultCode))
+                : faults.activeFaults.joined(separator: ", ")
         case .modbusStatus(let modbus):
-            sessionState.latestModbus = modbus; sessionState.latestFrameTag = "0xD2_0x03"
-            if config.protocolVariant == .auto { sessionState.detectedVariant = .modbusD2 }
+            sessionState.latestModbus = modbus
+            sessionState.latestFrameTag = (modbus.protocolVariant == .modbus81) ? "0x51_0x03" : "0xD2_0x03"
+            if config.protocolVariant == .auto { sessionState.detectedVariant = modbus.protocolVariant }
             if let v = modbus.packVoltageVolts { sessionState.packVoltageVolts = v }
             if let rawI = modbus.rawCurrentAmps { sessionState.rawCurrentAmps = rawI }
             if let dsgI = modbus.dischargeCurrentAmps { sessionState.dischargeCurrentAmps = dsgI }
             if let p = modbus.dischargePowerWatts { sessionState.dischargePowerWatts = p }
             if let soc = modbus.socPercent { sessionState.socPercent = soc }
-            if !modbus.cells.isEmpty {
+            if let reportedCells = modbus.cellCount {
+                sessionState.cellCount = reportedCells
+            } else if !modbus.cells.isEmpty {
                 sessionState.cellCount = modbus.cells.count
+            }
+            if !modbus.cells.isEmpty {
                 sessionState.cellVoltagesByIndex.removeAll(keepingCapacity: true)
                 for entry in modbus.cells { sessionState.cellVoltagesByIndex[entry.index] = entry.value }
             }
@@ -298,12 +371,26 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             if let i = modbus.minCellIndex { sessionState.minCellIndex = i }
             if let d = modbus.deltaCellMv { sessionState.deltaCellMv = d }
             if let a = modbus.avgCellVoltageVolts { sessionState.avgCellVoltageVolts = a }
+            if let reportedTemps = modbus.tempSensorCount {
+                sessionState.tempSensorCount = reportedTemps
+            } else if !modbus.temperatures.isEmpty {
+                sessionState.tempSensorCount = modbus.temperatures.count
+            }
             if !modbus.temperatures.isEmpty {
                 sessionState.temperaturesByIndex.removeAll(keepingCapacity: true)
                 for entry in modbus.temperatures { sessionState.temperaturesByIndex[entry.index] = entry.value }
             }
             if let t = modbus.maxTempC { sessionState.maxTempC = t }
             if let t = modbus.minTempC { sessionState.minTempC = t }
+            if let rem = modbus.remainingCapacityAh { sessionState.remainingCapacityAh = rem }
+            if let cycles = modbus.cycles { sessionState.cycleCount = cycles }
+            if let bal = modbus.balancingActive { sessionState.balancingActive = bal }
+            if let chg = modbus.chargeMosfetOn { sessionState.chargeMosfetOn = chg }
+            if let dis = modbus.dischargeMosfetOn { sessionState.dischargeMosfetOn = dis }
+            if modbus.protocolVariant == .modbusD2 && (!modbus.errorWords.isEmpty || modbus.statusWord != nil) {
+                sessionState.faultCode = modbus.faultCode
+                sessionState.faultSummary = modbus.faultSummary
+            }
         }
     }
 
@@ -322,7 +409,8 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
     }
 
     private func makeMergedObservation(origin: TelemetryOrigin, config: DalyBMSConfig, timestamp: Date, uptime: TimeInterval) -> TelemetryObservation {
-        let effectiveProtocol = (sessionState.detectedVariant ?? config.protocolVariant).rawValue
+        let effectiveVariant = sessionState.detectedVariant ?? config.protocolVariant
+        let effectiveProtocol = effectiveVariant.rawValue
         var diag: [String: String] = [
             "daly.protocol": effectiveProtocol,
             "daly.frameType": sessionState.latestFrameTag,
@@ -351,6 +439,10 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             diag["daly.dischargingMOSFET"] = mos.dischargingMOSFET ? "1" : "0"
             diag["daly.bmsLife"] = "\(mos.bmsLife)"
             if let rem = mos.remainingCapacityAh { diag["daly.remainingAh"] = String(format: "%.3f", rem) }
+        } else {
+            if let chg = sessionState.chargeMosfetOn { diag["daly.chargingMOSFET"] = chg ? "1" : "0" }
+            if let dis = sessionState.dischargeMosfetOn { diag["daly.dischargingMOSFET"] = dis ? "1" : "0" }
+            if let rem = sessionState.remainingCapacityAh { diag["daly.remainingAh"] = String(format: "%.1f", rem) }
         }
         if let counts = sessionState.latestSystemCounts {
             if let n = counts.cellCount { diag["daly.activeCells"] = "\(n)" }
@@ -358,13 +450,17 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
             diag["daly.chargerConnected"] = counts.chargerConnected ? "1" : "0"
             diag["daly.loadConnected"] = counts.loadConnected ? "1" : "0"
             if let cycles = counts.cycles { diag["daly.cycles"] = "\(cycles)" }
-        } else if let cellCount = sessionState.cellCount {
-            diag["daly.activeCells"] = "\(cellCount)"
+        } else {
+            if let cellCount = sessionState.cellCount { diag["daly.activeCells"] = "\(cellCount)" }
+            if let tempCount = sessionState.tempSensorCount { diag["daly.tempSensorCount"] = "\(tempCount)" }
+            if let cycles = sessionState.cycleCount { diag["daly.cycles"] = "\(cycles)" }
         }
         if let bal = sessionState.latestBalancing {
             let maxCells = sessionState.cellCount ?? 48
             diag["daly.balancingActiveCount"] = "\(bal.activeCellIndices.filter { $0 <= maxCells }.count)"
             diag["daly.balancingMask"] = "0x" + bal.maskBytes.map { String(format: "%02X", $0) }.joined()
+        } else if let balActive = sessionState.balancingActive {
+            diag["daly.balancingActive"] = balActive ? "1" : "0"
         }
         if let faults = sessionState.latestFaults {
             diag["daly.errors"] = faults.rawMaskHex
@@ -373,13 +469,72 @@ public final class DalyBMSDriver: SmartBMSDriver, @unchecked Sendable {
         if let modbus = sessionState.latestModbus {
             if !modbus.errorWords.isEmpty { diag["daly.modbusErrors"] = modbus.errorWords.map { String(format: "0x%04X", $0) }.joined(separator: ",") }
             if let st = modbus.statusWord { diag["daly.modbusStatus"] = String(format: "0x%04X", st) }
+            if modbus.faultCode != 0 {
+                diag["daly.faultCode"] = String(format: "0x%016llX", modbus.faultCode)
+                if let summary = modbus.faultSummary { diag["daly.errorSummary"] = summary }
+            }
         }
+
+        let maxCells = sessionState.cellCount ?? 48
+        let orderedCells = sessionState.cellVoltagesByIndex
+            .filter { $0.key >= 1 && $0.key <= maxCells }
+            .sorted { $0.key < $1.key }
+            .map(\.value)
+
+        let orderedTemps: [Double] = {
+            if !sessionState.temperaturesByIndex.isEmpty {
+                return sessionState.temperaturesByIndex
+                    .sorted { $0.key < $1.key }
+                    .map(\.value)
+            }
+            var fallback: [Double] = []
+            if let minT = sessionState.minTempC { fallback.append(minT) }
+            if let maxT = sessionState.maxTempC, maxT != sessionState.minTempC { fallback.append(maxT) }
+            return fallback
+        }()
+
+        let deltaCellMillivolts: Int? = sessionState.deltaCellMv.flatMap { raw in
+            guard raw.isFinite else { return nil }
+            if raw <= 0 { return 0 }
+            if raw >= Double(Int.max / 2) { return Int.max / 2 }
+            return Int(raw.rounded())
+        }
+
+        let protocolLabel: String
+        switch effectiveVariant {
+        case .modbusD2:
+            protocolLabel = "达锂 / 百衡 (Modbus 0xD2)"
+        case .modbus81:
+            protocolLabel = "达锂 / 百衡 (Modbus 0x81)"
+        case .classicA5:
+            protocolLabel = "达锂 Daly (经典 0xA5)"
+        case .auto:
+            protocolLabel = "达锂 / 百衡"
+        }
+
+        let bmsSummary = BMSTelemetrySummary(
+            cellCount: sessionState.cellCount ?? (orderedCells.isEmpty ? nil : orderedCells.count),
+            cellVoltagesVolts: orderedCells,
+            minCellVolts: sessionState.minCellVoltageVolts,
+            maxCellVolts: sessionState.maxCellVoltageVolts,
+            deltaCellMillivolts: deltaCellMillivolts,
+            remainingCapacityAh: sessionState.remainingCapacityAh,
+            cycleCount: sessionState.cycleCount,
+            cellTemperaturesC: orderedTemps,
+            chargeMosfetOn: sessionState.chargeMosfetOn,
+            dischargeMosfetOn: sessionState.dischargeMosfetOn,
+            balancingActive: sessionState.balancingActive,
+            faultCode: sessionState.faultCode,
+            faultSummary: sessionState.faultSummary,
+            protocolLabel: protocolLabel
+        )
 
         return TelemetryObservation(
             origin: origin, observedUptime: uptime, timestamp: timestamp,
             lineCurrentAmps: sessionState.dischargeCurrentAmps, powerWatts: sessionState.dischargePowerWatts,
             controllerTempC: sessionState.maxTempC, batteryPercent: sessionState.socPercent,
-            batteryVoltageVolts: sessionState.packVoltageVolts, powerEvidence: nil, diagnostics: diag
+            batteryVoltageVolts: sessionState.packVoltageVolts, powerEvidence: nil, diagnostics: diag,
+            bmsSummary: bmsSummary
         )
     }
 

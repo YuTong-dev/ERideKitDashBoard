@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Clean-room Daly Smart BMS (`0xA5` 13B UART + `0xD2 0x03` Modbus-RTU)
+// Clean-room Daly / 100Balance Smart BMS (`0xA5` 13B UART + `0xD2 0x03` Modbus-RTU + `0x81`/`0x51` 48S Modbus-RTU)
 // BLE wire codec, MTU accumulator, and fail-closed command guard.
-// Derived strictly from publicly documented wire specifications (`syssi/esphome-daly-bms`, GPL-3.0).
+// Derived strictly from publicly documented wire specifications (`syssi/esphome-daly-bms`, GPL-3.0; `patman15/aiobmsble`, Apache-2.0).
 
 import ERideDomain
 import Foundation
@@ -135,12 +135,17 @@ public struct DalyA5Faults: Equatable, Sendable {
     public var rawMaskHex: String
     public var rawBytes: [UInt8]
     public var activeFaults: [String]
-    public init(rawMaskHex: String, rawBytes: [UInt8], activeFaults: [String]) {
-        self.rawMaskHex = rawMaskHex; self.rawBytes = rawBytes; self.activeFaults = activeFaults
+    public var faultCode: UInt64
+
+    public init(rawMaskHex: String, rawBytes: [UInt8], activeFaults: [String], faultCode: UInt64 = 0) {
+        self.rawMaskHex = rawMaskHex
+        self.rawBytes = rawBytes
+        self.activeFaults = activeFaults
+        self.faultCode = faultCode
     }
 }
 
-/// Decoded `0xD2 0x03` Modbus-RTU register block.
+/// Decoded `0xD2 0x03` or `0x51 0x03` (`0x81` 48S) Modbus-RTU register block.
 public struct DalyModbusReading: Equatable, Sendable {
     public var cells: [DalyIndexedValue]
     public var temperatures: [DalyIndexedValue]
@@ -160,6 +165,16 @@ public struct DalyModbusReading: Equatable, Sendable {
     public var errorWords: [UInt16]
     public var statusWord: UInt16?
     public var rawHex: String
+    public var protocolVariant: DalyBMSProtocolVariant
+    public var cellCount: Int?
+    public var tempSensorCount: Int?
+    public var remainingCapacityAh: Double?
+    public var cycles: Int?
+    public var balancingActive: Bool?
+    public var chargeMosfetOn: Bool?
+    public var dischargeMosfetOn: Bool?
+    public var faultCode: UInt64
+    public var faultSummary: String?
 
     public init(
         cells: [DalyIndexedValue] = [], temperatures: [DalyIndexedValue] = [],
@@ -168,7 +183,12 @@ public struct DalyModbusReading: Equatable, Sendable {
         socPercent: Double? = nil, maxCellVoltageVolts: Double? = nil, maxCellIndex: Int? = nil,
         minCellVoltageVolts: Double? = nil, minCellIndex: Int? = nil, deltaCellMv: Double? = nil,
         avgCellVoltageVolts: Double? = nil, maxTempC: Double? = nil, minTempC: Double? = nil,
-        errorWords: [UInt16] = [], statusWord: UInt16? = nil, rawHex: String = ""
+        errorWords: [UInt16] = [], statusWord: UInt16? = nil, rawHex: String = "",
+        protocolVariant: DalyBMSProtocolVariant = .modbusD2,
+        cellCount: Int? = nil, tempSensorCount: Int? = nil,
+        remainingCapacityAh: Double? = nil, cycles: Int? = nil,
+        balancingActive: Bool? = nil, chargeMosfetOn: Bool? = nil,
+        dischargeMosfetOn: Bool? = nil, faultCode: UInt64 = 0, faultSummary: String? = nil
     ) {
         self.cells = cells; self.temperatures = temperatures
         self.packVoltageVolts = packVoltageVolts; self.rawCurrentAmps = rawCurrentAmps
@@ -177,10 +197,15 @@ public struct DalyModbusReading: Equatable, Sendable {
         self.minCellVoltageVolts = minCellVoltageVolts; self.minCellIndex = minCellIndex; self.deltaCellMv = deltaCellMv
         self.avgCellVoltageVolts = avgCellVoltageVolts; self.maxTempC = maxTempC; self.minTempC = minTempC
         self.errorWords = errorWords; self.statusWord = statusWord; self.rawHex = rawHex
+        self.protocolVariant = protocolVariant
+        self.cellCount = cellCount; self.tempSensorCount = tempSensorCount
+        self.remainingCapacityAh = remainingCapacityAh; self.cycles = cycles
+        self.balancingActive = balancingActive; self.chargeMosfetOn = chargeMosfetOn
+        self.dischargeMosfetOn = dischargeMosfetOn; self.faultCode = faultCode; self.faultSummary = faultSummary
     }
 }
 
-/// Unified decoded Daly BMS frame across `0xA5` and `0xD2 0x03`.
+/// Unified decoded Daly BMS frame across `0xA5`, `0xD2 0x03`, and `0x51 0x03` (`0x81`).
 public enum DalyBMSDecodedFrame: Equatable, Sendable {
     case a5PackStatus(DalyA5PackStatus)
     case a5CellExtreme(DalyA5CellExtreme)
@@ -194,15 +219,21 @@ public enum DalyBMSDecodedFrame: Equatable, Sendable {
     case modbusStatus(DalyModbusReading)
 }
 
-/// Pure `[UInt8]`-backed Daly Smart BMS wire codec (`0xA5` 13B + `0xD2 0x03` Modbus-RTU).
+/// Pure `[UInt8]`-backed Daly / 100Balance Smart BMS wire codec (`0xA5` 13B + `0xD2 0x03` + `0x81`/`0x51` 48S Modbus-RTU).
 public enum DalyBMSProtocol {
     public static let serviceUUIDString = "0000FFF0-0000-1000-8000-00805F9B34FB"
     public static let notifyUUIDString = "0000FFF1-0000-1000-8000-00805F9B34FB"
     public static let writeUUIDString = "0000FFF2-0000-1000-8000-00805F9B34FB"
     public static let ffe0ServiceUUIDString = "0000FFE0-0000-1000-8000-00805F9B34FB"
+    public static let ffe1CharacteristicUUIDString = "0000FFE1-0000-1000-8000-00805F9B34FB"
     public static let ff00ServiceUUIDString = "0000FF00-0000-1000-8000-00805F9B34FB"
     public static let excludedNordicNUSServiceUUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
     public static let excludedNinebotNUSServiceUUID = "6E400001-0000-0000-006E-696E65626F74"
+
+    /// Known Bluetooth SIG little-endian 16-bit manufacturer IDs advertised by Daly / 100Balance BLE dongles.
+    public static let manufacturerCompanyIDs: [UInt16] = [
+        0x0102, 0x0104, 0x0107, 0x0302, 0x0303, 0x0402
+    ]
 
     public static let a5FrameLength = 13
     public static let a5StartByte: UInt8 = 0xA5
@@ -212,16 +243,35 @@ public enum DalyBMSProtocol {
     public static let a5DataLength: UInt8 = 0x08
 
     public static let modbusDeviceAddress: UInt8 = 0xD2
+    public static let modbus81RequestAddress: UInt8 = 0x81
+    public static let modbus81ResponseAddress: UInt8 = 0x51
     public static let modbusReadHoldingFunction: UInt8 = 0x03
     public static let modbusRequestLength = 8
     public static let modbusBulkStartRegister: UInt16 = 0x0000
     public static let modbusBulkRegisterCount: UInt16 = 0x003E
+    public static let modbus81BulkStartRegister: UInt16 = 0x0000
+    public static let modbus81BulkRegisterCount: UInt16 = 0x0040
+    public static let modbus81MinBulkByteCount = 124
 
     /// `D2 03 00 00 00 3E D7 B9` (62 holding registers starting at `0x0000`).
     public static let queryModbusBulk = buildModbusReadRequest(
         startRegister: modbusBulkStartRegister,
         registerCount: modbusBulkRegisterCount
     )
+
+    /// `81 03 00 00 00 40 5B FA` (64 holding registers starting at `0x0000` for 48S Daly / 100Balance boards).
+    public static let queryModbus81Bulk = buildModbus81ReadRequest(
+        startRegister: modbus81BulkStartRegister,
+        registerCount: modbus81BulkRegisterCount
+    )
+
+    /// Extracts the 2-byte little-endian Bluetooth manufacturer company ID using a pure `[UInt8]` copy.
+    public static func extractManufacturerCompanyID(from data: Data?) -> UInt16? {
+        guard let data else { return nil }
+        let bytes = [UInt8](data)
+        guard bytes.count >= 2 else { return nil }
+        return u16LE(bytes, offset: 0)
+    }
 
     public static func buildA5ReadRequest(command: DalyReadOnlyCommand, hostAddress: UInt8 = a5HostBLEAddress) -> Data {
         let addr = (hostAddress == a5HostPCAddress || hostAddress == a5HostBLEAddress) ? hostAddress : a5HostBLEAddress
@@ -231,9 +281,20 @@ public enum DalyBMSProtocol {
     }
 
     public static func buildModbusReadRequest(startRegister: UInt16, registerCount: UInt16) -> Data {
+        buildModbusReadRequestFrame(deviceAddress: modbusDeviceAddress, startRegister: startRegister, registerCount: registerCount)
+    }
+
+    public static func buildModbus81ReadRequest(
+        startRegister: UInt16 = modbus81BulkStartRegister,
+        registerCount: UInt16 = modbus81BulkRegisterCount
+    ) -> Data {
+        buildModbusReadRequestFrame(deviceAddress: modbus81RequestAddress, startRegister: startRegister, registerCount: registerCount)
+    }
+
+    private static func buildModbusReadRequestFrame(deviceAddress: UInt8, startRegister: UInt16, registerCount: UInt16) -> Data {
         let clampedCount = max(UInt16(1), min(UInt16(125), registerCount))
         let body: [UInt8] = [
-            modbusDeviceAddress, modbusReadHoldingFunction,
+            deviceAddress, modbusReadHoldingFunction,
             UInt8(startRegister >> 8), UInt8(startRegister & 0xFF),
             UInt8(clampedCount >> 8), UInt8(clampedCount & 0xFF)
         ]
@@ -281,7 +342,19 @@ public enum DalyBMSProtocol {
 
     public static func verifyModbusReadRequest(_ bytes: [UInt8]) -> Bool {
         guard bytes.count == modbusRequestLength,
-              bytes[0] == modbusDeviceAddress, bytes[1] == modbusReadHoldingFunction else { return false }
+              (bytes[0] == modbusDeviceAddress || bytes[0] == modbus81RequestAddress),
+              bytes[1] == modbusReadHoldingFunction else { return false }
+        let qty = u16BE(bytes, offset: 4)
+        guard (1...125).contains(qty) else { return false }
+        return crc16Modbus(Array(bytes[0..<6])) == u16LE(bytes, offset: 6)
+    }
+
+    public static func verifyModbus81ReadRequest(_ data: Data) -> Bool { verifyModbus81ReadRequest([UInt8](data)) }
+
+    public static func verifyModbus81ReadRequest(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == modbusRequestLength,
+              bytes[0] == modbus81RequestAddress,
+              bytes[1] == modbusReadHoldingFunction else { return false }
         let qty = u16BE(bytes, offset: 4)
         guard (1...125).contains(qty) else { return false }
         return crc16Modbus(Array(bytes[0..<6])) == u16LE(bytes, offset: 6)
@@ -290,7 +363,22 @@ public enum DalyBMSProtocol {
     public static func verifyModbusResponse(_ data: Data) -> Bool { verifyModbusResponse([UInt8](data)) }
 
     public static func verifyModbusResponse(_ bytes: [UInt8]) -> Bool {
-        guard bytes.count >= 7, bytes[0] == modbusDeviceAddress, bytes[1] == modbusReadHoldingFunction else { return false }
+        guard bytes.count >= 7,
+              (bytes[0] == modbusDeviceAddress || bytes[0] == modbus81ResponseAddress),
+              bytes[1] == modbusReadHoldingFunction else { return false }
+        let byteCount = Int(bytes[2])
+        guard byteCount >= 2, byteCount % 2 == 0, byteCount <= 250 else { return false }
+        let expectedLen = 5 + byteCount
+        guard bytes.count == expectedLen else { return false }
+        return crc16Modbus(Array(bytes[0..<(expectedLen - 2)])) == u16LE(bytes, offset: expectedLen - 2)
+    }
+
+    public static func verifyModbus81Response(_ data: Data) -> Bool { verifyModbus81Response([UInt8](data)) }
+
+    public static func verifyModbus81Response(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 7,
+              bytes[0] == modbus81ResponseAddress,
+              bytes[1] == modbusReadHoldingFunction else { return false }
         let byteCount = Int(bytes[2])
         guard byteCount >= 2, byteCount % 2 == 0, byteCount <= 250 else { return false }
         let expectedLen = 5 + byteCount
@@ -333,6 +421,11 @@ public enum DalyBMSProtocol {
         if bytes[0] == modbusDeviceAddress {
             guard (variant == .auto || variant == .modbusD2), verifyModbusResponse(bytes) else { return nil }
             return decodeModbusResponse(bytes, startRegister: modbusStartRegister, invertCurrentPolarity: invertCurrentPolarity)
+                .map { .modbusStatus($0) }
+        }
+        if bytes[0] == modbus81ResponseAddress {
+            guard (variant == .auto || variant == .modbus81), verifyModbus81Response(bytes) else { return nil }
+            return decodeModbus81Response(bytes, invertCurrentPolarity: invertCurrentPolarity)
                 .map { .modbusStatus($0) }
         }
         return nil
@@ -429,7 +522,13 @@ public enum DalyBMSProtocol {
         case .faultFlags:
             let rawBytes = Array(bytes[4..<12])
             let hex = "0x" + rawBytes.map { String(format: "%02X", $0) }.joined()
-            return .a5Faults(DalyA5Faults(rawMaskHex: hex, rawBytes: rawBytes, activeFaults: decodeA5FaultDescriptions(rawBytes)))
+            let faultCode = (UInt64(u32BE(rawBytes, offset: 0)) << 32) | UInt64(u32BE(rawBytes, offset: 4))
+            return .a5Faults(DalyA5Faults(
+                rawMaskHex: hex,
+                rawBytes: rawBytes,
+                activeFaults: decodeA5FaultDescriptions(rawBytes),
+                faultCode: faultCode
+            ))
         }
     }
 
@@ -444,8 +543,20 @@ public enum DalyBMSProtocol {
         var socPercent: Double?
         var fallbackMaxCellV: Double?
         var fallbackMinCellV: Double?
+        var remainingCapacityAh: Double?
+        var reportedCellCount: Int?
+        var reportedTempCount: Int?
+        var cycles: Int?
+        var balancingActive: Bool?
+        var chargeMosfetOn: Bool?
+        var dischargeMosfetOn: Bool?
+        var reportedDeltaCellMv: Int?
         var errWords: [UInt16] = []
         var statusWord: UInt16?
+        var faultWord3A: UInt16?
+        var faultWord3B: UInt16?
+        var faultWord3C: UInt16?
+        var faultWord3D: UInt16?
 
         for idx in 0..<regCount {
             let regAddr = Int(startRegister) + idx
@@ -465,17 +576,56 @@ public enum DalyBMSProtocol {
             case 0x0029:
                 if raw != 0xFFFF {
                     let amps = (Double(raw) - 30_000.0) * 0.1
-                    if amps.isFinite, abs(amps) <= 500.0 { rawCurrentAmps = normalizeZero(amps) }
+                    if amps.isFinite, abs(amps) <= 1000.0 { rawCurrentAmps = normalizeZero(amps) }
                 }
             case 0x002A:
                 if raw != 0xFFFF, raw <= 1050 { socPercent = min(100.0, Double(raw) * 0.1) }
-            case 0x002B: fallbackMaxCellV = sanitizeCellVolts(raw)
-            case 0x002C: fallbackMinCellV = sanitizeCellVolts(raw)
-            case 0x003A...0x003C: errWords.append(raw)
-            case 0x003D: statusWord = raw
-            default: break
+            case 0x002B:
+                fallbackMaxCellV = sanitizeCellVolts(raw)
+            case 0x002C:
+                fallbackMinCellV = sanitizeCellVolts(raw)
+            case 0x0030:
+                if raw != 0xFFFF { remainingCapacityAh = sanitizeCapacityAh(Double(raw) * 0.1) }
+            case 0x0031:
+                if raw != 0xFFFF, raw > 0 { reportedCellCount = min(32, Int(raw)) }
+            case 0x0032:
+                if raw != 0xFFFF, raw > 0 { reportedTempCount = min(8, Int(raw)) }
+            case 0x0033:
+                if raw != 0xFFFF { cycles = Int(raw) }
+            case 0x0034:
+                if raw != 0xFFFF { balancingActive = (raw != 0) }
+            case 0x0035:
+                if raw != 0xFFFF { chargeMosfetOn = (raw != 0) }
+            case 0x0036:
+                if raw != 0xFFFF { dischargeMosfetOn = (raw != 0) }
+            case 0x0038:
+                if raw != 0xFFFF, raw <= 5500 { reportedDeltaCellMv = Int(raw) }
+            case 0x003A:
+                errWords.append(raw)
+                faultWord3A = raw
+            case 0x003B:
+                errWords.append(raw)
+                faultWord3B = raw
+            case 0x003C:
+                errWords.append(raw)
+                faultWord3C = raw
+            case 0x003D:
+                statusWord = raw
+                faultWord3D = raw
+            default:
+                break
             }
         }
+
+        if let maxCells = reportedCellCount {
+            cells = cells.filter { $0.index <= maxCells }
+        }
+        if let maxTemps = reportedTempCount {
+            temps = temps.filter { $0.index <= maxTemps }
+        }
+
+        let resolvedCellCount = reportedCellCount ?? (cells.isEmpty ? nil : cells.count)
+        let resolvedTempCount = reportedTempCount ?? (temps.isEmpty ? nil : temps.count)
 
         let dischargeCurrent = applyPolarity(rawCurrentAmps, invertPolarity: invertCurrentPolarity)
         let dischargePower = computeDischargePower(packVoltageVolts: packVoltageVolts, dischargeCurrentAmps: dischargeCurrent)
@@ -487,7 +637,31 @@ public enum DalyBMSProtocol {
             let m = cells.reduce(0.0) { $0 + $1.value } / Double(cells.count)
             return m.isFinite ? m : nil
         }()
-        let deltaMv: Double? = (minCellV != nil && maxCellV != nil && maxCellV! >= minCellV!) ? (maxCellV! - minCellV!) * 1000.0 : nil
+        let computedDeltaMv: Double? = {
+            guard let minV = minCellV, let maxV = maxCellV, maxV >= minV else { return nil }
+            let diff = (maxV - minV) * 1000.0
+            return diff.isFinite ? diff : nil
+        }()
+        let deltaMv: Double? = {
+            if let reported = reportedDeltaCellMv, reported > 0 {
+                return Double(reported)
+            }
+            if let computed = computedDeltaMv {
+                return computed
+            }
+            return reportedDeltaCellMv.map(Double.init)
+        }()
+
+        let faultCode: UInt64
+        if faultWord3A != nil || faultWord3B != nil || faultWord3C != nil || faultWord3D != nil {
+            faultCode = (UInt64(faultWord3A ?? 0) << 48)
+                | (UInt64(faultWord3B ?? 0) << 32)
+                | (UInt64(faultWord3C ?? 0) << 16)
+                | UInt64(faultWord3D ?? 0)
+        } else {
+            faultCode = 0
+        }
+        let faultSummary: String? = faultCode == 0 ? nil : String(format: "达锂告警 0x%llX", faultCode)
 
         return DalyModbusReading(
             cells: cells, temperatures: temps, packVoltageVolts: packVoltageVolts,
@@ -498,7 +672,108 @@ public enum DalyBMSProtocol {
             deltaCellMv: deltaMv, avgCellVoltageVolts: avgCellV,
             maxTempC: temps.map(\.value).max(), minTempC: temps.map(\.value).min(),
             errorWords: errWords, statusWord: statusWord,
-            rawHex: bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+            rawHex: bytes.map { String(format: "%02X", $0) }.joined(separator: " "),
+            protocolVariant: .modbusD2,
+            cellCount: resolvedCellCount,
+            tempSensorCount: resolvedTempCount,
+            remainingCapacityAh: remainingCapacityAh,
+            cycles: cycles,
+            balancingActive: balancingActive,
+            chargeMosfetOn: chargeMosfetOn,
+            dischargeMosfetOn: dischargeMosfetOn,
+            faultCode: faultCode,
+            faultSummary: faultSummary
+        )
+    }
+
+    private static func decodeModbus81Response(_ bytes: [UInt8], invertCurrentPolarity: Bool) -> DalyModbusReading? {
+        let head = 3
+        let byteCount = Int(bytes[2])
+        guard byteCount >= modbus81MinBulkByteCount, bytes.count >= head + modbus81MinBulkByteCount + 2 else {
+            return nil
+        }
+
+        let rawVoltage = u16BE(bytes, offset: head + 112)
+        var packVoltageVolts: Double?
+        if rawVoltage != 0xFFFF {
+            let v = Double(rawVoltage) * 0.1
+            if v.isFinite, (5.0...250.0).contains(v) { packVoltageVolts = v }
+        }
+
+        let rawCurrentU16 = u16BE(bytes, offset: head + 114)
+        var rawCurrentAmps: Double?
+        if rawCurrentU16 != 0xFFFF {
+            let amps = (Double(rawCurrentU16) - 30_000.0) * 0.1
+            if amps.isFinite, abs(amps) <= 1000.0 { rawCurrentAmps = normalizeZero(amps) }
+        }
+
+        let rawSOC = u16BE(bytes, offset: head + 116)
+        let socPercent: Double? = (rawSOC != 0xFFFF && rawSOC <= 1050) ? min(100.0, Double(rawSOC) * 0.1) : nil
+
+        let rawCellCount = u16BE(bytes, offset: head + 120)
+        let reportedCellCount: Int? = (rawCellCount != 0xFFFF && rawCellCount > 0) ? min(48, Int(rawCellCount)) : nil
+
+        let rawTempCount = u16BE(bytes, offset: head + 122)
+        let reportedTempCount: Int? = (rawTempCount != 0xFFFF && rawTempCount > 0) ? min(8, Int(rawTempCount)) : nil
+
+        let maxCellSlots = reportedCellCount ?? 48
+        var cells: [DalyIndexedValue] = []
+        cells.reserveCapacity(maxCellSlots)
+        for i in 0..<maxCellSlots {
+            let mv = u16BE(bytes, offset: head + i * 2)
+            if let volts = sanitizeCellVolts(mv) {
+                cells.append(DalyIndexedValue(index: i + 1, value: volts))
+            }
+        }
+
+        let maxTempSlots = reportedTempCount ?? 8
+        var temps: [DalyIndexedValue] = []
+        temps.reserveCapacity(maxTempSlots)
+        let tempBase = head + 48 * 2
+        for i in 0..<maxTempSlots {
+            let pos = tempBase + i * 2
+            guard pos + 2 <= head + 112 else { break }
+            let raw = u16BE(bytes, offset: pos)
+            if raw > 0, raw <= 170 {
+                let c = Double(raw) - 40.0
+                if c >= -40.0 && c <= 130.0 {
+                    temps.append(DalyIndexedValue(index: i + 1, value: c))
+                }
+            }
+        }
+
+        let resolvedCellCount = reportedCellCount ?? (cells.isEmpty ? nil : cells.count)
+        let resolvedTempCount = reportedTempCount ?? (temps.isEmpty ? nil : temps.count)
+
+        let dischargeCurrent = applyPolarity(rawCurrentAmps, invertPolarity: invertCurrentPolarity)
+        let dischargePower = computeDischargePower(packVoltageVolts: packVoltageVolts, dischargeCurrentAmps: dischargeCurrent)
+        let maxEntry = cells.max(by: { $0.value < $1.value })
+        let minEntry = cells.min(by: { $0.value < $1.value })
+        let maxCellV = maxEntry?.value
+        let minCellV = minEntry?.value
+        let avgCellV: Double? = cells.isEmpty ? nil : {
+            let m = cells.reduce(0.0) { $0 + $1.value } / Double(cells.count)
+            return m.isFinite ? m : nil
+        }()
+        let deltaMv: Double? = {
+            guard let minV = minCellV, let maxV = maxCellV, maxV >= minV else { return nil }
+            let diff = (maxV - minV) * 1000.0
+            return diff.isFinite ? diff : nil
+        }()
+
+        return DalyModbusReading(
+            cells: cells, temperatures: temps, packVoltageVolts: packVoltageVolts,
+            rawCurrentAmps: rawCurrentAmps, dischargeCurrentAmps: dischargeCurrent,
+            dischargePowerWatts: dischargePower, socPercent: socPercent,
+            maxCellVoltageVolts: maxCellV, maxCellIndex: maxEntry?.index,
+            minCellVoltageVolts: minCellV, minCellIndex: minEntry?.index,
+            deltaCellMv: deltaMv, avgCellVoltageVolts: avgCellV,
+            maxTempC: temps.map(\.value).max(), minTempC: temps.map(\.value).min(),
+            errorWords: [], statusWord: nil,
+            rawHex: bytes.map { String(format: "%02X", $0) }.joined(separator: " "),
+            protocolVariant: .modbus81,
+            cellCount: resolvedCellCount,
+            tempSensorCount: resolvedTempCount
         )
     }
 
@@ -545,7 +820,7 @@ public enum DalyBMSProtocol {
     }
 }
 
-/// Bounded `[UInt8]`-backed dual-protocol Daly BMS BLE MTU frame accumulator.
+/// Bounded `[UInt8]`-backed tri-protocol (`0xA5`, `0xD2`, `0x81`/`0x51`) Daly BMS BLE MTU frame accumulator.
 public struct DalyBMSFrameAccumulator: Sendable {
     private var buffer: [UInt8] = []
     public private(set) var validFrames: Int = 0
@@ -564,16 +839,22 @@ public struct DalyBMSFrameAccumulator: Sendable {
 
         let allowA5 = (variant == .auto || variant == .classicA5)
         let allowD2 = (variant == .auto || variant == .modbusD2)
+        let allow81 = (variant == .auto || variant == .modbus81)
         var frames: [Data] = []
 
         while !buffer.isEmpty {
-            guard let startIdx = buffer.firstIndex(where: { (allowA5 && $0 == DalyBMSProtocol.a5StartByte) || (allowD2 && $0 == DalyBMSProtocol.modbusDeviceAddress) }) else {
+            guard let startIdx = buffer.firstIndex(where: {
+                (allowA5 && $0 == DalyBMSProtocol.a5StartByte)
+                    || (allowD2 && $0 == DalyBMSProtocol.modbusDeviceAddress)
+                    || (allow81 && ($0 == DalyBMSProtocol.modbus81ResponseAddress || $0 == DalyBMSProtocol.modbus81RequestAddress))
+            }) else {
                 buffer.removeAll(keepingCapacity: true)
                 break
             }
             if startIdx > 0 { buffer.removeFirst(startIdx) }
 
-            if buffer[0] == DalyBMSProtocol.a5StartByte {
+            let header = buffer[0]
+            if header == DalyBMSProtocol.a5StartByte {
                 guard buffer.count >= 4 else { return frames }
                 let addr = buffer[1], cmd = buffer[2], dlen = buffer[3]
                 let isHost = (addr == DalyBMSProtocol.a5HostPCAddress || addr == DalyBMSProtocol.a5HostBLEAddress)
@@ -588,6 +869,30 @@ public struct DalyBMSFrameAccumulator: Sendable {
                 }
                 if isSlave && DalyBMSProtocol.verifyA5Response(candidate) {
                     buffer.removeFirst(DalyBMSProtocol.a5FrameLength); validFrames += 1; frames.append(Data(candidate))
+                } else {
+                    checksumErrors += 1; buffer.removeFirst(1)
+                }
+            } else if header == DalyBMSProtocol.modbus81RequestAddress {
+                guard buffer.count >= 2 else { return frames }
+                guard buffer[1] == DalyBMSProtocol.modbusReadHoldingFunction else { buffer.removeFirst(1); continue }
+                guard buffer.count >= DalyBMSProtocol.modbusRequestLength else { return frames }
+                if DalyBMSProtocol.verifyModbus81ReadRequest(Array(buffer[0..<DalyBMSProtocol.modbusRequestLength])) {
+                    buffer.removeFirst(DalyBMSProtocol.modbusRequestLength)
+                } else {
+                    buffer.removeFirst(1)
+                }
+            } else if header == DalyBMSProtocol.modbus81ResponseAddress {
+                guard buffer.count >= 3 else { return frames }
+                guard buffer[1] == DalyBMSProtocol.modbusReadHoldingFunction else { buffer.removeFirst(1); continue }
+                let byteCount = Int(buffer[2])
+                guard byteCount >= 2 && byteCount % 2 == 0 && byteCount <= 250 else {
+                    buffer.removeFirst(1); continue
+                }
+                let expectedLen = 5 + byteCount
+                guard buffer.count >= expectedLen else { return frames }
+                let candidate = Array(buffer[0..<expectedLen])
+                if DalyBMSProtocol.verifyModbus81Response(candidate) {
+                    buffer.removeFirst(expectedLen); validFrames += 1; frames.append(Data(candidate))
                 } else {
                     checksumErrors += 1; buffer.removeFirst(1)
                 }
@@ -664,19 +969,20 @@ public struct DalyBMSCommandGuardPolicy: CommandGuardPolicy, Equatable, Sendable
             return .allowed
         }
 
-        if bytes[0] == DalyBMSProtocol.modbusDeviceAddress {
+        if bytes[0] == DalyBMSProtocol.modbusDeviceAddress || bytes[0] == DalyBMSProtocol.modbus81RequestAddress {
+            let addrHex = String(format: "0x%02X", bytes[0])
             guard bytes.count == DalyBMSProtocol.modbusRequestLength else {
-                return .rejected(reason: "Daly 0xD2 Modbus request must be 8 bytes (got \(bytes.count)B)")
+                return .rejected(reason: "Daly \(addrHex) Modbus request must be 8 bytes (got \(bytes.count)B)")
             }
             guard bytes[1] == DalyBMSProtocol.modbusReadHoldingFunction else {
-                return .rejected(reason: String(format: "Blocked non-read-only Daly Modbus function 0x%02X", bytes[1]))
+                return .rejected(reason: String(format: "Blocked non-read-only Daly \(addrHex) Modbus function 0x%02X", bytes[1]))
             }
             let qty = DalyBMSProtocol.u16BE(bytes, offset: 4)
             guard (1...125).contains(qty) else {
-                return .rejected(reason: "Daly Modbus read count \(qty) outside 1...125")
+                return .rejected(reason: "Daly \(addrHex) Modbus read count \(qty) outside 1...125")
             }
             guard DalyBMSProtocol.verifyModbusReadRequest(bytes) else {
-                return .rejected(reason: "Invalid Daly Modbus CRC-16/MODBUS checksum")
+                return .rejected(reason: "Invalid Daly \(addrHex) Modbus CRC-16/MODBUS checksum")
             }
             return .allowed
         }
