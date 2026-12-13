@@ -247,7 +247,7 @@ final class FluxVMAndSecurityTests: XCTestCase {
         }
 
         func drawOrbitalBoost(canvas: DashCanvas, ctx: NitroEffectContext) {
-            let label = ctx.nitro.isActive ? "BOOST_CUSTOM_ACTIVE" : "BOOST_IDLE"
+            let label = ctx.s.nitro.isActive ? "BOOST_CUSTOM_ACTIVE" : "BOOST_IDLE"
             canvas.drawText(text: label, x: 424.0, y: 360.0, size: 22.0, weight: .heavy, color: rgba(0.0, 255.0, 220.0, 1.0), align: .center)
         }
         """
@@ -341,8 +341,8 @@ final class FluxVMAndSecurityTests: XCTestCase {
         )
         XCTAssertEqual(parsed.manifest.id, "community_asuka")
 
-        // Reserved built-in IDs ("cockpit", "bmw") MUST be rejected
-        for reserved in ["cockpit", "bmw", "minimal", "aurora", "track"] {
+        // Reserved built-in IDs ("cockpit", "bmw", "purespeed", etc.) MUST be rejected
+        for reserved in ["cockpit", "bmw", "purespeed", "aurora", "track"] {
             let src = """
             // @eride-theme id=\(reserved) name="Conflict" entry=drawTheme
             func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
