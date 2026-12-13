@@ -1,6 +1,10 @@
 import ERideDomain
 import PluginDisplayNinebot
+import PluginDisplayOpenCast
+import PluginDisplayZeeho
+import PluginVehicleM365
 import PluginVehicleNinebot
+import PluginVehicleOpenCAN
 import SwiftUI
 
 /// 车库 Tab：多车切换、空白冷启动状态、4 张活跃硬件槽位卡、实时「数据来源瀑布图」与高级数据路由入口。
@@ -20,6 +24,11 @@ struct GarageView: View {
         case controllerSlot
         case batterySlot
         case genericPlugin(pluginID: String, slotKind: PluginSlotKind)
+        case bmsSettings(pluginID: String)
+        case m365Vehicle
+        case openCANVehicle
+        case zeehoDisplay
+        case openCastDisplay
         case bleScanner(slot: BLESlotID)
         case advancedRouting
 
@@ -37,6 +46,16 @@ struct GarageView: View {
                 return "battery-slot"
             case .genericPlugin(let pluginID, let slotKind):
                 return "generic-\(slotKind.rawValue)-\(pluginID)"
+            case .bmsSettings(let pluginID):
+                return "bms-\(pluginID)"
+            case .m365Vehicle:
+                return "m365-vehicle"
+            case .openCANVehicle:
+                return "open-can-vehicle"
+            case .zeehoDisplay:
+                return "zeeho-display"
+            case .openCastDisplay:
+                return "open-cast-display"
             case .bleScanner(let slot):
                 return "ble-scanner-\(slot.rawValue)"
             case .advancedRouting:
@@ -49,11 +68,22 @@ struct GarageView: View {
         if slotKind == .motorController {
             return .controllerSlot
         }
+        if slotKind == .batteryAndRange {
+            return .bmsSettings(pluginID: pluginID)
+        }
         switch pluginID {
         case NinebotTelemetrySession.pluginID:
             return .ninebotVehicle
         case NinebotDisplayPlugin.pluginID:
             return .ninebotDisplay
+        case M365VehicleHeadPlugin.pluginID:
+            return .m365Vehicle
+        case OpenCANVehicleHeadPlugin.pluginID:
+            return .openCANVehicle
+        case ZeehoDisplayPlugin.pluginID:
+            return .zeehoDisplay
+        case OpenCastDisplayPlugin.pluginID:
+            return .openCastDisplay
         default:
             return .genericPlugin(pluginID: pluginID, slotKind: slotKind)
         }
@@ -142,6 +172,21 @@ struct GarageView: View {
                         slotKind: slotKind,
                         isPushed: false
                     )
+                case .bmsSettings(let pluginID):
+                    BMSSettingsSheetView(
+                        garageVM: garageVM,
+                        telemetryVM: telemetryVM,
+                        pluginID: pluginID,
+                        isPushed: false
+                    )
+                case .m365Vehicle:
+                    M365VehicleSheetView(garageVM: garageVM, telemetryVM: telemetryVM, isPushed: false)
+                case .openCANVehicle:
+                    OpenCANVehicleSheetView(garageVM: garageVM, telemetryVM: telemetryVM, isPushed: false)
+                case .zeehoDisplay:
+                    ZeehoDisplaySheetView(garageVM: garageVM, telemetryVM: telemetryVM, isPushed: false)
+                case .openCastDisplay:
+                    OpenCastDisplaySheetView(garageVM: garageVM, telemetryVM: telemetryVM, isPushed: false)
                 case .bleScanner(let slot):
                     BLEScannerSheetView(garageVM: garageVM, telemetryVM: telemetryVM, slot: slot, isPushed: false)
                 case .advancedRouting:
