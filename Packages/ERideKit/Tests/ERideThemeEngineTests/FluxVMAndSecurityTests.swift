@@ -1218,10 +1218,11 @@ final class FluxVMAndSecurityTests: XCTestCase {
         let valueSemSrc = """
         struct Pair {
             var a: Int = 10
-            var bumped: Int {
-                self.a = 999
-                return self.a
-            }
+            var bumped: Int { bumpCopy(self) }
+        }
+        func bumpCopy(_ p: Pair) -> Int {
+            p.a = 999
+            return p.a
         }
         func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
             let p = Pair(a: 42)

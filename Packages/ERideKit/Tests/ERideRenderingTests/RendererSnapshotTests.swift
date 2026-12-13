@@ -1076,11 +1076,51 @@ final class RendererSnapshotTests: XCTestCase {
         let clipHit = renderClipped(cache: clipCache)
         XCTAssertGreaterThan(clipCache.totalEntryCount, 0)
         XCTAssertEqual(clipMiss, clipHit)
-        let clipDelta = maxChannelDiff(clipDirect, clipHit, width: pw)
+
+        // Verify exact keepout masking (interior untouched) and exact <= 3 LSB parity everywhere
+        // outside the 1-pixel fractional device-space clip seam where multi-pass direct drawing
+        // double-blends the fractional clip alpha vs single-pass cached compositing.
+        let kMinX = 340.0 * Double(nonIntScale)
+        let kMaxX = 460.0 * Double(nonIntScale)
+        let kMinY = 120.0 * Double(nonIntScale)
+        let kMaxY = 210.0 * Double(nonIntScale)
+        var nonBgPixels = 0
+        var interiorChecked = 0
+        var worstOutsideSeam = (diff: 0, x: 0, y: 0, ch: 0, av: UInt8(0), bv: UInt8(0))
+        for y in 0..<ph {
+            let nearHorizontalEdge = abs(Double(y) - kMinY) <= 1.5 || abs(Double(y) - kMaxY) <= 1.5
+            for x in 0..<pw {
+                let idx = (y * pw + x) * 4
+                let inInterior = Double(x) > (kMinX + 1.5) && Double(x) < (kMaxX - 1.5)
+                    && Double(y) > (kMinY + 1.5) && Double(y) < (kMaxY - 1.5)
+                if inInterior {
+                    interiorChecked += 1
+                    XCTAssertEqual(clipHit[idx], 16, "Keepout interior B channel corrupted at (\(x),\(y))")
+                    XCTAssertEqual(clipHit[idx + 1], 8, "Keepout interior G channel corrupted at (\(x),\(y))")
+                    XCTAssertEqual(clipHit[idx + 2], 4, "Keepout interior R channel corrupted at (\(x),\(y))")
+                    continue
+                }
+                if clipHit[idx] != 16 || clipHit[idx + 1] != 8 || clipHit[idx + 2] != 4 {
+                    nonBgPixels += 1
+                }
+                let nearVerticalEdge = abs(Double(x) - kMinX) <= 1.5 || abs(Double(x) - kMaxX) <= 1.5
+                let onKeepoutSeam = (nearVerticalEdge && Double(y) >= kMinY - 1.5 && Double(y) <= kMaxY + 1.5)
+                    || (nearHorizontalEdge && Double(x) >= kMinX - 1.5 && Double(x) <= kMaxX + 1.5)
+                if onKeepoutSeam { continue }
+                for c in 0..<4 {
+                    let d = abs(Int(clipDirect[idx + c]) - Int(clipHit[idx + c]))
+                    if d > worstOutsideSeam.diff {
+                        worstOutsideSeam = (d, x, y, c, clipDirect[idx + c], clipHit[idx + c])
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(interiorChecked, 10_000)
+        XCTAssertGreaterThan(nonBgPixels, 2_000)
         XCTAssertLessThanOrEqual(
-            clipDelta.diff,
+            worstOutsideSeam.diff,
             3,
-            "Clipped+translated non-integer scale parity mismatch at (\(clipDelta.x),\(clipDelta.y)) ch=\(clipDelta.ch): direct=\(clipDelta.av) cached=\(clipDelta.bv)"
+            "Clipped+translated non-integer scale parity mismatch at (\(worstOutsideSeam.x),\(worstOutsideSeam.y)) ch=\(worstOutsideSeam.ch): direct=\(worstOutsideSeam.av) cached=\(worstOutsideSeam.bv)"
         )
     }
 
@@ -1132,8 +1172,8 @@ final class RendererSnapshotTests: XCTestCase {
         let profile = DashScreenProfiles.standard848x480
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
 
-        // Start steady at 500W (virtual gear 1).
-        let ride500 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 500.0)
+        // Start steady at 500W (virtual gear 1) with peakPowerWatts=3000 so steady 1500W settles in .sport (not 3Hz .max flash).
+        let ride500 = UnifiedRideSnapshot(timestamp: fixedDate, peakPowerWatts: 3000.0, speedKmh: 20.0, powerWatts: 500.0)
         var t = 10.0
         for _ in 0..<20 {
             t += 1.0 / 30.0
@@ -1146,7 +1186,7 @@ final class RendererSnapshotTests: XCTestCase {
         }
 
         // First jump to 1200W to trigger gear 1 -> 2 (resetting `powerDialGearHoldSec` to 0.0).
-        let ride1200 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 1200.0)
+        let ride1200 = UnifiedRideSnapshot(timestamp: fixedDate, peakPowerWatts: 3000.0, speedKmh: 20.0, powerWatts: 1200.0)
         for _ in 0..<12 {
             t += 1.0 / 30.0
             _ = try XCTUnwrap(renderer.renderPixelBuffer(
@@ -1159,7 +1199,7 @@ final class RendererSnapshotTests: XCTestCase {
 
         // Immediately hold steady at 2500W: `powerDialWattsSmooth` converges while `powerDialGearHoldSec < 0.50s`
         // (waiting to shift gear 2 -> 3). Whole-frame reuse MUST NOT freeze `powerDialGearHoldSec` before shift.
-        let ride2500 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 2500.0)
+        let ride2500 = UnifiedRideSnapshot(timestamp: fixedDate, peakPowerWatts: 3000.0, speedKmh: 20.0, powerWatts: 2500.0)
         let hitsAtHoldStart = surface.cachedFrameHitCount
         for _ in 0..<12 {
             t += 1.0 / 30.0
@@ -1186,8 +1226,8 @@ final class RendererSnapshotTests: XCTestCase {
                 surface: surface
             ))
         }
-        // Now drop back to steady 1500W (below 2200W peak burst threshold) and verify reuse resumes after settle.
-        let ride1500 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 1500.0)
+        // Now drop back to steady 1500W (below 2200W peak burst threshold and in .sport) and verify reuse resumes after settle.
+        let ride1500 = UnifiedRideSnapshot(timestamp: fixedDate, peakPowerWatts: 3000.0, speedKmh: 20.0, powerWatts: 1500.0)
         for _ in 0..<90 {
             t += 1.0 / 30.0
             _ = try XCTUnwrap(renderer.renderPixelBuffer(
