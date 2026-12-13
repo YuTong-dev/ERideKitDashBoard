@@ -443,7 +443,7 @@ public final class CyclingNavigationEngine: ObservableObject {
         )
     }
 
-    public static func selectHudMetersPerPx(speedKmh: Double, distToTurnMeters: Double) -> Double {
+    nonisolated public static func selectHudMetersPerPx(speedKmh: Double, distToTurnMeters: Double) -> Double {
         if distToTurnMeters > 0.0 && distToTurnMeters < 110.0 {
             return 1.25
         }
@@ -453,7 +453,7 @@ public final class CyclingNavigationEngine: ObservableObject {
         return 1.45
     }
 
-    public static func computeTileProjection(
+    nonisolated public static func computeTileProjection(
         cameraWorld: GeoCoordMath.MercatorPixel,
         effectiveScale: Double,
         tileAlignment: NavigationTileAlignment?
@@ -479,7 +479,7 @@ public final class CyclingNavigationEngine: ObservableObject {
     }
 
     /// Demo preview route generator for offline ThemeGallery & PreviewCLI navigation showcases.
-    public static func makeDemoHUDState(
+    nonisolated public static func makeDemoHUDState(
         elapsedSec: Double,
         speedKmh: Double,
         headingDegrees: Double,
