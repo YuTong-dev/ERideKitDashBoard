@@ -31,8 +31,8 @@ let package = Package(
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
         .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
-        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginControllerSuniu", targets: ["PluginControllerSuniu"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -122,6 +122,9 @@ let package = Package(
         ),
         .target(
             name: "PluginControllerAUSI",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
             name: "PluginControllerBST",
             dependencies: ["ERideDomain"]
         ),
@@ -135,8 +138,14 @@ let package = Package(
         ),
         .target(
             name: "PluginControllerSPD",
-            name: "PluginControllerYanxin",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
             name: "PluginControllerSuniu",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerYanxin",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -238,6 +247,8 @@ let package = Package(
         .testTarget(
             name: "PluginControllerAUSITests",
             dependencies: ["PluginControllerAUSI", "ERideDomain"]
+        ),
+        .testTarget(
             name: "PluginControllerBSTTests",
             dependencies: ["PluginControllerBST", "ERideDomain"]
         ),
@@ -252,10 +263,14 @@ let package = Package(
         .testTarget(
             name: "PluginControllerSPDTests",
             dependencies: ["PluginControllerSPD", "ERideDomain"]
-            name: "PluginControllerYanxinTests",
-            dependencies: ["PluginControllerYanxin", "ERideDomain"]
+        ),
+        .testTarget(
             name: "PluginControllerSuniuTests",
             dependencies: ["PluginControllerSuniu", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerYanxinTests",
+            dependencies: ["PluginControllerYanxin", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginVehicleNinebotTests",

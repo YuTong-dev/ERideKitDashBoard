@@ -53,8 +53,13 @@ EXPECTED_LIBS = [
     "PluginBatteryXiaohaBLE",
     "PluginBatteryYanyangBMS",
     "PluginControllerAPT",
+    "PluginControllerAUSI",
+    "PluginControllerBST",
     "PluginControllerFarDriver",
     "PluginControllerLingbo",
+    "PluginControllerSPD",
+    "PluginControllerSuniu",
+    "PluginControllerYanxin",
     "PluginVehicleNinebot",
     "PluginVehicleM365",
     "PluginVehicleOpenCAN",
@@ -82,8 +87,13 @@ EXPECTED_TEST_TARGETS = [
     "PluginBatteryXiaohaBLETests",
     "PluginBatteryYanyangBMSTests",
     "PluginControllerAPTTests",
+    "PluginControllerAUSITests",
+    "PluginControllerBSTTests",
     "PluginControllerFarDriverTests",
     "PluginControllerLingboTests",
+    "PluginControllerSPDTests",
+    "PluginControllerSuniuTests",
+    "PluginControllerYanxinTests",
     "PluginVehicleNinebotTests",
     "PluginVehicleM365Tests",
     "PluginVehicleOpenCANTests",
@@ -1626,8 +1636,13 @@ def check_f1_swiftpm_topology(repo_root: pathlib.Path) -> CheckResult:
         "PluginBatteryXiaohaBLE": ["ERideDomain"],
         "PluginBatteryYanyangBMS": ["ERideDomain"],
         "PluginControllerAPT": ["ERideDomain"],
+        "PluginControllerAUSI": ["ERideDomain"],
+        "PluginControllerBST": ["ERideDomain"],
         "PluginControllerFarDriver": ["ERideDomain"],
         "PluginControllerLingbo": ["ERideDomain"],
+        "PluginControllerSPD": ["ERideDomain"],
+        "PluginControllerSuniu": ["ERideDomain"],
+        "PluginControllerYanxin": ["ERideDomain"],
         "PluginVehicleNinebot": ["ERideDomain"],
         "PluginVehicleM365": ["ERideDomain"],
         "PluginVehicleOpenCAN": ["ERideDomain"],
@@ -2223,6 +2238,11 @@ def check_t2_a1_tool_negative_gates(repo_root: pathlib.Path) -> CheckResult:
         "PluginDisplayOpenCast",
         "PluginControllerFarDriver",
         "PluginControllerAPT",
+        "PluginControllerSPD",
+        "PluginControllerYanxin",
+        "PluginControllerSuniu",
+        "PluginControllerAUSI",
+        "PluginControllerBST",
         "PluginBatteryJKBMS",
         "PluginBatteryANTBMS",
         "PluginBatteryDalyBMS",
@@ -2562,6 +2582,12 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
                 "OpenCastDisplayPlugin.settingsDescriptor",
                 "LingboControllerDriver.settingsDescriptor",
                 "FarDriverControllerDriver.settingsDescriptor",
+                "APTControllerDriver.settingsDescriptor",
+                "SPDControllerDriver.settingsDescriptor",
+                "YanxinControllerDriver.settingsDescriptor",
+                "SuniuControllerDriver.settingsDescriptor",
+                "AUSIControllerDriver.settingsDescriptor",
+                "BSTControllerDriver.settingsDescriptor",
                 "JKBMSDriver.settingsDescriptor",
                 "ANTBMSDriver.settingsDescriptor",
                 "DalyBMSDriver.settingsDescriptor",
@@ -2596,10 +2622,23 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
             violations.append("PluginRegistry.swift makeDisplayOutput(for:) missing 'default: return nil' fallback")
 
         ctrl_block = _extract_balanced_brace_block(reg_txt, r"static\s+func\s+makeControllerDriver\s*\(")
-        if not ctrl_block or "FarDriverControllerDriver.pluginID" not in ctrl_block:
-            violations.append("PluginRegistry.swift makeControllerDriver(for:) missing FarDriver case")
-        elif not re.search(r"\bdefault\s*:\s*return\s+nil\b", ctrl_block):
-            violations.append("PluginRegistry.swift makeControllerDriver(for:) missing 'default: return nil' fallback")
+        if not ctrl_block:
+            violations.append("PluginRegistry.swift missing makeControllerDriver(for:)")
+        else:
+            for sym in (
+                "LingboControllerDriver.pluginID",
+                "FarDriverControllerDriver.pluginID",
+                "APTControllerDriver.pluginID",
+                "SPDControllerDriver.pluginID",
+                "YanxinControllerDriver.pluginID",
+                "SuniuControllerDriver.pluginID",
+                "AUSIControllerDriver.pluginID",
+                "BSTControllerDriver.pluginID",
+            ):
+                if sym not in ctrl_block:
+                    violations.append(f"PluginRegistry.swift makeControllerDriver(for:) missing '{sym}'")
+            if not re.search(r"\bdefault\s*:\s*return\s+nil\b", ctrl_block):
+                violations.append("PluginRegistry.swift makeControllerDriver(for:) missing 'default: return nil' fallback")
 
         bat_block = _extract_balanced_brace_block(reg_txt, r"static\s+func\s+makeBatteryDriver\s*\(")
         if not bat_block:
@@ -3665,8 +3704,13 @@ let package = Package(
         .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
         .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
+        .library(name: "PluginControllerAUSI", targets: ["PluginControllerAUSI"]),
+        .library(name: "PluginControllerBST", targets: ["PluginControllerBST"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
+        .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
+        .library(name: "PluginControllerSuniu", targets: ["PluginControllerSuniu"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -3694,8 +3738,13 @@ let package = Package(
         .target(name: "PluginBatteryXiaohaBLE", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryYanyangBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerAPT", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerAUSI", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerBST", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerFarDriver", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerLingbo", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSPD", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSuniu", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerYanxin", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleNinebot", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleM365", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleOpenCAN", dependencies: ["ERideDomain"]),
@@ -3720,8 +3769,13 @@ let package = Package(
         .testTarget(name: "PluginBatteryXiaohaBLETests", dependencies: ["PluginBatteryXiaohaBLE", "ERideDomain"]),
         .testTarget(name: "PluginBatteryYanyangBMSTests", dependencies: ["PluginBatteryYanyangBMS", "ERideDomain"]),
         .testTarget(name: "PluginControllerAPTTests", dependencies: ["PluginControllerAPT", "ERideDomain"]),
+        .testTarget(name: "PluginControllerAUSITests", dependencies: ["PluginControllerAUSI", "ERideDomain"]),
+        .testTarget(name: "PluginControllerBSTTests", dependencies: ["PluginControllerBST", "ERideDomain"]),
         .testTarget(name: "PluginControllerFarDriverTests", dependencies: ["PluginControllerFarDriver", "ERideDomain"]),
         .testTarget(name: "PluginControllerLingboTests", dependencies: ["PluginControllerLingbo", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSPDTests", dependencies: ["PluginControllerSPD", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSuniuTests", dependencies: ["PluginControllerSuniu", "ERideDomain"]),
+        .testTarget(name: "PluginControllerYanxinTests", dependencies: ["PluginControllerYanxin", "ERideDomain"]),
         .testTarget(name: "PluginVehicleNinebotTests", dependencies: ["PluginVehicleNinebot", "ERideDomain"]),
         .testTarget(name: "PluginVehicleM365Tests", dependencies: ["PluginVehicleM365", "ERideDomain"]),
         .testTarget(name: "PluginVehicleOpenCANTests", dependencies: ["PluginVehicleOpenCAN", "ERideDomain"]),
@@ -4080,8 +4134,13 @@ let package = Package(
         .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
         .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
+        .library(name: "PluginControllerAUSI", targets: ["PluginControllerAUSI"]),
+        .library(name: "PluginControllerBST", targets: ["PluginControllerBST"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
+        .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
+        .library(name: "PluginControllerSuniu", targets: ["PluginControllerSuniu"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -4109,8 +4168,13 @@ let package = Package(
         .target(name: "PluginBatteryXiaohaBLE", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryYanyangBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerAPT", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerAUSI", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerBST", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerFarDriver", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerLingbo", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSPD", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSuniu", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerYanxin", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleNinebot", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleM365", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleOpenCAN", dependencies: ["ERideDomain"]),
@@ -4135,8 +4199,13 @@ let package = Package(
         .testTarget(name: "PluginBatteryXiaohaBLETests", dependencies: ["PluginBatteryXiaohaBLE", "ERideDomain"]),
         .testTarget(name: "PluginBatteryYanyangBMSTests", dependencies: ["PluginBatteryYanyangBMS", "ERideDomain"]),
         .testTarget(name: "PluginControllerAPTTests", dependencies: ["PluginControllerAPT", "ERideDomain"]),
+        .testTarget(name: "PluginControllerAUSITests", dependencies: ["PluginControllerAUSI", "ERideDomain"]),
+        .testTarget(name: "PluginControllerBSTTests", dependencies: ["PluginControllerBST", "ERideDomain"]),
         .testTarget(name: "PluginControllerFarDriverTests", dependencies: ["PluginControllerFarDriver", "ERideDomain"]),
         .testTarget(name: "PluginControllerLingboTests", dependencies: ["PluginControllerLingbo", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSPDTests", dependencies: ["PluginControllerSPD", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSuniuTests", dependencies: ["PluginControllerSuniu", "ERideDomain"]),
+        .testTarget(name: "PluginControllerYanxinTests", dependencies: ["PluginControllerYanxin", "ERideDomain"]),
         .testTarget(name: "PluginVehicleNinebotTests", dependencies: ["PluginVehicleNinebot", "ERideDomain"]),
         .testTarget(name: "PluginVehicleM365Tests", dependencies: ["PluginVehicleM365", "ERideDomain"]),
         .testTarget(name: "PluginVehicleOpenCANTests", dependencies: ["PluginVehicleOpenCAN", "ERideDomain"]),
@@ -4174,6 +4243,8 @@ let package = Package(
                 '    "PluginVehicleM365", "PluginVehicleOpenCAN",\n'
                 '    "PluginDisplayZeeho", "PluginDisplayOpenCast",\n'
                 '    "PluginControllerFarDriver", "PluginControllerAPT",\n'
+                '    "PluginControllerSPD", "PluginControllerYanxin", "PluginControllerSuniu",\n'
+                '    "PluginControllerAUSI", "PluginControllerBST",\n'
                 '    "PluginBatteryJKBMS", "PluginBatteryANTBMS", "PluginBatteryDalyBMS", "PluginBatteryJBDBMS",\n'
                 '    "PluginBatteryTianPowerBMS", "PluginBatteryYanyangBMS", "PluginBatteryLanbaoBMS",\n'
                 '    "PluginBatteryLuxingBMS", "PluginBatteryXiaohaBLE",\n'
@@ -4515,12 +4586,15 @@ let package = Package(
                 "        NinebotTelemetrySession.settingsDescriptor, M365VehicleHeadPlugin.settingsDescriptor, OpenCANVehicleHeadPlugin.settingsDescriptor,\n"
                 "        NinebotDisplayPlugin.settingsDescriptor, ZeehoDisplayPlugin.settingsDescriptor, OpenCastDisplayPlugin.settingsDescriptor,\n"
                 "        LingboControllerDriver.settingsDescriptor, FarDriverControllerDriver.settingsDescriptor,\n"
+                "        APTControllerDriver.settingsDescriptor, SPDControllerDriver.settingsDescriptor,\n"
+                "        YanxinControllerDriver.settingsDescriptor, SuniuControllerDriver.settingsDescriptor,\n"
+                "        AUSIControllerDriver.settingsDescriptor, BSTControllerDriver.settingsDescriptor,\n"
                 "        JKBMSDriver.settingsDescriptor, ANTBMSDriver.settingsDescriptor, DalyBMSDriver.settingsDescriptor,\n"
                 "    ]\n"
                 "    static func descriptor(for pluginID: String?) -> PluginSettingsDescriptor? { guard let pluginID else { return nil }; return allDescriptors.first { $0.pluginID == pluginID } }\n"
                 "    static func makeVehicleHead(for id: String) -> Any? { switch id { case M365VehicleHeadPlugin.pluginID: return 1; case OpenCANVehicleHeadPlugin.pluginID: return 2; default: return nil } }\n"
                 "    static func makeDisplayOutput(for id: String) -> Any? { switch id { case ZeehoDisplayPlugin.pluginID: return 1; case OpenCastDisplayPlugin.pluginID: return 2; default: return nil } }\n"
-                "    static func makeControllerDriver(for id: String) -> Any? { switch id { case FarDriverControllerDriver.pluginID: return 1; default: return nil } }\n"
+                "    static func makeControllerDriver(for id: String) -> Any? { switch id { case LingboControllerDriver.pluginID: return 1; case FarDriverControllerDriver.pluginID: return 2; case APTControllerDriver.pluginID: return 3; case SPDControllerDriver.pluginID: return 4; case YanxinControllerDriver.pluginID: return 5; case SuniuControllerDriver.pluginID: return 6; case AUSIControllerDriver.pluginID: return 7; case BSTControllerDriver.pluginID: return 8; default: return nil } }\n"
                 "    static func makeBatteryDriver(for id: String) -> Any? { switch id { case JKBMSDriver.pluginID: return 1; case ANTBMSDriver.pluginID: return 2; case DalyBMSDriver.pluginID: return 3; default: return nil } }\n"
                 "    static func resolveDisplaySettings(for profile: Any) {}\n"
                 "    static func makeDisplayStartConfig(settings: Any) {}\n"

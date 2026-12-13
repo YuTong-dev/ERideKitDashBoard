@@ -12,8 +12,13 @@ import PluginBatteryTianPowerBMS
 import PluginBatteryXiaohaBLE
 import PluginBatteryYanyangBMS
 import PluginControllerAPT
+import PluginControllerAUSI
+import PluginControllerBST
 import PluginControllerFarDriver
 import PluginControllerLingbo
+import PluginControllerSPD
+import PluginControllerSuniu
+import PluginControllerYanxin
 import PluginDisplayNinebot
 import PluginDisplayOpenCast
 import PluginDisplayZeeho
@@ -68,6 +73,11 @@ enum PluginRegistry {
         LingboControllerDriver.settingsDescriptor,
         FarDriverControllerDriver.settingsDescriptor,
         APTControllerDriver.settingsDescriptor,
+        SPDControllerDriver.settingsDescriptor,
+        YanxinControllerDriver.settingsDescriptor,
+        SuniuControllerDriver.settingsDescriptor,
+        AUSIControllerDriver.settingsDescriptor,
+        BSTControllerDriver.settingsDescriptor,
         JKBMSDriver.settingsDescriptor,
         ANTBMSDriver.settingsDescriptor,
         DalyBMSDriver.settingsDescriptor,
@@ -242,7 +252,9 @@ enum PluginRegistry {
             let config = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
             return LingboControllerDriver(
                 config: config,
-                circumferenceMeters: profile.calibration.circumferenceMeters
+                circumferenceMeters: profile.calibration.circumferenceMeters,
+                gearRatio: profile.calibration.gearRatio,
+                speedCalibrationFactor: profile.calibration.speedCalibrationFactor
             )
         case FarDriverControllerDriver.pluginID:
             let config = FarDriverVehicleConfig.decode(from: profile, pluginID: FarDriverControllerDriver.pluginID)
@@ -256,53 +268,49 @@ enum PluginRegistry {
                 config: config,
                 circumferenceMeters: profile.calibration.circumferenceMeters
             )
+        case SPDControllerDriver.pluginID:
+            let config = SPDVehicleConfig.decode(from: profile, pluginID: SPDControllerDriver.pluginID)
+            return SPDControllerDriver(
+                config: config,
+                calibration: profile.calibration
+            )
+        case YanxinControllerDriver.pluginID:
+            let config = YanxinVehicleConfig.decode(from: profile, pluginID: YanxinControllerDriver.pluginID)
+            return YanxinControllerDriver(
+                config: config,
+                circumferenceMeters: profile.calibration.circumferenceMeters,
+                gearRatio: profile.calibration.gearRatio,
+                speedCalibrationFactor: profile.calibration.speedCalibrationFactor
+            )
+        case SuniuControllerDriver.pluginID:
+            let config = SuniuVehicleConfig.decode(from: profile, pluginID: SuniuControllerDriver.pluginID)
+            return SuniuControllerDriver(
+                config: config,
+                circumferenceMeters: profile.calibration.circumferenceMeters,
+                gearRatio: profile.calibration.gearRatio,
+                speedCalibrationFactor: profile.calibration.speedCalibrationFactor
+            )
+        case AUSIControllerDriver.pluginID:
+            let config = AUSIVehicleConfig.decode(from: profile, pluginID: AUSIControllerDriver.pluginID)
+            return AUSIControllerDriver(
+                config: config,
+                circumferenceMeters: profile.calibration.circumferenceMeters,
+                gearRatio: profile.calibration.gearRatio,
+                speedCalibrationFactor: profile.calibration.speedCalibrationFactor
+            )
+        case BSTControllerDriver.pluginID:
+            let config = BSTVehicleConfig.decode(from: profile, pluginID: BSTControllerDriver.pluginID)
+            return BSTControllerDriver(
+                config: config,
+                speedCalibrationFactor: profile.calibration.speedCalibrationFactor
+            )
         default:
             return nil
         }
     }
 
     static func effectiveControllerCapabilities(for driver: any MotorControllerDriver) -> ControllerCapabilityProfile {
-        let reported = driver.capabilities
-        if reported != ControllerCapabilityProfile() {
-            return reported
-        }
-        switch driver.pluginID {
-        case LingboControllerDriver.pluginID:
-            return ControllerCapabilityProfile(
-                supportsAutoParamSync: false,
-                usesPolePairsForSpeed: false,
-                usesWheelGeometryForSpeed: true,
-                supportsSpeedCalibrationFactor: true,
-                passwordPolicy: .numeric6Digits,
-                usesRandomAddressPerBoot: true,
-                supportsAdaptivePolling: true,
-                supportsProtocolModeSelection: false
-            )
-        case FarDriverControllerDriver.pluginID:
-            return ControllerCapabilityProfile(
-                supportsAutoParamSync: true,
-                usesPolePairsForSpeed: true,
-                usesWheelGeometryForSpeed: true,
-                supportsSpeedCalibrationFactor: true,
-                passwordPolicy: .none,
-                usesRandomAddressPerBoot: true,
-                supportsAdaptivePolling: false,
-                supportsProtocolModeSelection: false
-            )
-        case APTControllerDriver.pluginID:
-            return ControllerCapabilityProfile(
-                supportsAutoParamSync: false,
-                usesPolePairsForSpeed: false,
-                usesWheelGeometryForSpeed: true,
-                supportsSpeedCalibrationFactor: true,
-                passwordPolicy: .none,
-                usesRandomAddressPerBoot: true,
-                supportsAdaptivePolling: false,
-                supportsProtocolModeSelection: true
-            )
-        default:
-            return reported
-        }
+        driver.capabilities
     }
 
     static func effectiveControllerCapabilities(for profile: VehicleProfile?) -> ControllerCapabilityProfile {
@@ -312,20 +320,12 @@ enum PluginRegistry {
         return effectiveControllerCapabilities(for: driver)
     }
 
-    /// Injects an ephemeral in-memory secret copy for legacy controllers that still read password
-    /// from `pluginConfigs` until upgraded to `configure(profile:secret:)`. Never persisted to disk.
+    /// Returns the runtime profile passed to `GenericControllerClient.configure(profile:secret:)`.
+    /// All password-bearing controllers (`Lingbo`, `Yanxin`) consume secrets directly in memory via
+    /// `configure(profile:secret:)` and never persist credentials inside `VehicleProfile.pluginConfigs`.
     static func runtimeControllerProfile(from profile: VehicleProfile, secret: String?) -> VehicleProfile {
-        guard profile.controllerPluginID == LingboControllerDriver.pluginID else {
-            return profile
-        }
-        var copy = profile
-        var cfg = LingboVehicleConfig.decode(from: copy, pluginID: LingboControllerDriver.pluginID)
-        let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        cfg.ffc0Password = trimmed.isEmpty ? nil : trimmed
-        if let data = cfg.encodedData() {
-            copy.pluginConfigs[LingboControllerDriver.pluginID] = data
-        }
-        return copy
+        _ = secret
+        return profile
     }
 
     static func isControllerAutoConnectEnabled(for profile: VehicleProfile) -> Bool {
@@ -337,6 +337,16 @@ enum PluginRegistry {
             return FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
         case APTControllerDriver.pluginID:
             return APTVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case SPDControllerDriver.pluginID:
+            return SPDVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case YanxinControllerDriver.pluginID:
+            return YanxinVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case SuniuControllerDriver.pluginID:
+            return SuniuVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case AUSIControllerDriver.pluginID:
+            return AUSIVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case BSTControllerDriver.pluginID:
+            return BSTVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
         default:
             return readBoolFlag(from: profile, pluginID: pluginID, key: "autoConnect", defaultValue: true)
         }
@@ -351,6 +361,16 @@ enum PluginRegistry {
             return FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
         case APTControllerDriver.pluginID:
             return APTVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case SPDControllerDriver.pluginID:
+            return SPDVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case YanxinControllerDriver.pluginID:
+            return YanxinVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case SuniuControllerDriver.pluginID:
+            return SuniuVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case AUSIControllerDriver.pluginID:
+            return AUSIVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case BSTControllerDriver.pluginID:
+            return BSTVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
         default:
             return readBoolFlag(from: profile, pluginID: pluginID, key: "isAlwaysPowered", defaultValue: false)
         }
@@ -376,6 +396,41 @@ enum PluginRegistry {
             }
         case APTControllerDriver.pluginID:
             var cfg = APTVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case SPDControllerDriver.pluginID:
+            var cfg = SPDVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case YanxinControllerDriver.pluginID:
+            var cfg = YanxinVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case SuniuControllerDriver.pluginID:
+            var cfg = SuniuVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case AUSIControllerDriver.pluginID:
+            var cfg = AUSIVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case BSTControllerDriver.pluginID:
+            var cfg = BSTVehicleConfig.decode(from: profile, pluginID: pluginID)
             if key == "autoConnect" { cfg.autoConnect = value }
             if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
             if let data = cfg.encodedData() {
@@ -634,6 +689,16 @@ enum PluginRegistry {
             return FarDriverVehicleConfig().encodedData()
         case APTControllerDriver.pluginID:
             return APTVehicleConfig().encodedData()
+        case SPDControllerDriver.pluginID:
+            return SPDVehicleConfig().encodedData()
+        case YanxinControllerDriver.pluginID:
+            return YanxinVehicleConfig().encodedData()
+        case SuniuControllerDriver.pluginID:
+            return SuniuVehicleConfig().encodedData()
+        case AUSIControllerDriver.pluginID:
+            return AUSIVehicleConfig().encodedData()
+        case BSTControllerDriver.pluginID:
+            return BSTVehicleConfig().encodedData()
         case JKBMSDriver.pluginID:
             return JKBMSConfig().encodedData()
         case ANTBMSDriver.pluginID:
