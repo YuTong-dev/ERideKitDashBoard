@@ -262,7 +262,7 @@ final class FluxVMAndSecurityTests: XCTestCase {
         )
         XCTAssertEqual(installed.installId, "hot.community.orbital_post")
         XCTAssertTrue(installed.manifest.capabilities.requiresVehicleTelemetry)
-        XCTAssertTrue(installed.manifest.capabilities.supportsBoost)
+        XCTAssertTrue(installed.manifest.hasCustomBoostEffect)
 
         // Verify descriptor and sprite URL resolver
         let desc = installed.toThemeDescriptor()
@@ -321,7 +321,7 @@ final class FluxVMAndSecurityTests: XCTestCase {
 
     func testHeaderMarkerRequiresMatchingDialectAndReservedIdRejected() throws {
         let singleFileNinebot = """
-        // @ninebot-theme id=community_asuka name="Asuka" version="1.0.0" author="fan"
+        // @ninebot-theme id=community_asuka name="Asuka" entry=drawTheme version="1.0.0" author="fan"
         func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
             canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 100.0, height: 100.0), color: rgba(0.0, 0.0, 0.0, 1.0))
         }
@@ -340,7 +340,7 @@ final class FluxVMAndSecurityTests: XCTestCase {
         // Reserved built-in IDs ("cockpit", "bmw") MUST be rejected
         for reserved in ["cockpit", "bmw", "minimal", "aurora", "track"] {
             let src = """
-            // @eride-theme id=\(reserved) name="Conflict"
+            // @eride-theme id=\(reserved) name="Conflict" entry=drawTheme
             func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
             """
             XCTAssertThrowsError(try HotThemePackageParser.parse(files: ["theme.swift": Data(src.utf8)])) { err in
@@ -350,7 +350,7 @@ final class FluxVMAndSecurityTests: XCTestCase {
 
         // Community IDs like "asuka" or "firefly" are NOT reserved by ERideKitDashBoard
         let communitySrc = """
-        // @eride-theme id=asuka name="Community Theme"
+        // @eride-theme id=asuka name="Community Theme" entry=drawTheme
         func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
         """
         let communityParsed = try HotThemePackageParser.parse(files: ["theme.swift": Data(communitySrc.utf8)])
@@ -360,7 +360,7 @@ final class FluxVMAndSecurityTests: XCTestCase {
     func testMonorepoIndexDetectionAndSubpathSlicing() throws {
         let indexJSON = #"{"themes": ["themes/alpha", "themes/beta"]}"#
         let alphaSwift = """
-        // @eride-theme id=alpha_dash name="Alpha"
+        // @eride-theme id=alpha_dash name="Alpha" entry=drawTheme
         func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
         """
         let files: [String: Data] = [

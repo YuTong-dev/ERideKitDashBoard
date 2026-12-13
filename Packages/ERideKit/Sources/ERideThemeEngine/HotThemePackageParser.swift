@@ -514,7 +514,8 @@ public enum HotThemePackageParser {
         for path in swiftPaths {
             guard let data = files[path], let text = String(data: data, encoding: .utf8) else { continue }
             guard let kv = parseThemeHeader(from: text, markers: headerMarkers) else { continue }
-            guard let id = kv["id"]?.lowercased(), let entry = kv["entry"] else { continue }
+            guard let id = kv["id"]?.lowercased() else { continue }
+            let entry = kv["entry"] ?? "drawTheme"
 
             func parseBoolFlag(_ key: String, default def: Bool) -> Bool {
                 guard let raw = kv[key]?.lowercased() else { return def }
