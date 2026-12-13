@@ -17,11 +17,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify-macos:
-    name: Apple Silicon SwiftPM + E2E + Xcode + PreviewCLI
+  static-and-unit-tests:
+    name: 1. Static Guard, Channel A & 20 SwiftPM Test Targets
     runs-on: macos-15
-    timeout-minutes: 35
-
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,10 +69,26 @@ jobs:
       - name: SwiftPM Unit & Fuzz Tests (Packages/ERideKit — 20 test targets)
         run: swift test --package-path Packages/ERideKit
 
-      - name: E2E Channel B (SwiftPM Standalone Suite)
+  e2e-channel-b:
+    name: 2. E2E Channel B (SwiftPM Standalone Suite)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run E2E Channel B
         run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift
 
-      - name: E2E Channel C (iOS Simulator Debug + Release Build & Symbol Gate)
+  e2e-channel-c-xcode:
+    name: 3. E2E Channel C (iOS Simulator Debug + Release & Symbol Gate)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run E2E Channel C
         run: |
           if ! python3 Tests/ERideKitE2ETests/run_e2e.py --mode xcode; then
             echo "=== Capturing full Debug xcodebuild diagnostics ==="
@@ -81,19 +96,27 @@ jobs:
             exit 1
           fi
 
-      - name: ERidePreviewCLI Self-Test & Render Visual Snapshots
+  preview-cli-and-artifacts:
+    name: 4. ERidePreviewCLI Self-Test & Dashboard PNG Artifacts
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ERidePreviewCLI Self-Test & Export Visual Snapshots
         run: |
           swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --self-test
           mkdir -p /tmp/eride_previews/all_themes /tmp/eride_previews/screens /tmp/eride_previews/states
           swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --dump-all /tmp/eride_previews/all_themes --screen 5inch --keepout-overlay
           swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --dump-screens /tmp/eride_previews/screens --theme cockpit --keepout-overlay
           swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --dump-states /tmp/eride_previews/states --theme cockpit --screen 5inch
+          ls -la /tmp/eride_previews/all_themes /tmp/eride_previews/screens /tmp/eride_previews/states
 
       - name: Upload Dashboard Visual Preview Artifacts
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: eride-dashboard-previews-${{ github.run_number }}
           path: /tmp/eride_previews
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 14

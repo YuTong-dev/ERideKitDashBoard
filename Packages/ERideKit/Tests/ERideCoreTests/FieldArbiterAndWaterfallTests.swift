@@ -640,7 +640,13 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         firstSession.simulateIncoming(characteristicUUID: "FFF1", data: Data([40, 30]))
 
         // Wait past watchdog timeout (0.25s) + backoff (0.05s) so watchdog emits .off evidence and reconnects
-        try await Task.sleep(nanoseconds: 450_000_000)
+        for _ in 0..<30 {
+            let hasOff = recorder.snapshot().contains { $0.powerEvidence?.tier == .ignitionSwitched && $0.powerEvidence?.state == .off }
+            if hasOff && broker.openedSessions.count >= 2 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
 
         let captured = recorder.snapshot()
         XCTAssertTrue(captured.contains { $0.powerEvidence?.tier == .ignitionSwitched && $0.powerEvidence?.state == .on })
