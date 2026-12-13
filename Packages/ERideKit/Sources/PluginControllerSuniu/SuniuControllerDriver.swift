@@ -27,11 +27,11 @@ public final class SuniuControllerDriver: MotorControllerDriver, @unchecked Send
     /// `"SUNIU"` contains `"NIU"` as an internal substring (`SU` + `NIU`).
     public static let excludedNameKeywords: [String] = [
         "NINEBOT", "NB-", "NB_", "SEGWAY", "MISCOOTER", "M365",
-        "OPENCAN", "SLCAN", "GVRET", "ZEEHO", "YADEA", "NIU-", "NIU_",
+        "OPENCAN", "SLCAN", "GVRET", "ZEEHO", "YADEA",
         "YUANQU", "YUNQU", "FARDRIVER", "FARD", "CONTROLDM", "FD-", "FD_",
         "LINGBO", "LBMC", "X260", "凌博",
         "APT", "ANPEI", "安沛", "NEOPOLO",
-        "AUSI", "奥思", "AIMA",
+        "AUSI", "奥思", "玉铖", "AIMA",
         "HW_", "HW-", "HOBBYWING", "好盈", "SPD-", "SPD_",
         "YANXIN", "雁鑫", "VITMC", "BLE_VIT", "VIT-", "VIT_",
         "BST-", "BST_", "蓝石", "BLUESTONE",
@@ -41,9 +41,9 @@ public final class SuniuControllerDriver: MotorControllerDriver, @unchecked Send
         "LLT-", "LLT_", "LLTBMS", "LLTPOWER", "OVERKILL",
         "TITAN-", "TITAN_", "TITANBMS", "SBL-", "SBL_",
         "DALY", "DL-", "DL_", "DLBMS", "达锂",
-        "TP_", "TP-", "TIANPOWER", "天邦达",
-        "YY-", "YY_", "YANYANG", "燕阳",
-        "LANBAO", "蓝宝", "LUXING", "陆行", "XIAOHA", "小哈",
+        "TP_", "TP-", "TIANPWR", "TIANPOWER", "天邦达",
+        "YY-", "YY_", "YYBMS", "YANYANG", "彦阳",
+        "LANBAO", "BLUEBABE", "蓝宝", "LUXING", "陆行", "XIAOHA", "小哈",
         "HBB", "LEDDMX", "APPLE", "AIRPOD", "HUAWEI", "WATCH"
     ]
 
@@ -286,7 +286,12 @@ public final class SuniuControllerDriver: MotorControllerDriver, @unchecked Send
     ) -> Bool {
         _ = oldSecret
         _ = newSecret
-        return oldProfile.controllerPluginID != newProfile.controllerPluginID
+        if oldProfile.controllerPluginID != newProfile.controllerPluginID {
+            return true
+        }
+        let oldConfig = SuniuVehicleConfig.decode(from: oldProfile, pluginID: pluginID)
+        let newConfig = SuniuVehicleConfig.decode(from: newProfile, pluginID: pluginID)
+        return oldConfig.isAlwaysPowered != newConfig.isAlwaysPowered
     }
 
     public func initialHandshakeCommands() -> [Data] {

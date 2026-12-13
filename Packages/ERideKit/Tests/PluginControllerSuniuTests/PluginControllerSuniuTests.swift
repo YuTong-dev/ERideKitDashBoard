@@ -456,6 +456,23 @@ final class PluginControllerSuniuTests: XCTestCase {
         // Disconnect / resetSession MUST clear cached realtime so calibration edits never resurrect stale observations
         driver.resetSession()
         XCTAssertNil(driver.recomputeDerivedObservationIfPossible(timestamp: now, uptime: 32.0))
+
+        // requiresSessionReconnect: false on calibration-only change, true on isAlwaysPowered or pluginID change
+        XCTAssertFalse(driver.requiresSessionReconnect(
+            from: baseProfile, oldSecret: nil, to: updatedProfile, newSecret: nil
+        ))
+
+        var alwaysOnProfile = baseProfile
+        alwaysOnProfile.pluginConfigs[SuniuControllerDriver.pluginID] = SuniuVehicleConfig(isAlwaysPowered: true).encodedData()
+        XCTAssertTrue(driver.requiresSessionReconnect(
+            from: baseProfile, oldSecret: nil, to: alwaysOnProfile, newSecret: nil
+        ))
+
+        var switchedPluginProfile = baseProfile
+        switchedPluginProfile.controllerPluginID = "controller.lingbo"
+        XCTAssertTrue(driver.requiresSessionReconnect(
+            from: baseProfile, oldSecret: nil, to: switchedPluginProfile, newSecret: nil
+        ))
     }
 
     func testAlwaysPoweredPowerEvidenceAndCapabilitiesAndLinkProfile() throws {
@@ -631,9 +648,22 @@ final class PluginControllerSuniuTests: XCTestCase {
             )
         }
 
+        // Guard against DeviceLeaseTable self-exclusion: excludedNameKeywords must never substring-match Suniu names
+        for validName in ["SUNIU-72100", "SUNIU_72100", "SUNIU-84", "SUNIU-PRO", "SUNIU", "速牛_F120", "速牛控制器"] {
+            let upper = validName.uppercased()
+            XCTAssertFalse(
+                SuniuControllerDriver.excludedNameKeywords.contains { upper.contains($0) },
+                "excludedNameKeywords must not self-exclude '\(validName)'"
+            )
+        }
+
         // Exact Suniu name + known service -> 90
         XCTAssertEqual(driver.matchConfidence(
             for: makePeripheral(name: "SUNIU-72100", services: ["FF00"]),
+            boundPeripheralID: nil
+        ), 90)
+        XCTAssertEqual(driver.matchConfidence(
+            for: makePeripheral(name: "SUNIU_72100", services: ["FF00"]),
             boundPeripheralID: nil
         ), 90)
         XCTAssertEqual(driver.matchConfidence(
@@ -652,6 +682,10 @@ final class PluginControllerSuniuTests: XCTestCase {
         // Name match without advertised service -> 80
         XCTAssertEqual(driver.matchConfidence(
             for: makePeripheral(name: "SUNIU-72100", services: []),
+            boundPeripheralID: nil
+        ), 80)
+        XCTAssertEqual(driver.matchConfidence(
+            for: makePeripheral(name: "SUNIU_72100", services: []),
             boundPeripheralID: nil
         ), 80)
         XCTAssertEqual(driver.matchConfidence(
@@ -702,6 +736,7 @@ final class PluginControllerSuniuTests: XCTestCase {
             ("Ninebot-E125", ["FFE0"]),
             ("Segway-GT2", ["FF00"]),
             ("NIU-N1S", ["FF00"]),
+            ("NIU_123", ["FF00"]),
             ("NIU", ["FF00"]),
             ("LB-72150", ["FFF0"]),
             ("Lingbo-FOC", ["FFF0"]),
@@ -719,8 +754,12 @@ final class PluginControllerSuniuTests: XCTestCase {
             ("JK-B2A24S", ["FFE0"]),
             ("DL-BMS", ["FFF0"]),
             ("TP_BMS", ["FF00"]),
+            ("TIANPWR-24S", ["FF00"]),
             ("YY-BMS", ["FFE0"]),
+            ("YYBMS-20S", ["FFE0"]),
+            ("彦阳BMS", ["FFE0"]),
             ("Lanbao-BMS", ["FFE0"]),
+            ("BLUEBABE-01", ["FFE0"]),
             ("Luxing-BMS", ["FFE0"]),
             ("Xiaoha-BLE", ["FFE0"]),
             ("AirPods Pro", ["FF00"]),
