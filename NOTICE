@@ -1,0 +1,47 @@
+# ERideKitDashBoard (ERideDash) — Third-Party Notices & Attributions
+
+`ERideKitDashBoard` (`ERideDash`) is an independent, multi-vendor microkernel e-ride dashboard application developed and maintained by `YuTong-dev`. It is **not** an official release of, nor affiliated with, sponsored by, or endorsed by any upstream project or vehicle/controller manufacturer.
+
+---
+
+## 1. Upstream Attribution: NinebotDash (`GPL-3.0-only` + Section 7 NOTICE)
+
+Portions of the dashboard rendering kernel, reactive theme engine, dark map tile processing, and motor controller protocol support in `ERideKitDashBoard` are adapted and modified (2026-12) from **NinebotDash**:
+
+- **Original Author**: Fancy (`zyfzsi`)
+- **Original Repository**: <https://github.com/zyfzsi/NinebotDash>
+- **Upstream License**: GNU General Public License v3.0 (`GPL-3.0-only`) with Section 7 additional terms
+- **Adapted & Modified Areas**:
+  - `Packages/ERideKit/Sources/ERideThemeEngine/` — FluxSwift v1 parser/compiler/sandbox VM, ZIP extractor, multi-source theme archive fetcher, and registry client (refactored for ERideKitDashBoard's vendor-neutral microkernel and dialect plugin architecture)
+  - `Packages/ERideKit/Sources/ERideRendering/` — `DashCanvas` abstraction, CoreText font/sprite caching, responsive layout solver, Boost/wallpaper overlays, and reactive built-in theme layouts (adapted for `ERideDomain` telemetry snapshots and multi-surface rendering; **zero** third-party game/anime IP artwork or `Firefly` assets are included)
+  - `Packages/ERideKit/Sources/ERideNavigation/` — `GeoCoordMath` and `DarkMapTileProcessor` Mercator lockstep dark-tile pipeline
+  - `Packages/ERideKit/Sources/PluginControllerAPT/` — APT / APT-F / A8 / V5 / V6 / AUSI BLE controller protocol framing (adapted into ERideKitDashBoard's Slot 3 `MotorControllerDriver` plugin interface)
+
+In accordance with GPL-3.0 Sections 5(a) and 7(b)–(e):
+- `ERideKitDashBoard` uses a distinct application name, branding, icons, and bundle identifier, and is clearly identified as an independent modified/adapted work rather than an official `NinebotDash` release.
+- Original author attribution to Fancy (`zyfzsi`) and community theme authors (`author` / `authorUrl`) is preserved; upstream author and project names are not used for endorsement or promotion.
+- Note for downstream redistributors: files adapted from `GPL-3.0-only` upstream components remain subject to GNU GPL v3.0 (see [LICENSE](LICENSE)).
+
+---
+
+## 2. Upstream Attribution: Ninebot Display Streaming (`GPL-3.0-or-later`)
+
+The transport protocol files in `Packages/ERideKit/Sources/PluginDisplayNinebot/` (`NinebotProtocol.swift`, `NinebotH264Encoder.swift`, `NinebotUDPSocket.swift`, `NinebotKCPVideo.swift`) preserve `GPL-3.0-or-later` attribution to `xmz28/CarWithin` and `xmz28/ninebot_pro` in their respective file headers.
+
+---
+
+## 3. Embedded C KCP Library (`MIT`)
+
+`Packages/ERideKit/Sources/CKCP/` contains Skywind's KCP ARQ implementation licensed under the MIT License; see `Packages/ERideKit/Sources/CKCP/KCP-LICENSE.txt`.
+
+---
+
+## 4. Bundled Font (`SIL Open Font License 1.1`)
+
+`Packages/ERideKit/Sources/ERideRendering/Resources/Fonts/ChakraPetch-Bold.ttf` is licensed under the SIL Open Font License 1.1; see `Packages/ERideKit/Sources/ERideRendering/Resources/Fonts/OFL.txt`.
+
+---
+
+## 5. Third-Party Trademarks
+
+All vehicle, controller, BMS, display, and map service brand names referenced solely for interoperability compatibility belong to their respective trademark owners.
