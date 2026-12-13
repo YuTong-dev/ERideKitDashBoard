@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "ERidePreviewServer", targets: ["ERidePreviewServer"]),
         .library(name: "PluginBatteryANTBMS", targets: ["PluginBatteryANTBMS"]),
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
+        .library(name: "PluginBatteryJBDBMS", targets: ["PluginBatteryJBDBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
@@ -66,6 +67,10 @@ let package = Package(
         ),
         .target(
             name: "PluginBatteryDalyBMS",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginBatteryJBDBMS",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -139,6 +144,10 @@ let package = Package(
         .testTarget(
             name: "PluginBatteryDalyBMSTests",
             dependencies: ["PluginBatteryDalyBMS", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginBatteryJBDBMSTests",
+            dependencies: ["PluginBatteryJBDBMS", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginBatteryJKBMSTests",

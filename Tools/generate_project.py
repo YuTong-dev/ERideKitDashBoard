@@ -28,6 +28,7 @@ ERIDEKIT_PRODUCTS = [
     "ERidePreviewServer",
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
+    "PluginBatteryJBDBMS",
     "PluginBatteryJKBMS",
     "PluginControllerAPT",
     "PluginControllerFarDriver",
