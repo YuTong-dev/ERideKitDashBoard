@@ -44,7 +44,13 @@ final class PluginControllerLingboTests: XCTestCase {
         XCTAssertTrue(LingboProtocol.verifyChecksum(LingboProtocol.queryControllerBasic))
         XCTAssertEqual(LingboProtocol.queryMotorCoeff, Data([0xAA, 0x55, 0x03, 0x20, 0x00, 0x22]))
         XCTAssertTrue(LingboProtocol.verifyChecksum(LingboProtocol.queryMotorCoeff))
-        XCTAssertEqual(LingboReadOnlyCommand.allCases.map(\.rawValue), [0x01, 0x20, 0x22])
+        XCTAssertEqual(LingboProtocol.readParamSlot, Data([0xAA, 0x55, 0x06, 0x10, 0xB0, 0xB1, 0xB2, 0xB3, 0xDB]))
+        XCTAssertTrue(LingboProtocol.verifyChecksum(LingboProtocol.readParamSlot))
+        XCTAssertEqual(LingboProtocol.queryMotorCoeffShort, Data([0xAA, 0x55, 0x02, 0x20, 0x21]))
+        XCTAssertTrue(LingboProtocol.verifyChecksum(LingboProtocol.queryMotorCoeffShort))
+        XCTAssertEqual(LingboProtocol.queryFOCMonitorShort, Data([0xAA, 0x55, 0x02, 0x22, 0x23]))
+        XCTAssertTrue(LingboProtocol.verifyChecksum(LingboProtocol.queryFOCMonitorShort))
+        XCTAssertEqual(LingboReadOnlyCommand.allCases.map(\.rawValue), [0x01, 0x10, 0x20, 0x22])
     }
 
     func testParseRealX260MMotorCoeffAndPhaseCurrentAndGear() throws {
@@ -412,8 +418,12 @@ final class PluginControllerLingboTests: XCTestCase {
 
         let lp = driver.linkProfile
         XCTAssertTrue(lp.isAlwaysPowered)
-        XCTAssertEqual(lp.preSubscribeAuthWrite?.characteristicUUID, LingboProtocol.authCharacteristicUUIDString)
-        XCTAssertEqual(lp.preSubscribeAuthWrite?.payload, Data("AT+BOND=123456".utf8))
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.serviceUUID, LingboProtocol.atBondServiceUUIDString)
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.characteristicUUID, "")
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.payload, Data("AT+BOND=123456\r\n".utf8))
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.writeWithResponse, true)
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.postWriteDelaySeconds ?? 0, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.requirePinnedPeripheralID, true)
 
         // Stationary always-powered frame (0 rpm, 0 W) -> .off with .motionDerived
         var idleBytes = [UInt8](repeating: 0, count: 40)
@@ -490,13 +500,20 @@ final class PluginControllerLingboTests: XCTestCase {
                 bytes[0] = 0xAA
                 bytes[1] = 0x55
                 bytes[2] = UInt8(total - 3)
-                bytes[3] = [0x62, 0x60, 0x41, 0x22, 0x01, 0x20, 0xFF][prng.nextInt(7)]
+                bytes[3] = [0x62, 0x60, 0x50, 0x41, 0x22, 0x10, 0x01, 0x20, 0xE2, 0xFF][prng.nextInt(10)]
                 bytes.append(LingboProtocol.checksum(of: bytes))
                 rawData = Data([0xAA] + bytes).dropFirst(1)
             }
 
             _ = LingboProtocol.verifyChecksum(rawData)
-            _ = LingboProtocol.parseFOCMonitor(rawData, circumferenceMeters: 1.26, motorIBase: prng.nextInt(10_000))
+            _ = LingboProtocol.isValidReadParamSlotReply(rawData)
+            _ = LingboProtocol.parseFOCMonitor(
+                rawData,
+                circumferenceMeters: 1.26,
+                motorIBase: prng.nextInt(10_000),
+                gearRatio: 1.5,
+                speedCalibrationFactor: 1.05
+            )
             _ = LingboProtocol.parseMotorCoeff(rawData)
             _ = LingboProtocol.parseControllerBasic(rawData)
             _ = policy.validateOutbound(rawData, permission: .readOnlyTelemetry)
@@ -530,5 +547,287 @@ final class PluginControllerLingboTests: XCTestCase {
         driver.configure(profile: profile)
         XCTAssertFalse(driver.autoConnectEnabled)
         XCTAssertEqual(LingboVehicleConfig.decode(from: profile).autoConnect, false)
+    }
+
+    // MARK: - Wave 1 Foundation Upgrades & Real-Hardware Protocol Fixes
+
+    func testFFC0SecretBondingFallbackChannelsAndCapabilities() {
+        let driver = LingboControllerDriver()
+        let caps = driver.capabilities
+        XCTAssertEqual(caps.passwordPolicy, .numeric6Digits)
+        XCTAssertTrue(caps.usesWheelGeometryForSpeed)
+        XCTAssertFalse(caps.usesPolePairsForSpeed)
+        XCTAssertTrue(caps.supportsSpeedCalibrationFactor)
+        XCTAssertTrue(caps.supportsAdaptivePolling)
+        XCTAssertTrue(caps.usesRandomAddressPerBoot)
+        XCTAssertEqual(driver.extraHandshakeGraceSeconds, 2.0, accuracy: 0.0001)
+        XCTAssertTrue(driver.supportsWriteModeAutoFlip)
+
+        let profile = VehicleProfile.template(name: "LingboSecret", controllerPluginID: LingboControllerDriver.pluginID)
+        driver.configure(profile: profile, secret: "654321")
+
+        let lp = driver.linkProfile
+        XCTAssertTrue(lp.usesRandomAddressPerBoot)
+        XCTAssertEqual(lp.additionalChannels.count, 3)
+        XCTAssertEqual(lp.additionalChannels[0], BLEGATTChannel(
+            serviceUUID: LingboProtocol.ffe0ServiceUUIDString,
+            writeCharacteristicUUID: LingboProtocol.ffe2CharacteristicUUIDString,
+            notifyCharacteristicUUID: LingboProtocol.ffe1CharacteristicUUIDString
+        ))
+        XCTAssertEqual(lp.additionalChannels[1], BLEGATTChannel(
+            serviceUUID: LingboProtocol.ffe0ServiceUUIDString,
+            writeCharacteristicUUID: LingboProtocol.ffe1CharacteristicUUIDString,
+            notifyCharacteristicUUID: LingboProtocol.ffe1CharacteristicUUIDString
+        ))
+        XCTAssertEqual(lp.additionalChannels[2], BLEGATTChannel(
+            serviceUUID: LingboProtocol.fe40ServiceUUIDString,
+            writeCharacteristicUUID: LingboProtocol.fe40WriteCharacteristicUUIDString,
+            notifyCharacteristicUUID: LingboProtocol.fe40NotifyCharacteristicUUIDString
+        ))
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.serviceUUID, LingboProtocol.atBondServiceUUIDString)
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.characteristicUUID, "")
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.payload, Data("AT+BOND=654321\r\n".utf8))
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.postWriteDelaySeconds ?? 0, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(lp.preSubscribeAuthWrite?.requirePinnedPeripheralID, true)
+
+        // Invalid non-6-digit secrets must NOT produce a preSubscribeAuthWrite
+        let badSecretLP = driver.linkProfile(forDeviceNameHint: "LBMC", secret: "12345")
+        XCTAssertNil(badSecretLP.preSubscribeAuthWrite)
+        let alphaSecretLP = driver.linkProfile(forDeviceNameHint: "LBMC", secret: "BOND99")
+        XCTAssertNil(alphaSecretLP.preSubscribeAuthWrite)
+
+        // Legacy config non-6-digit fallback keeps E2E_T1_A8_01 compatible when secret is nil
+        let legacyDriver = LingboControllerDriver(config: LingboVehicleConfig(ffc0Password: "BOND99"))
+        let legacyLP = legacyDriver.linkProfile(forDeviceNameHint: "LB_Controller", secret: nil)
+        XCTAssertEqual(legacyLP.preSubscribeAuthWrite?.serviceUUID, LingboProtocol.serviceUUIDString)
+        XCTAssertEqual(legacyLP.preSubscribeAuthWrite?.characteristicUUID, LingboProtocol.authCharacteristicUUIDString)
+        XCTAssertEqual(legacyLP.preSubscribeAuthWrite?.payload, Data("AT+BOND=BOND99\r\n".utf8))
+    }
+
+    func testCommandGuardAllowsReadParamSlotAnd5Byte6ByteQueriesOnly() {
+        let policy = LingboCommandGuardPolicy()
+        XCTAssertEqual(policy.validateOutbound(LingboProtocol.readParamSlot, permission: .readOnlyTelemetry), .allowed)
+        XCTAssertEqual(policy.validateOutbound(LingboProtocol.queryMotorCoeffShort, permission: .readOnlyTelemetry), .allowed)
+        XCTAssertEqual(policy.validateOutbound(LingboProtocol.queryFOCMonitorShort, permission: .readOnlyTelemetry), .allowed)
+        XCTAssertEqual(policy.validateOutbound(LingboProtocol.queryMotorCoeff, permission: .readOnlyTelemetry), .allowed)
+        XCTAssertEqual(policy.validateOutbound(LingboProtocol.queryFOCMonitor, permission: .readOnlyTelemetry), .allowed)
+
+        // Non-zero startIndex slice of readParamSlot must pass cleanly
+        let slicedSlot = (Data([0x99, 0x88]) + LingboProtocol.readParamSlot).dropFirst(2)
+        XCTAssertEqual(policy.validateOutbound(slicedSlot, permission: .readOnlyTelemetry), .allowed)
+
+        // Mutated 0x10 payload with valid checksum MUST be rejected (fail-closed)
+        var badSlot: [UInt8] = [0xAA, 0x55, 0x06, 0x10, 0xB0, 0xB1, 0xB2, 0xFF]
+        badSlot.append(LingboProtocol.checksum(of: badSlot))
+        XCTAssertFalse(policy.validateOutbound(Data(badSlot), permission: .explicitUserPairing).isAllowed)
+
+        // Non-zero param on 0x22 with valid checksum MUST be rejected
+        var badFoc: [UInt8] = [0xAA, 0x55, 0x03, 0x22, 0x01]
+        badFoc.append(LingboProtocol.checksum(of: badFoc))
+        XCTAssertFalse(policy.validateOutbound(Data(badFoc), permission: .explicitUserPairing).isAllowed)
+    }
+
+    func testHandshakeBurstWriteModeFlipAndMotorCoeffRetryPlan() throws {
+        let driver = LingboControllerDriver()
+        let hs = driver.initialHandshakeFrames()
+        XCTAssertEqual(hs.map(\.data), [
+            LingboProtocol.readParamSlot,
+            LingboProtocol.queryControllerBasic,
+            LingboProtocol.queryMotorCoeff,
+            LingboProtocol.queryFOCMonitor
+        ])
+        XCTAssertEqual(hs.map(\.delayAfterMs), [80, 80, 80, 0])
+        XCTAssertEqual(driver.onWriteModeFlipped(uptime: 5.0), hs)
+
+        // Before 1.2s from connectedAtUptime: normal FOC poll only
+        let plan0 = driver.nextPollPlan(
+            speedKmh: 20.0,
+            powerWatts: 500.0,
+            nowUptime: 10.5,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: 10.4,
+            lastWriteUptime: 10.4
+        )
+        XCTAssertEqual(plan0.frames.map(\.data), [LingboProtocol.queryFOCMonitor])
+        XCTAssertEqual(plan0.nextPollIntervalMs, 100)
+
+        // At +1.2s without 0x60 reply: retry #1 sends queryMotorCoeff (60ms) + queryFOCMonitor
+        let retry1 = driver.nextPollPlan(
+            speedKmh: 0.0,
+            powerWatts: 0.0,
+            nowUptime: 12.1,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: 11.9,
+            lastWriteUptime: 11.9
+        )
+        XCTAssertEqual(retry1.frames.map(\.data), [LingboProtocol.queryMotorCoeff, LingboProtocol.queryFOCMonitor])
+        XCTAssertEqual(retry1.frames[0].delayAfterMs, 60)
+        XCTAssertEqual(retry1.nextPollIntervalMs, 300)
+
+        // At +2.5s (1.3s after retry #1): retry #2 fires
+        let retry2 = driver.nextPollPlan(
+            speedKmh: 15.0,
+            powerWatts: 300.0,
+            nowUptime: 13.4,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: 13.3,
+            lastWriteUptime: 13.3
+        )
+        XCTAssertEqual(retry2.frames.map(\.data), [LingboProtocol.queryMotorCoeff, LingboProtocol.queryFOCMonitor])
+        XCTAssertEqual(retry2.nextPollIntervalMs, 100)
+
+        // Max 2 retries reached -> no retry #3 even after another 2.0s
+        let afterMax = driver.nextPollPlan(
+            speedKmh: 15.0,
+            powerWatts: 300.0,
+            nowUptime: 16.0,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: 15.9,
+            lastWriteUptime: 15.9
+        )
+        XCTAssertEqual(afterMax.frames.map(\.data), [LingboProtocol.queryFOCMonitor])
+
+        // Reset session, deliver 0x60 reply -> no retries needed
+        driver.resetSession()
+        let coeffData = try XCTUnwrap(LingboProtocol.data(fromHex: "aa550d60ee01c01232006400110807e3"))
+        let coeffObs = driver.ingestNotification(data: coeffData, characteristicUUID: "FFE1", timestamp: Date(), uptime: 20.5)
+        XCTAssertEqual(coeffObs.count, 1)
+        let afterCoeff = driver.nextPollPlan(
+            speedKmh: 20.0,
+            powerWatts: 400.0,
+            nowUptime: 25.0,
+            connectedAtUptime: 20.0,
+            lastRealtimeUptime: 24.9,
+            lastWriteUptime: 24.9
+        )
+        XCTAssertEqual(afterCoeff.frames.map(\.data), [LingboProtocol.queryFOCMonitor])
+    }
+
+    func testBigEndianCoeffSubZeroShortTempAbsRpmSummaryAndHotReload() throws {
+        // 1. 0x60 Big-Endian iBase / vBase fallback (iBase = 500 = 0x01F4 BE -> LE would be 0xF401 = -3071 or 62465;
+        //    use iBase = 0x0125 = 293 BE -> LE = 0x2501 = 9473 (> 8192 implausible!), vBase = 7200 = 0x1C20 BE -> 72.00V)
+        var beCoeff: [UInt8] = [0xAA, 0x55, 0x0D, 0x60]
+        beCoeff.append(contentsOf: [0x01, 0x25]) // BE iBase = 293; LE = 9473 (implausible)
+        beCoeff.append(contentsOf: [0x1C, 0x20]) // BE vBase = 7200 (72.00V)
+        beCoeff.append(contentsOf: [UInt8](repeating: 0, count: 7))
+        beCoeff.append(LingboProtocol.checksum(of: beCoeff))
+        let parsedBECoeff = try XCTUnwrap(LingboProtocol.parseMotorCoeff(Data(beCoeff)))
+        XCTAssertEqual(parsedBECoeff.iBase, 293)
+        XCTAssertEqual(parsedBECoeff.vBaseVolts ?? 0, 72.0, accuracy: 0.01)
+
+        // 2. 0x62 error-bit status (0xE2, bit7=1) and request echo (0x22, bit6=0) must be rejected
+        var errFrame = Array(try XCTUnwrap(LingboProtocol.data(fromHex: realFrame1Hex)))
+        errFrame[3] = 0xE2
+        errFrame[errFrame.count - 1] = LingboProtocol.checksum(of: Array(errFrame.dropLast()))
+        XCTAssertNil(LingboProtocol.parseFOCMonitor(Data(errFrame), circumferenceMeters: 1.42))
+
+        errFrame[3] = 0x22
+        errFrame[errFrame.count - 1] = LingboProtocol.checksum(of: Array(errFrame.dropLast()))
+        XCTAssertNil(LingboProtocol.parseFOCMonitor(Data(errFrame), circumferenceMeters: 1.42))
+
+        // 3. 19-byte short frame with winter sub-zero temperatures (-12 C ECU, -5 C motor) and negative RPM (-300 rpm)
+        var shortFrame = [UInt8](repeating: 0, count: 18)
+        shortFrame[0] = 0xAA; shortFrame[1] = 0x55; shortFrame[2] = 16; shortFrame[3] = 0x62
+        let negRpm = UInt16(bitPattern: Int16(-300))
+        shortFrame[4] = UInt8(negRpm & 0xFF); shortFrame[5] = UInt8(negRpm >> 8)
+        shortFrame[10] = 0x20; shortFrame[11] = 0x1C // 72.00V
+        shortFrame[12] = 0xF4; shortFrame[13] = 0x01 // +10.00A (500 / 50)
+        let negEcu = UInt16(bitPattern: Int16(-12))
+        shortFrame[14] = UInt8(negEcu & 0xFF); shortFrame[15] = UInt8(negEcu >> 8)
+        let negMotor = UInt16(bitPattern: Int16(-5))
+        shortFrame[16] = UInt8(negMotor & 0xFF); shortFrame[17] = UInt8(negMotor >> 8)
+        shortFrame.append(LingboProtocol.checksum(of: shortFrame))
+
+        let driver = LingboControllerDriver()
+        let profile = VehicleProfile.template(
+            name: "WinterLingbo",
+            controllerPluginID: LingboControllerDriver.pluginID,
+            calibration: CalibrationSpec(
+                circumferenceMeters: 1.42,
+                speedCalibrationFactor: 1.10,
+                gearRatio: 2.0
+            )
+        )
+        driver.configure(profile: profile, secret: nil)
+
+        // Deliver basic info first on FE400003 fallback characteristic
+        var basicBytes: [UInt8] = [0xAA, 0x55, 0x09, 0x41]
+        basicBytes.append(contentsOf: Array("LB72182".utf8))
+        basicBytes.append(LingboProtocol.checksum(of: basicBytes))
+        _ = driver.ingestNotification(
+            data: Data(basicBytes),
+            characteristicUUID: LingboProtocol.fe40NotifyCharacteristicUUIDString,
+            timestamp: Date(),
+            uptime: 10.0
+        )
+
+        // Restricted NUS notify characteristic must be ignored
+        let nusIgnored = driver.ingestNotification(
+            data: Data(shortFrame),
+            characteristicUUID: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E",
+            timestamp: Date(),
+            uptime: 10.1
+        )
+        XCTAssertTrue(nusIgnored.isEmpty)
+
+        // Short frame on FFE1 fallback characteristic decodes sub-zero temps, abs(rpm) speed, and ControllerTelemetrySummary
+        let obsList = driver.ingestNotification(
+            data: Data(shortFrame),
+            characteristicUUID: "FFE1",
+            timestamp: Date(),
+            uptime: 10.2
+        )
+        XCTAssertEqual(obsList.count, 1)
+        let obs = obsList[0]
+        XCTAssertEqual(obs.controllerTempC ?? 999, -12.0, accuracy: 0.01)
+        XCTAssertEqual(obs.motorTempC ?? 999, -5.0, accuracy: 0.01)
+        let expectedSpeed = (300.0 / 2.0) * 1.42 * 60.0 / 1000.0 * 1.10
+        XCTAssertEqual(obs.speedKmh ?? 0, expectedSpeed, accuracy: 0.001)
+        XCTAssertEqual(obs.controllerSummary?.protocolLabel, "凌博(AA55 短帧)")
+        XCTAssertEqual(obs.controllerSummary?.controllerModel, "LB72182")
+        XCTAssertEqual(obs.controllerSummary?.hasFault, false)
+        XCTAssertGreaterThanOrEqual(obs.controllerSummary?.validFrames ?? 0, 2)
+
+        // Hot-reload calibration without session reconnect
+        var updatedProfile = profile
+        updatedProfile.calibration.gearRatio = 1.0
+        updatedProfile.calibration.speedCalibrationFactor = 1.0
+        XCTAssertFalse(driver.requiresSessionReconnect(from: profile, oldSecret: nil, to: updatedProfile, newSecret: nil))
+        XCTAssertTrue(driver.requiresSessionReconnect(from: profile, oldSecret: nil, to: updatedProfile, newSecret: "123456"))
+
+        driver.configure(profile: updatedProfile, secret: nil)
+        let recomputed = try XCTUnwrap(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 10.5))
+        XCTAssertEqual(recomputed.speedKmh ?? 0, 300.0 * 1.42 * 60.0 / 1000.0, accuracy: 0.001)
+        XCTAssertEqual(recomputed.controllerSummary?.controllerModel, "LB72182")
+    }
+
+    func testMatchConfidenceExcludesNewControllerAndBMSBrandsAndAcceptsGoldenMotor() {
+        let driver = LingboControllerDriver()
+        let boundID = UUID()
+
+        let excludedNames = [
+            "SPD-72200", "HW_FOC_01", "HOBBYWING-X", "好盈电控",
+            "VITMC-400", "BLE_VIT_01", "YANXIN-72V", "雁鑫控",
+            "BST-200A", "AUSI-F750", "SUNIU-300", "速牛控制器",
+            "YUANQU-72", "CONTROLDM", "ANPEI-A8", "TIANPOWER-BMS",
+            "YANYANG-20S", "LUXING-BMS", "HBB-LED", "LEDDMX-01"
+        ]
+        for name in excludedNames {
+            let p = BLEDiscoveredPeripheral(
+                id: boundID,
+                name: name,
+                rssi: -45,
+                advertisedServiceUUIDs: ["FFF0"]
+            )
+            XCTAssertEqual(driver.matchConfidence(for: p, boundPeripheralID: boundID), 0, "Expected 0 for excluded \(name)")
+        }
+
+        let goldenMotor = BLEDiscoveredPeripheral(
+            id: UUID(),
+            name: "GOLDENMOTOR-VEC",
+            rssi: -46,
+            advertisedServiceUUIDs: [LingboProtocol.fe40ServiceUUIDString]
+        )
+        XCTAssertEqual(driver.matchConfidence(for: goldenMotor, boundPeripheralID: nil), 90)
     }
 }
