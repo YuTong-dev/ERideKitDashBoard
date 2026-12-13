@@ -89,10 +89,20 @@ final class HTTPPreviewSecurityTests: XCTestCase {
         XCTAssertEqual(decoded.rpm, 641)
         XCTAssertEqual(decoded.speedKmh, 48.5, accuracy: 0.01)
 
-        // Logs endpoint & HEAD request.
+        // Logs endpoint, 7-day archive endpoint fallback & override, and HEAD request.
         let (logData, logResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/logs.txt")!)
         XCTAssertEqual((logResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(String(data: logData, encoding: .utf8), "[20:00:00] [BLE] OK")
+
+        let (archiveFallbackData, archiveFallbackResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/logs-archive.txt")!)
+        XCTAssertEqual((archiveFallbackResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(String(data: archiveFallbackData, encoding: .utf8), "[20:00:00] [BLE] OK")
+
+        server.archivedLogsProvider = { "===== 归档日期: 2026-12-13 =====\n[2026-12-13 20:00:00.000] [BLE] ARCHIVED" }
+        let (archiveData, archiveResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/logs-archive.txt")!)
+        XCTAssertEqual((archiveResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(try XCTUnwrap(String(data: archiveData, encoding: .utf8)).contains("ARCHIVED"))
+        XCTAssertTrue(html.contains("/logs-archive.txt"))
 
         var headReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/index.html")!)
         headReq.httpMethod = "HEAD"

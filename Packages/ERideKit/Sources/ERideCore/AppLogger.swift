@@ -32,15 +32,29 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
         lock.withLock { entries }
     }
 
+    public var isArchivingEnabled: Bool {
+        lock.withLock { _archiveStore != nil }
+    }
+
+    public var archiveDirectoryURL: URL? {
+        lock.withLock { _archiveStore?.directoryURL }
+    }
+
+    public var archiveRetentionDays: Int {
+        lock.withLock { _archiveStore?.retentionDays ?? LogArchiveStore.defaultRetentionDays }
+    }
+
     private let lock = NSLock()
     private var entries: [Entry] = []
     private let maxCount: Int
     private var sensitiveTokens: [String] = []
     private var _onEntriesUpdated: (@Sendable ([Entry]) -> Void)?
+    private var _archiveStore: LogArchiveStore?
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm:ss.SSS"
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return f
     }()
 
@@ -88,6 +102,78 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
         self.maxCount = max(1, maxCount)
     }
 
+    public convenience init(
+        maxCount: Int = 600,
+        archiveStore: LogArchiveStore,
+        preloadRecentCount: Int = 300,
+        referenceDate: Date = Date()
+    ) {
+        self.init(maxCount: maxCount)
+        _ = attachArchiveStore(archiveStore, preloadRecentCount: preloadRecentCount, referenceDate: referenceDate)
+    }
+
+    /// Attaches a rolling daily disk archive (default: 7 days under `<Documents>/eridekit_logs`),
+    /// prunes expired archives, and preloads recent entries from previous runs into the ring buffer.
+    @discardableResult
+    public func enableDiskArchiving(
+        directory: URL? = nil,
+        retentionDays: Int = LogArchiveStore.defaultRetentionDays,
+        maxBytesPerDay: UInt64 = LogArchiveStore.defaultMaxBytesPerDay,
+        preloadRecentCount: Int = 300,
+        timeZone: TimeZone = .current,
+        referenceDate: Date = Date()
+    ) -> Int {
+        let store = LogArchiveStore(
+            directory: directory,
+            retentionDays: retentionDays,
+            maxBytesPerDay: maxBytesPerDay,
+            timeZone: timeZone
+        )
+        return attachArchiveStore(store, preloadRecentCount: preloadRecentCount, referenceDate: referenceDate)
+    }
+
+    @discardableResult
+    private func attachArchiveStore(
+        _ store: LogArchiveStore,
+        preloadRecentCount: Int,
+        referenceDate: Date
+    ) -> Int {
+        let previousStore = lock.withLock { _archiveStore }
+        previousStore?.flush()
+
+        _ = store.pruneExpired(referenceDate: referenceDate)
+        let preloadCap = max(0, min(preloadRecentCount, maxCount))
+        let rawPreloaded = preloadCap > 0
+            ? store.loadRecentEntries(limit: preloadCap, referenceDate: referenceDate)
+            : []
+        let preloaded = rawPreloaded.map { entry in
+            Entry(
+                id: entry.id,
+                timestamp: entry.timestamp,
+                category: entry.category,
+                message: redact(entry.message)
+            )
+        }
+
+        let (earlyEntries, snapshot, callback): ([Entry], [Entry], (@Sendable ([Entry]) -> Void)?) = lock.withLock {
+            let early = _archiveStore == nil ? entries : []
+            _archiveStore = store
+            var combined = preloaded
+            combined.append(contentsOf: early)
+            if combined.count > maxCount {
+                combined.removeFirst(combined.count - maxCount)
+            }
+            entries = combined
+            return (early, Array(entries.suffix(120)), _onEntriesUpdated)
+        }
+
+        if !earlyEntries.isEmpty {
+            store.enqueueBatch(earlyEntries)
+        }
+        callback?(snapshot)
+        return preloaded.count
+    }
+
     public func registerSecret(_ secret: String) {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 6 else { return }
@@ -102,15 +188,20 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
     }
 
     public func log(_ message: String, category: String = "APP") {
+        log(message, category: category, at: Date())
+    }
+
+    public func log(_ message: String, category: String = "APP", at timestamp: Date) {
         let redacted = redact(message)
-        let entry = Entry(id: UUID(), timestamp: Date(), category: category, message: redacted)
-        let (snapshot, callback): ([Entry], (@Sendable ([Entry]) -> Void)?) = lock.withLock {
+        let entry = Entry(id: UUID(), timestamp: timestamp, category: category, message: redacted)
+        let (snapshot, callback, archive): ([Entry], (@Sendable ([Entry]) -> Void)?, LogArchiveStore?) = lock.withLock {
             entries.append(entry)
             if entries.count > maxCount {
                 entries.removeFirst(entries.count - maxCount)
             }
-            return (Array(entries.suffix(120)), _onEntriesUpdated)
+            return (Array(entries.suffix(120)), _onEntriesUpdated, _archiveStore)
         }
+        archive?.enqueue(entry)
         callback?(snapshot)
     }
 
@@ -127,6 +218,53 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
             entries.removeAll()
             return _onEntriesUpdated
         }
+        callback?([])
+    }
+
+    public func flushArchive() {
+        let archive = lock.withLock { _archiveStore }
+        archive?.flush()
+    }
+
+    public func archivedDays(referenceDate: Date = Date()) -> [LogArchiveDay] {
+        let archive = lock.withLock { _archiveStore }
+        return archive?.listArchives(referenceDate: referenceDate) ?? []
+    }
+
+    public func archiveFileURL(dateKey: String) -> URL? {
+        let archive = lock.withLock { _archiveStore }
+        return archive?.archiveFileURL(dateKey: dateKey)
+    }
+
+    public func readArchiveText(dateKey: String) -> String {
+        let archive = lock.withLock { _archiveStore }
+        guard let raw = archive?.readArchiveText(dateKey: dateKey), !raw.isEmpty else {
+            return ""
+        }
+        return redact(raw)
+    }
+
+    public func exportAllArchivesText(referenceDate: Date = Date()) -> String {
+        let archive = lock.withLock { _archiveStore }
+        guard let archive else {
+            return exportText()
+        }
+        let raw = archive.exportAllText(referenceDate: referenceDate)
+        guard !raw.isEmpty else { return "" }
+        return redact(raw)
+    }
+
+    public func deleteArchive(dateKey: String) {
+        let archive = lock.withLock { _archiveStore }
+        archive?.deleteArchive(dateKey: dateKey)
+    }
+
+    public func clearAllArchives() {
+        let (callback, archive): ((@Sendable ([Entry]) -> Void)?, LogArchiveStore?) = lock.withLock {
+            entries.removeAll()
+            return (_onEntriesUpdated, _archiveStore)
+        }
+        archive?.clearAll()
         callback?([])
     }
 

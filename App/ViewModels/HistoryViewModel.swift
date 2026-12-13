@@ -15,8 +15,26 @@ final class HistoryViewModel: ObservableObject {
     @Published var selectedProfileFilterID: UUID? = nil
     @Published private(set) var lastLoadWarning: String?
     @Published private(set) var logEntries: [AppLogger.Entry] = []
+    @Published private(set) var archivedDays: [LogArchiveDay] = []
 
     weak var container: AppContainer?
+
+    private static let localDayKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    var totalArchiveBytes: UInt64 {
+        archivedDays.reduce(0) { $0 + $1.byteSize }
+    }
+
+    var archiveRetentionDays: Int {
+        AppLogger.shared.archiveRetentionDays
+    }
 
     var filteredRecords: [RideSessionRecord] {
         guard let filterID = selectedProfileFilterID else { return allRecords }
@@ -74,7 +92,9 @@ final class HistoryViewModel: ObservableObject {
     }
 
     func refreshLogs() {
-        logEntries = AppLogger.shared.recentEntries
+        AppLogger.shared.flushArchive()
+        logEntries = AppLogger.shared.allEntries
+        archivedDays = AppLogger.shared.archivedDays()
     }
 
     func currentLiveTripPreview() -> (record: RideSessionRecord, detail: RideDetailLog)? {
@@ -120,8 +140,40 @@ final class HistoryViewModel: ObservableObject {
         AppLogger.shared.exportText()
     }
 
+    func exportAllArchivesText() -> String {
+        AppLogger.shared.exportAllArchivesText()
+    }
+
+    func readArchiveText(dateKey: String) -> String {
+        AppLogger.shared.readArchiveText(dateKey: dateKey)
+    }
+
+    func dayDisplayBadge(for dateKey: String, now: Date = Date()) -> String? {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let todayKey = Self.localDayKeyFormatter.string(from: now)
+        if dateKey == todayKey {
+            return "今天"
+        }
+        if let yesterday = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: now)),
+           dateKey == Self.localDayKeyFormatter.string(from: yesterday) {
+            return "昨天"
+        }
+        return nil
+    }
+
     func clearLogs() {
         AppLogger.shared.clear()
+        refreshLogs()
+    }
+
+    func deleteArchive(dateKey: String) {
+        AppLogger.shared.deleteArchive(dateKey: dateKey)
+        refreshLogs()
+    }
+
+    func clearAllArchivedLogs() {
+        AppLogger.shared.clearAllArchives()
         refreshLogs()
     }
 }

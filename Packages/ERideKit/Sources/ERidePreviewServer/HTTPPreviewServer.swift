@@ -89,6 +89,7 @@ public final class HTTPPreviewServer: @unchecked Sendable {
 
     private var _statusProvider: (@Sendable () -> StatusPayload)?
     private var _logsProvider: (@Sendable () -> String)?
+    private var _archivedLogsProvider: (@Sendable () -> String)?
     private var _onSelectTheme: (@Sendable (String) -> Void)?
     private var _onToggleDemo: (@Sendable (Bool) -> Void)?
     private var _onAction: (@Sendable (String) -> Void)?
@@ -113,6 +114,11 @@ public final class HTTPPreviewServer: @unchecked Sendable {
     public var logsProvider: (@Sendable () -> String)? {
         get { lock.withLock { _logsProvider } }
         set { lock.withLock { _logsProvider = newValue } }
+    }
+
+    public var archivedLogsProvider: (@Sendable () -> String)? {
+        get { lock.withLock { _archivedLogsProvider } }
+        set { lock.withLock { _archivedLogsProvider = newValue } }
     }
 
     public var onSelectTheme: (@Sendable (String) -> Void)? {
@@ -540,6 +546,10 @@ public final class HTTPPreviewServer: @unchecked Sendable {
             let text = logsProvider?() ?? ""
             sendSimple(conn, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(text.utf8), headOnly: isHead)
 
+        case ("GET", "/api/logs/archive"), ("GET", "/logs-archive.txt"):
+            let text = archivedLogsProvider?() ?? logsProvider?() ?? ""
+            sendSimple(conn, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(text.utf8), headOnly: isHead)
+
         default:
             sendSimple(conn, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8), headOnly: isHead)
         }
@@ -674,6 +684,7 @@ public final class HTTPPreviewServer: @unchecked Sendable {
                 <button onclick="sendAction('reset_trip')">归零本次行程</button>
                 <a class="btn" href="/frame.jpg" download="eride-dash-frame.jpg">下载当前帧 JPG</a>
                 <a class="btn" href="/logs.txt" download="ERideDash-logs.txt">导出日志 .txt</a>
+                <a class="btn" href="/logs-archive.txt" download="ERideDash-logs-7d.txt">导出 7 天归档</a>
               </div>
             </div>
             <div class="panel">

@@ -372,6 +372,11 @@ final class AppContainer: ObservableObject {
     // MARK: - Init
 
     init() {
+        Self.bootstrapLogging(
+            logger: AppLogger.shared,
+            secretStore: secretStore,
+            profiles: profileStore.profiles
+        )
         self.radioBroker = BLERadioBroker(restoreIdentifier: "com.eridekit.dashboard.ble", logger: AppLogger.shared)
         self.amapClient = AmapWebServiceClient(logger: AppLogger.shared, secretStore: secretStore)
         self.weatherService = AmapWeatherService(client: amapClient, logger: AppLogger.shared, secretStore: secretStore)
@@ -479,11 +484,53 @@ final class AppContainer: ObservableObject {
         }
     }
 
+    private static func bootstrapLogging(
+        logger: AppLogger,
+        secretStore: ScopedKeychainStore,
+        profiles: [VehicleProfile]
+    ) {
+        if case .loaded(let amapKey) = secretStore.loadGlobalString(
+            scope: AmapWebServiceClient.defaultCredentialScope,
+            key: AmapWebServiceClient.defaultCredentialKey
+        ) {
+            logger.registerSecret(amapKey)
+        }
+        for profile in profiles {
+            if case .loaded(let cred) = NinebotPairingSession.loadCredential(
+                profileID: profile.id,
+                secretStore: secretStore
+            ) {
+                logger.registerSecret(cred.pwdHex)
+                logger.registerSecret(cred.snHex)
+                logger.registerSecret(cred.authParamHex)
+            }
+            if let pluginID = profile.controllerPluginID,
+               case .loaded(let rawPwd) = secretStore.loadProfileString(
+                profileID: profile.id,
+                pluginID: pluginID,
+                key: ControllerSecretKeys.password
+               ) {
+                logger.registerSecret(rawPwd)
+            }
+        }
+
+        let preloadedCount = logger.enableDiskArchiving(
+            retentionDays: LogArchiveStore.defaultRetentionDays,
+            preloadRecentCount: 300
+        )
+        let shortVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let buildVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        logger.log(
+            "========== App 启动 (ERideDash \(shortVer) build \(buildVer), 已载入上次留档 \(preloadedCount) 条) ==========",
+            category: "SESSION"
+        )
+    }
+
     private func registerKnownSecretsForRedaction() {
         if case .loaded(let amapKey) = amapClient.loadSavedKeyResult() {
             logger.registerSecret(amapKey)
         }
-        if let profile = profileStore.activeProfile {
+        for profile in profileStore.profiles {
             if case .loaded(let cred) = NinebotPairingSession.loadCredential(profileID: profile.id, secretStore: secretStore) {
                 registerCredentialSecrets(cred)
             }
@@ -782,7 +829,9 @@ final class AppContainer: ObservableObject {
         httpServer.onReadyPort = { [weak self] port in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.sessionVM.updateHTTPServerStatus(boundPort: port, token: self.httpServer.sessionToken)
+                let token = self.httpServer.sessionToken
+                self.logger.registerSecret(token)
+                self.sessionVM.updateHTTPServerStatus(boundPort: port, token: token)
             }
         }
         httpServer.onSelectTheme = { [weak self] rawID in
@@ -802,9 +851,19 @@ final class AppContainer: ObservableObject {
                 }
             }
         }
-        httpServer.logsProvider = { [weak self] in
-            self?.logger.exportText() ?? ""
+        let loggerForHTTP = self.logger
+        httpServer.logsProvider = {
+            loggerForHTTP.exportText()
         }
+        httpServer.archivedLogsProvider = {
+            loggerForHTTP.exportAllArchivesText()
+        }
+        NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
+            .sink { _ in
+                loggerForHTTP.log("App 即将终止，同步落盘诊断日志", category: "SESSION")
+                loggerForHTTP.flushArchive()
+            }
+            .store(in: &cancellables)
         let box = renderBox
         let hotStore = hotThemeStore
         httpServer.statusProvider = {
@@ -2476,6 +2535,7 @@ final class AppContainer: ObservableObject {
                 logger.log(keepAlive.isRunning ? "App 已切入后台，静音保活维持\(taskLabel)运行" : "警告：已切后台但后台保活未开启，\(taskLabel)可能被挂起", category: "BG")
             }
             updateTickLoopCadence()
+            logger.flushArchive()
         @unknown default:
             break
         }
