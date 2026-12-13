@@ -1100,9 +1100,12 @@ final class AreaA8Phase2PluginsBoundaryTests: XCTestCase {
         let blindFFF0 = BLEDiscoveredPeripheral(id: UUID(), name: "BLE_FFF0", rssi: -45, advertisedServiceUUIDs: [DalyBMSProtocol.serviceUUIDString])
         XCTAssertEqual(driver.matchConfidence(for: blindFFF0, boundPeripheralID: nil), 0)
 
-        // FFE0/FF00 without FFF0 rejected even if bound
-        let ffe0Only = BLEDiscoveredPeripheral(id: boundID, name: "DL-BMS-01", rssi: -42, advertisedServiceUUIDs: [DalyBMSProtocol.ffe0ServiceUUIDString])
-        XCTAssertEqual(driver.matchConfidence(for: ffe0Only, boundPeripheralID: boundID), 0)
+        // Bound Daly board on FFE0 secondary channel is allowed (100); FF00-only without FFF0 remains rejected (0)
+        let ffe0Bound = BLEDiscoveredPeripheral(id: boundID, name: "DL-BMS-01", rssi: -42, advertisedServiceUUIDs: [DalyBMSProtocol.ffe0ServiceUUIDString])
+        XCTAssertEqual(driver.matchConfidence(for: ffe0Bound, boundPeripheralID: boundID), 100)
+
+        let ff00Only = BLEDiscoveredPeripheral(id: boundID, name: "DL-BMS-01", rssi: -42, advertisedServiceUUIDs: [DalyBMSProtocol.ff00ServiceUUIDString])
+        XCTAssertEqual(driver.matchConfidence(for: ff00Only, boundPeripheralID: boundID), 0)
 
         // Excluded Lingbo / controller / other BMS names rejected even if bound
         for excluded in ["LBMC72182", "LB-Ctrl", "Lingbo_72", "FD-Ctrl", "FarDriver", "JK-B2A24S", "ANT-BMS", "JBD-BMS", "Ninebot_G30"] {

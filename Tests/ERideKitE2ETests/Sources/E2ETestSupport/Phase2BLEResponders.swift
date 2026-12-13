@@ -1058,7 +1058,7 @@ public final class SimulatedANTBMSResponder: @unchecked Sendable {
         cellCount: Int = 20,
         cellMv: UInt16 = 3650,
         packVoltageVolts: Double = 73.0,
-        wireCurrentAmps: Double = -12.0, // wire: -12A = discharging => +12A discharge
+        wireCurrentAmps: Double = 12.0, // real ANT wire: +12A = discharging => +12A discharge
         socPercent: UInt16 = 78,
         mosTempC: Int16 = 34
     ) -> Data {
@@ -1132,7 +1132,7 @@ public final class SimulatedANTBMSResponder: @unchecked Sendable {
         cellCount: Int = 20,
         cellMv: UInt16 = 3620,
         packVoltageVolts: Double = 72.4,
-        wireCurrentAmps: Double = -10.5,
+        wireCurrentAmps: Double = 10.5,
         socPercent: UInt8 = 76
     ) -> Data {
         var b = [UInt8](repeating: 0, count: ANTBMSProtocol.legacyFrameLength)

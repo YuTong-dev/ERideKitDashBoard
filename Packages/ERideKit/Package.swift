@@ -19,7 +19,11 @@ let package = Package(
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
         .library(name: "PluginBatteryJBDBMS", targets: ["PluginBatteryJBDBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
+        .library(name: "PluginBatteryLanbaoBMS", targets: ["PluginBatteryLanbaoBMS"]),
+        .library(name: "PluginBatteryLuxingBMS", targets: ["PluginBatteryLuxingBMS"]),
         .library(name: "PluginBatteryTianPowerBMS", targets: ["PluginBatteryTianPowerBMS"]),
+        .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
+        .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
@@ -79,7 +83,23 @@ let package = Package(
             dependencies: ["ERideDomain"]
         ),
         .target(
+            name: "PluginBatteryLanbaoBMS",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginBatteryLuxingBMS",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
             name: "PluginBatteryTianPowerBMS",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginBatteryXiaohaBLE",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginBatteryYanyangBMS",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -159,8 +179,24 @@ let package = Package(
             dependencies: ["PluginBatteryJKBMS", "ERideDomain"]
         ),
         .testTarget(
+            name: "PluginBatteryLanbaoBMSTests",
+            dependencies: ["PluginBatteryLanbaoBMS", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginBatteryLuxingBMSTests",
+            dependencies: ["PluginBatteryLuxingBMS", "ERideDomain"]
+        ),
+        .testTarget(
             name: "PluginBatteryTianPowerBMSTests",
             dependencies: ["PluginBatteryTianPowerBMS", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginBatteryXiaohaBLETests",
+            dependencies: ["PluginBatteryXiaohaBLE", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginBatteryYanyangBMSTests",
+            dependencies: ["PluginBatteryYanyangBMS", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginControllerAPTTests",

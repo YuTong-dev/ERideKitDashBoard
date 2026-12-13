@@ -6,7 +6,11 @@ import PluginBatteryANTBMS
 import PluginBatteryDalyBMS
 import PluginBatteryJBDBMS
 import PluginBatteryJKBMS
+import PluginBatteryLanbaoBMS
+import PluginBatteryLuxingBMS
 import PluginBatteryTianPowerBMS
+import PluginBatteryXiaohaBLE
+import PluginBatteryYanyangBMS
 import PluginControllerAPT
 import PluginControllerFarDriver
 import PluginControllerLingbo
@@ -66,7 +70,12 @@ enum PluginRegistry {
         JKBMSDriver.settingsDescriptor,
         ANTBMSDriver.settingsDescriptor,
         DalyBMSDriver.settingsDescriptor,
-        JBDBMSDriver.settingsDescriptor
+        JBDBMSDriver.settingsDescriptor,
+        TianPowerBMSDriver.settingsDescriptor,
+        YanyangBMSDriver.settingsDescriptor,
+        LanbaoBMSDriver.settingsDescriptor,
+        LuxingBMSDriver.settingsDescriptor,
+        XiaohaBLEDriver.settingsDescriptor
     ]
 
     static func descriptors(for slot: PluginSlotKind) -> [PluginSettingsDescriptor] {
@@ -259,6 +268,21 @@ enum PluginRegistry {
         case JBDBMSDriver.pluginID:
             let config = JBDBMSConfig.decode(from: profile, pluginID: JBDBMSDriver.pluginID)
             return JBDBMSDriver(config: config)
+        case TianPowerBMSDriver.pluginID:
+            let config = TianPowerBMSConfig.decode(from: profile, pluginID: TianPowerBMSDriver.pluginID)
+            return TianPowerBMSDriver(config: config)
+        case YanyangBMSDriver.pluginID:
+            let config = YanyangBMSConfig.decode(from: profile, pluginID: YanyangBMSDriver.pluginID)
+            return YanyangBMSDriver(config: config)
+        case LanbaoBMSDriver.pluginID:
+            let config = LanbaoBMSConfig.decode(from: profile, pluginID: LanbaoBMSDriver.pluginID)
+            return LanbaoBMSDriver(config: config)
+        case LuxingBMSDriver.pluginID:
+            let config = LuxingBMSConfig.decode(from: profile, pluginID: LuxingBMSDriver.pluginID)
+            return LuxingBMSDriver(config: config)
+        case XiaohaBLEDriver.pluginID:
+            let config = XiaohaBLEConfig.decode(from: profile, pluginID: XiaohaBLEDriver.pluginID)
+            return XiaohaBLEDriver(config: config)
         case nil:
             return nil
         default:
@@ -276,6 +300,16 @@ enum PluginRegistry {
             return DalyBMSConfig.decode(from: profile, pluginID: DalyBMSDriver.pluginID).autoConnect
         case JBDBMSDriver.pluginID:
             return JBDBMSConfig.decode(from: profile, pluginID: JBDBMSDriver.pluginID).autoConnect
+        case TianPowerBMSDriver.pluginID:
+            return TianPowerBMSConfig.decode(from: profile, pluginID: TianPowerBMSDriver.pluginID).autoConnect
+        case YanyangBMSDriver.pluginID:
+            return YanyangBMSConfig.decode(from: profile, pluginID: YanyangBMSDriver.pluginID).autoConnect
+        case LanbaoBMSDriver.pluginID:
+            return LanbaoBMSConfig.decode(from: profile, pluginID: LanbaoBMSDriver.pluginID).autoConnect
+        case LuxingBMSDriver.pluginID:
+            return LuxingBMSConfig.decode(from: profile, pluginID: LuxingBMSDriver.pluginID).autoConnect
+        case XiaohaBLEDriver.pluginID:
+            return XiaohaBLEConfig.decode(from: profile, pluginID: XiaohaBLEDriver.pluginID).autoConnect
         default:
             return true
         }
@@ -362,6 +396,16 @@ enum PluginRegistry {
             return DalyBMSConfig().encodedData()
         case JBDBMSDriver.pluginID:
             return JBDBMSConfig().encodedData()
+        case TianPowerBMSDriver.pluginID:
+            return TianPowerBMSConfig().encodedData()
+        case YanyangBMSDriver.pluginID:
+            return YanyangBMSConfig().encodedData()
+        case LanbaoBMSDriver.pluginID:
+            return LanbaoBMSConfig().encodedData()
+        case LuxingBMSDriver.pluginID:
+            return LuxingBMSConfig().encodedData()
+        case XiaohaBLEDriver.pluginID:
+            return XiaohaBLEConfig().encodedData()
         default:
             return nil
         }
