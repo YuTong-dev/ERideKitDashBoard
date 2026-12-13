@@ -1,280 +1,164 @@
-import CoreGraphics
 import ERideDomain
 import Foundation
 
-/// Theme 6: Hyperdrive (`hyper`) — 60-segment neon speed ring, rotating inner turbine, and warp starfield.
+/// Theme 6: Hyperdrive 超维引擎 — continuous dynamic 3D starfield & perspective warp rings,
+/// 60-segment concentric neon power ring, mecha gradient numerals, embedded Mercator nav & priority TPMS.
 enum HyperThemeRenderer {
-    static func render(in ctx: CGContext, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let fx = rc.fx
-        let w = rc.width
-        let h = rc.height
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
+    private static let palette = DashThemePalette(
+        isDark: true,
+        bgPrimary: rgba(2.0, 3.0, 10.0),
+        surfaceFill: rgba(10.0, 12.0, 26.0, 0.88),
+        surfaceStroke: rgba(82.0, 186.0, 255.0, 0.45),
+        trackFill: rgba(255.0, 255.0, 255.0, 0.10),
+        textPrimary: rgba(248.0, 252.0, 255.0),
+        textSecondary: rgba(180.0, 218.0, 255.0),
+        textMuted: rgba(124.0, 148.0, 186.0),
+        accentPrimary: rgba(54.0, 206.0, 255.0),
+        accentSecondary: rgba(176.0, 92.0, 255.0),
+        accentWarn: rgba(255.0, 186.0, 48.0),
+        accentDanger: rgba(255.0, 52.0, 92.0),
+        accentRegen: rgba(38.0, 238.0, 168.0)
+    )
 
-        DashCanvas.fillLinearGradient(
-            ctx,
-            rect: CGRect(x: 0, y: 0, width: w, height: h),
-            colors: fx.redlineActive
-                ? [DashCanvas.hex(0x160514), DashCanvas.hex(0x0B0516), DashCanvas.hex(0x1E0812)]
-                : [DashCanvas.hex(0x080716), DashCanvas.hex(0x05050F), DashCanvas.hex(0x0A081A)],
-            start: CGPoint(x: 0, y: 0),
-            end: CGPoint(x: w, y: h)
+    static func render(
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot s: CanvasTelemetrySnapshot
+    ) {
+        let ctx = beginReactiveThemeFrame(
+            themeKey: "hyper",
+            canvas: canvas,
+            state: reactiveFX,
+            powerFX: powerFX,
+            s: s
         )
+        let pal = palette
+        let stage = resolveResponsiveStage(ctx: ctx, policy: .swapUpperLeftWidget)
+        let m = ctx.metrics
+        let sp = ctx.screen
 
-        let center = CGPoint(x: 300, y: 248)
-        drawWarpStars(ctx, center: center, speedFrac: rc.speedFraction, phase: fx.wheelPhase, redline: fx.redlineActive, lineWidth: rc.strokeWidth(1.5))
+        // 1. Continuous Dynamic Full-Bleed Starfield & Warp Rings (before keepout clip)
+        canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: sp.width, height: sp.height), color: pal.bgPrimary)
 
-        if fx.redlineGlow > 0.05 {
-            let a = CGFloat(0.28 * fx.redlineGlow * (0.75 + 0.25 * sin(fx.animTime * 7.0)))
-            DashCanvas.fillLinearGradient(
-                ctx,
-                rect: CGRect(x: 0, y: 0, width: 70, height: h),
-                colors: [DashCanvas.rgba(1.0, 0.12, 0.30, a), DashCanvas.rgba(0, 0, 0, 0)],
-                start: CGPoint(x: 0, y: 0),
-                end: CGPoint(x: 70, y: 0)
+        let vpX = sp.width * 0.5 + ctx.fx.rollOffset * mWx(m, 1.4)
+        let vpY = sp.height * 0.44
+        let maxR = dMax(sp.width, sp.height) * 0.65
+        let surge = 0.25 + 0.75 * ctx.fx.warpSurge
+
+        for i in 0..<36 {
+            let h1 = hashUnit(i, 19)
+            let h2 = hashUnit(i, 71)
+            let angle = (toDouble(i) / 36.0 + h1 * 0.025) * 2.0 * DASH_PI
+            let prog = dRem(ctx.fx.starPhase + h2, 1.0)
+            let depth = prog * prog
+            let r0 = maxR * (0.08 + depth * 0.76)
+            let r1 = r0 + maxR * (0.02 + depth * 0.11 * surge)
+            let col = mixColor(pal.accentPrimary, pal.accentSecondary, h1)
+            canvas.drawLine(
+                x1: vpX + dCos(angle) * r0, y1: vpY + dSin(angle) * r0,
+                x2: vpX + dCos(angle) * r1, y2: vpY + dSin(angle) * r1,
+                color: withAlpha(col, (0.10 + 0.36 * depth) * surge),
+                width: mLine(m, 1.4 + 1.2 * depth), cap: .round
             )
-            DashCanvas.fillLinearGradient(
-                ctx,
-                rect: CGRect(x: 0, y: h - 70, width: w, height: 70),
-                colors: [DashCanvas.rgba(0, 0, 0, 0), DashCanvas.rgba(1.0, 0.12, 0.30, a)],
-                start: CGPoint(x: 0, y: h - 70),
-                end: CGPoint(x: 0, y: h)
+        }
+
+        for ringIdx in 0..<4 {
+            let prog = dRem(ctx.fx.warpPhase + toDouble(ringIdx) * 0.25, 1.0)
+            let r = maxR * (0.12 + prog * prog * 0.74)
+            let alpha = dSin(prog * DASH_PI) * 0.18 * surge
+            canvas.drawArc(
+                cx: vpX, cy: vpY, radius: r, startDeg: 0.0, endDeg: 360.0,
+                color: withAlpha(mixColor(pal.accentPrimary, pal.accentSecondary, prog), alpha),
+                lineWidth: mLine(m, 1.5), cap: .butt
             )
         }
 
-        DashCanvas.drawText(
-            ctx,
-            "HYPERDRIVE",
-            x: 24,
-            y: 58,
-            size: 19,
-            color: fx.redlineActive ? DashCanvas.hex(0xFF4D8D) : DashCanvas.hex(0x38BDF8),
-            align: .left,
-            weight: .italicBold,
-            tracking: 1.5
+        // All foreground dial segments, widgets & text strictly inside keepout clip
+        canvas.save()
+        canvas.clipOutKeepouts()
+
+        let work = stage.workRect
+        let footerH = mHy(m, 50.0)
+        let footerTop = work.maxY - footerH
+
+        // 2. Navigation Viewport <-> Cruise Wing
+        drawNavViewportWidget(
+            canvas: canvas,
+            slot: stage.navSlot,
+            slideOffsetX: stage.navSlideOffsetX,
+            ctx: ctx,
+            pal: pal,
+            frameStyle: .seamlessVignette
         )
-        DashCanvas.drawText(ctx, snap.headingFormatted, x: 24, y: 86, size: 13.5, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .bold)
-
-        drawVerticalBatteryColumn(ctx, x: 24, y: 122, snap: snap)
-        drawHyperRing(ctx, center: center, rc: rc)
-
-        DashCanvas.drawSourcePill(ctx, rect: CGRect(x: 462, y: 58, width: 146, height: 30), origin: snap.primaryOrigin, lineWidth: rc.strokeWidth(1.2))
-        drawVerticalGBar(ctx, centerX: 586, topY: 122, height: 134, gValue: fx.displayedG, rc: rc)
-
-        let card = CGRect(x: 512, y: 282, width: 318, height: 180)
-        DashCanvas.fillRoundedRect(
-            ctx,
-            rect: card,
-            radius: 10,
-            fill: DashCanvas.rgba(0.05, 0.07, 0.14, 0.88),
-            stroke: fx.redlineActive ? DashCanvas.hex(0xFF4D8D, alpha: 0.7) : DashCanvas.hex(0x38BDF8, alpha: 0.65),
-            lineWidth: rc.strokeWidth(1.4)
-        )
-
-        DashCanvas.drawText(ctx, "里程", x: card.minX + 18, y: card.minY + 12, size: 12, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        DashCanvas.drawText(ctx, String(format: "%.2f", snap.tripDistanceKm.isFinite ? snap.tripDistanceKm : 0), x: card.minX + 18, y: card.minY + 32, size: 22, color: DashCanvas.hex(0xFFFFFF), align: .left, weight: .heavy)
-
-        DashCanvas.drawText(ctx, "计时", x: card.minX + 118, y: card.minY + 12, size: 12, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        DashCanvas.drawText(ctx, snap.durationFormatted, x: card.minX + 118, y: card.minY + 32, size: 22, color: DashCanvas.hex(0x22D3EE), align: .left, weight: .heavy)
-
-        DashCanvas.drawText(ctx, "极速", x: card.minX + 224, y: card.minY + 12, size: 12, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        DashCanvas.drawText(ctx, DashCanvas.formatFinite(snap.maxSpeedKmh, format: "%.1f"), x: card.minX + 224, y: card.minY + 32, size: 22, color: snap.maxSpeedKmh.isFinite ? DashCanvas.hex(0xF472B6) : muted, align: .left, weight: .heavy)
-
-        DashCanvas.drawText(ctx, "速度曲线", x: card.minX + 18, y: card.minY + 66, size: 12, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        DashCanvas.drawText(ctx, String(format: "均速 %.1f km/h", snap.avgSpeedKmh.isFinite ? snap.avgSpeedKmh : 0), x: card.maxX - 16, y: card.minY + 66, size: 13, color: DashCanvas.hex(0x22D3EE), align: .right, weight: .bold)
-
-        DashCanvas.drawSparkline(
-            ctx,
-            rect: CGRect(x: card.minX + 16, y: card.minY + 90, width: card.width - 32, height: 74),
-            values: snap.speedHistory,
-            maxScale: Double(rc.maxSpeedScale),
-            lineColor: DashCanvas.hex(0xEC4899),
-            fillTopColor: DashCanvas.rgba(0.85, 0.25, 0.65, 0.35),
-            strokeWidth: rc.strokeWidth(2.6),
-            baselineWidth: rc.strokeWidth(1.0)
-        )
-    }
-
-    private static func drawWarpStars(_ ctx: CGContext, center: CGPoint, speedFrac: CGFloat, phase: Double, redline: Bool, lineWidth: CGFloat) {
-        let lenScale = 12.0 + speedFrac * 62.0
-        for i in 0..<24 {
-            let angle = CGFloat(i) * (2 * .pi / 24.0) + 0.13
-            let baseDist = CGFloat((phase * 42.0 + Double(i) * 37.0).truncatingRemainder(dividingBy: 260.0)) + 150
-            let p1 = CGPoint(x: center.x + cos(angle) * baseDist, y: center.y + sin(angle) * baseDist)
-            let p2 = CGPoint(x: center.x + cos(angle) * (baseDist + lenScale), y: center.y + sin(angle) * (baseDist + lenScale))
-            let col = redline ? DashCanvas.rgba(1.0, 0.25, 0.55, 0.25) : DashCanvas.rgba(0.28, 0.72, 1.0, 0.22)
-            DashCanvas.drawLine(ctx, from: p1, to: p2, color: col, width: lineWidth, cap: .round)
-        }
-    }
-
-    private static func drawVerticalBatteryColumn(_ ctx: CGContext, x: CGFloat, y: CGFloat, snap: UnifiedRideSnapshot) {
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
-        let batOpt = snap.batteryPercent.flatMap { $0.isFinite ? max(0, min(100, $0)) : nil }
-        DashCanvas.drawText(ctx, "车电", x: x, y: y, size: 12.5, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        let batText = batOpt.map { String(format: "%.0f%%", $0) } ?? "--%"
-        DashCanvas.drawText(ctx, batText, x: x, y: y + 18, size: 22, color: batOpt != nil ? DashCanvas.hex(0xFFFFFF) : muted, align: .left, weight: .heavy)
-
-        let totalBars = 14
-        let litBars = DashCanvas.safeRoundedInt((batOpt ?? 0) / 100.0 * Double(totalBars), min: 0, max: totalBars)
-        let colY = y + 54
-        for i in 0..<totalBars {
-            let idxFromBottom = totalBars - 1 - i
-            let barRect = CGRect(x: x + 2, y: colY + CGFloat(i) * 14, width: 42, height: 10)
-            let isLit = idxFromBottom < litBars && batOpt != nil
-            let fill: CGColor
-            if !isLit {
-                fill = DashCanvas.rgba(1, 1, 1, 0.08)
-            } else if (batOpt ?? 100) <= 20 {
-                fill = DashCanvas.hex(0xEF4444)
-            } else {
-                fill = DashCanvas.hex(0x10B981)
-            }
-            DashCanvas.fillRoundedRect(ctx, rect: barRect, radius: 3, fill: fill)
+        if stage.upperAltSlot.isVisible {
+            drawCruiseWingWidget(canvas: canvas, slot: stage.upperAltSlot, ctx: ctx, pal: pal)
         }
 
-        let rngOpt = snap.estimatedRangeKm.flatMap { $0.isFinite ? max(0, $0) : nil }
-        DashCanvas.drawText(ctx, "续航", x: x, y: colY + 206, size: 12.5, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        let rngText = rngOpt.map { String(format: "%.0f km", $0) } ?? "-- km"
-        DashCanvas.drawText(ctx, rngText, x: x, y: colY + 226, size: 20, color: rngOpt != nil ? DashCanvas.hex(0x34D399) : muted, align: .left, weight: .heavy)
-    }
+        // 3. 60-Segment Concentric Neon Ring + Mecha Hero Speed
+        let hero = stage.upperHeroSlot.rect
+        let cx = hero.midX
+        let cy = hero.midY + mHy(m, 8.0)
+        let ringR = dMax(52.0, dMin(hero.width * 0.44, hero.height * 0.47))
 
-    private static func drawHyperRing(_ ctx: CGContext, center: CGPoint, rc: DashRenderContext) {
-        let fx = rc.fx
-        let snap = rc.snapshot
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
-        let startDeg: CGFloat = 135
-        let sweepDeg: CGFloat = 270
-        let segments = 60
-        let outerR: CGFloat = 186
-        let innerR: CGFloat = 160
-        let litCount = DashCanvas.safeRoundedInt(rc.speedFraction * CGFloat(segments), min: 0, max: segments)
-        let ringSegWidth = rc.strokeWidth(4.2)
-
-        DashCanvas.strokeArc(ctx, center: center, radius: outerR + 8, startDeg: startDeg, endDeg: startDeg + sweepDeg, color: DashCanvas.rgba(0.22, 0.78, 0.95, 0.35), lineWidth: rc.strokeWidth(1.5))
-
-        for i in 0..<segments {
-            let frac = CGFloat(i) / CGFloat(segments - 1)
-            let deg = startDeg + frac * sweepDeg
-            let isLit = i < litCount
-            let isRed = frac >= 0.80
-
-            let p1 = DashCanvas.pointOnCircle(center: center, radius: innerR, deg: deg)
-            let p2 = DashCanvas.pointOnCircle(center: center, radius: outerR, deg: deg)
-            let col: CGColor
+        let totalSegs = 60
+        let startDeg = 135.0
+        let sweepDeg = 270.0
+        let litFrac = dMax(ctx.fx.speedFrac, ctx.fx.loadOutFrac * 0.90)
+        for i in 0..<totalSegs {
+            let u = (toDouble(i) + 0.5) / toDouble(totalSegs)
+            let deg = startDeg + sweepDeg * u
+            let rad = deg * DASH_PI / 180.0
+            let isLit = u <= litFrac
+            let inner = ringR * (i % 5 == 0 ? 0.80 : 0.85)
+            let outer = ringR * 0.96
+            let col: DashColor
             if isLit {
-                if frac < 0.45 {
-                    col = DashCanvas.rgba(0.12 + frac * 0.9, 0.75 - frac * 0.6, 1.0, 1.0)
-                } else if frac < 0.78 {
-                    let t = (frac - 0.45) / 0.33
-                    col = DashCanvas.rgba(0.55 + t * 0.45, 0.42 - t * 0.22, 1.0 - t * 0.3, 1.0)
-                } else {
-                    col = DashCanvas.hex(0xFF2D6F)
-                }
+                col = u >= 0.80
+                    ? pal.accentDanger
+                    : mixColor(pal.accentPrimary, pal.accentSecondary, u / 0.80)
             } else {
-                col = isRed ? DashCanvas.rgba(0.55, 0.12, 0.22, 0.35) : DashCanvas.rgba(1, 1, 1, 0.08)
+                col = rgba(255.0, 255.0, 255.0, 0.10)
             }
-            DashCanvas.drawLine(ctx, from: p1, to: p2, color: col, width: ringSegWidth)
+            canvas.drawLine(
+                x1: cx + dCos(rad) * inner, y1: cy + dSin(rad) * inner,
+                x2: cx + dCos(rad) * outer, y2: cy + dSin(rad) * outer,
+                color: col, width: mLine(m, i % 5 == 0 ? 2.6 : 1.7), cap: .round
+            )
         }
 
-        let headDeg = startDeg + rc.speedFraction * sweepDeg
-        let headPt = DashCanvas.pointOnCircle(center: center, radius: (innerR + outerR) / 2, deg: headDeg)
-        DashCanvas.fillRadialGlow(
-            ctx,
-            center: headPt,
-            radius: 26,
-            innerColor: fx.redlineActive ? DashCanvas.rgba(1.0, 0.2, 0.45, 0.85) : DashCanvas.rgba(0.85, 0.45, 1.0, 0.8),
-            outerColor: DashCanvas.rgba(0, 0, 0, 0)
+        canvas.save()
+        canvas.setFontDesign(design: .mecha)
+        let speedStr = dashboardSpeedText(s)
+        canvas.drawGradientText(
+            text: speedStr, x: cx, y: cy - mHy(m, 4.0),
+            size: mSp(m, strLen(speedStr) >= 3 ? 84.0 : 98.0),
+            colors: [rgba(255.0, 255.0, 255.0), pal.accentPrimary, pal.accentSecondary],
+            glowColor: withAlpha(pal.accentPrimary, 0.60),
+            skew: 0.12, align: .center, kern: -1.4, horizontal: false
         )
-        ctx.setFillColor(DashCanvas.hex(0xFFFFFF))
-        ctx.fillEllipse(in: CGRect(x: headPt.x - 6, y: headPt.y - 6, width: 12, height: 12))
+        canvas.restore()
 
-        let maxScale = rc.maxSpeedScale
-        let step = maxScale >= 100 ? 20 : 10
-        for v in stride(from: 0, through: maxScale, by: step) {
-            let deg = startDeg + CGFloat(v) / CGFloat(maxScale) * sweepDeg
-            let pt = DashCanvas.pointOnCircle(center: center, radius: innerR - 22, deg: deg)
-            DashCanvas.drawText(ctx, "\(v)", x: pt.x, y: pt.y - 7, size: 13.5, color: DashCanvas.hex(0xCBD5E1), align: .center, weight: .bold)
-        }
-
-        let turbineDegOffset = CGFloat((fx.wheelPhase * 18.0).truncatingRemainder(dividingBy: 360))
-        let turbineCol = fx.redlineActive ? DashCanvas.hex(0xFF3366, alpha: 0.8) : DashCanvas.hex(0xF59E0B, alpha: 0.72)
-        let turbineWidth = rc.strokeWidth(3)
-        for seg in 0..<12 {
-            let a0 = turbineDegOffset + CGFloat(seg) * 30
-            DashCanvas.strokeArc(ctx, center: center, radius: 118, startDeg: a0, endDeg: a0 + 16, color: turbineCol, lineWidth: turbineWidth)
-        }
-
-        let pSegs = 28
-        let pLit = DashCanvas.safeRoundedInt(fx.powerFraction * Double(pSegs), min: 0, max: pSegs)
-        let pSegWidth = rc.strokeWidth(3.5)
-        for i in 0..<pSegs {
-            let f = Double(i) / Double(pSegs - 1)
-            let deg = 165 + CGFloat(f) * 210
-            let p1 = DashCanvas.pointOnCircle(center: center, radius: 98, deg: deg)
-            let p2 = DashCanvas.pointOnCircle(center: center, radius: 108, deg: deg)
-            let col = i < pLit ? DashCanvas.powerColor(fraction: f) : DashCanvas.rgba(1, 1, 1, 0.08)
-            DashCanvas.drawLine(ctx, from: p1, to: p2, color: col, width: pSegWidth)
-        }
-
-        let tag = fx.redlineActive ? "W A R P" : "H Y P E R"
-        DashCanvas.drawText(ctx, tag, x: center.x, y: center.y - 76, size: 13.5, color: fx.redlineActive ? DashCanvas.hex(0xFF4D6D) : DashCanvas.hex(0xC084FC), align: .center, weight: .bold, tracking: 2.0)
-
-        let speedFmt = DashCanvas.formatSpeedInt(snap.speedKmh != nil ? fx.displayedSpeed : nil)
-        let speedCol = !speedFmt.isAvailable ? muted : (fx.redlineActive ? DashCanvas.hex(0xFFE4E6) : DashCanvas.hex(0xF3E8FF))
-        DashCanvas.drawText(
-            ctx,
-            speedFmt.text,
-            x: center.x,
-            y: center.y - 54,
-            size: 96,
-            color: speedCol,
-            align: .center,
-            weight: .italicBold,
-            glowColor: speedFmt.isAvailable ? (fx.redlineActive ? DashCanvas.hex(0xFF2D55) : DashCanvas.hex(0xA855F7)) : nil,
-            glowRadius: 16
+        canvas.drawText(
+            text: "HYPER · KM/H", x: cx, y: cy + ringR * 0.56,
+            size: mSp(m, 12.5), weight: .heavy, color: pal.textSecondary, align: .center, kern: 1.8
         )
-        DashCanvas.drawText(ctx, "K M / H", x: center.x, y: center.y + 46, size: 13.5, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .bold, tracking: 1.5)
+        drawMotoGearBadge(canvas: canvas, cx: cx, cy: cy - ringR * 0.58, size: mSp(m, 18.0), ctx: ctx, pal: pal)
 
-        let pStr: String
-        let pCol: CGColor
-        if snap.powerWatts != nil {
-            pStr = "\(DashCanvas.formatPowerKW(fx.displayedPowerW)) kW"
-            pCol = DashCanvas.hex(0xFFFFFF)
-        } else if snap.longitudinalG != nil {
-            pStr = String(format: "%+.2f G", fx.displayedG)
-            pCol = DashCanvas.hex(0xFFFFFF)
-        } else {
-            pStr = "-- kW"
-            pCol = muted
-        }
-        DashCanvas.drawText(ctx, pStr, x: center.x, y: center.y + 72, size: 22, color: pCol, align: .center, weight: .heavy)
-        DashCanvas.drawText(ctx, fx.powerLevel.rawValue, x: center.x, y: center.y + 102, size: 13, color: fx.redlineActive ? DashCanvas.hex(0xFF2D55) : DashCanvas.hex(0xF59E0B), align: .center, weight: .bold, tracking: 2.0)
-    }
+        // 4. Mid Band: Power Bar + Unified Power/G Load Readout
+        let mid = stage.midLoadSlot.rect
+        let barRect = DashRect(x: mid.minX, y: mid.midY - mHy(m, 8.0), width: mid.width * 0.56, height: mHy(m, 16.0))
+        drawPowerBar(canvas: canvas, rect: barRect, segments: 20, reading: ctx.power, dark: true, regenShare: 0.14, skew: 3.0)
+        let loadSlot = SlotPlacement(
+            rect: DashRect(x: barRect.maxX + mWx(m, 12.0), y: mid.y, width: dMax(80.0, mid.maxX - barRect.maxX - mWx(m, 12.0)), height: mid.height),
+            alpha: 1.0, scale: 0.78
+        )
+        drawSharedLoadReadoutWidget(canvas: canvas, slot: loadSlot, ctx: ctx, pal: pal, skew: 0.10, showSubtitle: true)
 
-    private static func drawVerticalGBar(_ ctx: CGContext, centerX: CGFloat, topY: CGFloat, height: CGFloat, gValue: Double, rc: DashRenderContext) {
-        DashCanvas.drawText(ctx, "加速", x: centerX - 18, y: topY - 4, size: 12, color: DashCanvas.hex(0x34D399), align: .right, weight: .bold)
-        DashCanvas.drawText(ctx, "制动", x: centerX - 18, y: topY + height - 10, size: 12, color: DashCanvas.hex(0xF43F5E), align: .right, weight: .bold)
+        // 5. Lower Frameless Telemetry Deck
+        let footerRect = DashRect(x: work.minX + mWx(m, 14.0), y: footerTop, width: work.width - mWx(m, 28.0), height: footerH)
+        ThemeClusterHelpers.drawStandardFooterDeck(canvas: canvas, rect: footerRect, ctx: ctx, pal: pal, m: m, accent: pal.accentPrimary)
 
-        let barRect = CGRect(x: centerX - 7, y: topY, width: 14, height: height)
-        DashCanvas.fillRoundedRect(ctx, rect: barRect, radius: 7, fill: DashCanvas.rgba(1, 1, 1, 0.08), stroke: DashCanvas.rgba(1, 1, 1, 0.14), lineWidth: rc.strokeWidth(1.0))
-
-        let midY = barRect.midY
-        let safeG = gValue.isFinite ? gValue : 0
-        let norm = max(-0.8, min(0.8, safeG)) / 0.8
-        let fillH = CGFloat(abs(norm)) * (height / 2 - 4)
-        if fillH > 2 {
-            let fRect = norm >= 0
-                ? CGRect(x: barRect.minX + 2, y: midY - fillH, width: barRect.width - 4, height: fillH)
-                : CGRect(x: barRect.minX + 2, y: midY, width: barRect.width - 4, height: fillH)
-            let col = norm >= 0 ? DashCanvas.hex(0x10B981) : DashCanvas.hex(0xF43F5E)
-            ctx.saveGState()
-            ctx.setShadow(offset: .zero, blur: 10, color: col)
-            DashCanvas.fillRoundedRect(ctx, rect: fRect, radius: 5, fill: col)
-            ctx.restoreGState()
-        }
-        DashCanvas.drawLine(ctx, from: CGPoint(x: centerX - 12, y: midY), to: CGPoint(x: centerX + 12, y: midY), color: DashCanvas.hex(0xFFFFFF), width: rc.strokeWidth(2.0))
-
-        DashCanvas.drawText(ctx, String(format: "%+.2f", safeG), x: centerX - 18, y: midY - 12, size: 22, color: DashCanvas.hex(0xFFFFFF), align: .right, weight: .heavy)
-        DashCanvas.drawText(ctx, "G", x: centerX - 18, y: midY + 14, size: 13, color: DashCanvas.hex(0x94A3B8), align: .right, weight: .bold)
+        canvas.restore()
     }
 }

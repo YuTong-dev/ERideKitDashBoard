@@ -50,7 +50,10 @@ let package = Package(
         ),
         .target(
             name: "ERideRendering",
-            dependencies: ["ERideDomain"]
+            dependencies: ["ERideDomain"],
+            resources: [
+                .copy("Resources")
+            ]
         ),
         .target(
             name: "ERideNavigation",

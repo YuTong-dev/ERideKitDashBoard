@@ -1,96 +1,106 @@
-import CoreGraphics
 import ERideDomain
 import Foundation
 
-/// Theme 11: Pure Speed (`purespeed`) — oversized speed numerals, controller power strip, and core-4 dock.
+/// Theme 11: Pure Speed 纯净大字 — ultra-clean centered oversized tabular speed with horizon power ribbon,
+/// minimal distraction, custom wallpaper support, embedded Mercator navigation, and priority TPMS.
 enum PureSpeedThemeRenderer {
-    static func render(in ctx: CGContext, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let fx = rc.fx
-        let w = rc.width
-        let h = rc.height
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
+    private static let palette = DashThemePalette(
+        isDark: true,
+        bgPrimary: rgba(2.0, 4.0, 8.0),
+        surfaceFill: rgba(12.0, 16.0, 24.0, 0.85),
+        surfaceStroke: rgba(120.0, 195.0, 255.0, 0.35),
+        trackFill: rgba(255.0, 255.0, 255.0, 0.12),
+        textPrimary: rgba(250.0, 252.0, 255.0),
+        textSecondary: rgba(182.0, 202.0, 228.0),
+        textMuted: rgba(126.0, 144.0, 170.0),
+        accentPrimary: rgba(56.0, 192.0, 255.0),
+        accentSecondary: rgba(110.0, 228.0, 255.0),
+        accentWarn: rgba(255.0, 186.0, 42.0),
+        accentDanger: rgba(255.0, 58.0, 74.0),
+        accentRegen: rgba(34.0, 232.0, 152.0)
+    )
 
-        DashCanvas.fillLinearGradient(
-            ctx,
-            rect: CGRect(x: 0, y: 0, width: w, height: h),
-            colors: [DashCanvas.hex(0x060A12), DashCanvas.hex(0x020408)],
-            start: CGPoint(x: 0, y: 0),
-            end: CGPoint(x: 0, y: h)
+    static func render(
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot s: CanvasTelemetrySnapshot
+    ) {
+        let ctx = beginReactiveThemeFrame(
+            themeKey: "purespeed",
+            canvas: canvas,
+            state: reactiveFX,
+            powerFX: powerFX,
+            s: s
+        )
+        let pal = palette
+        let stage = resolveResponsiveStage(ctx: ctx, policy: .expandHeroWhenNoNav)
+        let m = ctx.metrics
+
+        _ = drawThemeBackdrop(canvas: canvas, ctx: ctx, fallbackOuterColor: pal.bgPrimary)
+
+        canvas.save()
+        canvas.clipOutKeepouts()
+
+        let work = stage.workRect
+        let footerH = mHy(m, 50.0)
+        let footerTop = work.maxY - footerH
+
+        // 1. Expandable Navigation Slot (when inactive, hero speed expands cleanly across upper deck)
+        drawNavViewportWidget(
+            canvas: canvas,
+            slot: stage.navSlot,
+            slideOffsetX: stage.navSlideOffsetX,
+            ctx: ctx,
+            pal: pal,
+            frameStyle: .seamlessVignette
         )
 
-        let isNavigating = snap.navigation.map { $0.status == .navigating || $0.status == .rerouting } ?? false
+        // 2. Oversized Centered Speed Numeral + Subtle Aura
+        let hero = stage.upperHeroSlot.rect
+        let cx = hero.midX
+        let cy = hero.midY + mHy(m, 4.0)
+        let redHot = dClamp(ctx.fx.redlineGlow, 0.0, 1.0)
+        let accent = mixColor(pal.accentPrimary, pal.accentDanger, redHot)
 
-        if isNavigating, let nav = snap.navigation {
-            DashCanvas.drawCompactNavigationCard(
-                ctx,
-                rect: CGRect(x: 16, y: 54, width: 226, height: 112),
-                nav: nav,
-                lightMode: false,
-                borderWidth: rc.strokeWidth(1.8),
-                dividerWidth: rc.strokeWidth(1.0)
-            )
-            DashCanvas.drawSourcePill(ctx, rect: CGRect(x: 16, y: 176, width: 226, height: 30), origin: snap.primaryOrigin, rightText: rc.currentTimeString, lineWidth: rc.strokeWidth(1.2))
-        } else {
-            DashCanvas.drawSourcePill(ctx, rect: CGRect(x: 18, y: 54, width: 248, height: 32), origin: snap.primaryOrigin, rightText: rc.currentTimeString, lineWidth: rc.strokeWidth(1.2))
-        }
-
-        let speedFmt = DashCanvas.formatSpeedInt(snap.speedKmh != nil ? fx.displayedSpeed : nil)
-        let speedCol = !speedFmt.isAvailable
-            ? muted
-            : (fx.redlineActive ? DashCanvas.hex(0xFF4D6D) : DashCanvas.hex(0xFFFFFF))
-        let speedCenterX: CGFloat = isNavigating ? 426 : 368
-        DashCanvas.drawText(
-            ctx,
-            speedFmt.text,
-            x: speedCenterX,
-            y: 62,
-            size: 194,
-            color: speedCol,
-            align: .center,
-            weight: .heavy,
-            glowColor: (speedFmt.isAvailable && fx.redlineActive) ? DashCanvas.hex(0xFF2D55, alpha: 0.5) : nil,
-            glowRadius: 14
+        canvas.drawRadialGlow(
+            cx: cx, cy: cy, radius: dMin(hero.width * 0.45, mPx(m, 165.0)),
+            innerColor: withAlpha(accent, 0.16), outerColor: withAlpha(accent, 0.0)
         )
-        let speedW = DashCanvas.measureTextWidth(speedFmt.text, size: 194, weight: .heavy)
-        DashCanvas.drawText(ctx, "km/h", x: speedCenterX + speedW / 2 + 10, y: 214, size: 24, color: DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
 
-        let barRect = CGRect(x: 16, y: 282, width: w - 32, height: 10)
-        DashCanvas.fillRoundedRect(ctx, rect: barRect, radius: 5, fill: DashCanvas.rgba(1, 1, 1, 0.12))
-        if fx.powerFraction > 0.01 {
-            let pCol = DashCanvas.powerColor(fraction: fx.powerFraction)
-            DashCanvas.fillRoundedRect(ctx, rect: CGRect(x: barRect.minX, y: barRect.minY, width: barRect.width * CGFloat(fx.powerFraction), height: 10), radius: 5, fill: pCol)
-        } else if fx.regenFraction > 0.02 {
-            DashCanvas.fillRoundedRect(ctx, rect: CGRect(x: barRect.minX, y: barRect.minY, width: barRect.width * CGFloat(fx.regenFraction) * 0.45, height: 10), radius: 5, fill: DashCanvas.hex(0x22C55E))
-        }
+        ThemeClusterHelpers.drawFramelessStatusHeader(
+            canvas: canvas,
+            xLeft: hero.minX + mWx(m, 8.0),
+            xRight: hero.maxX - mWx(m, 8.0),
+            y: hero.minY + mHy(m, 14.0),
+            ctx: ctx, pal: pal, m: m
+        )
 
-        let stripY: CGFloat = 306
-        let stripH: CGFloat = 66
-        let gap: CGFloat = 10
-        let cellW = (w - 32 - gap * 2) / 3.0
+        let speedStr = dashboardSpeedText(s)
+        let spSize = mSp(m, strLen(speedStr) >= 3 ? 132.0 : 162.0) * stage.upperHeroSlot.scale
+        canvas.drawGradientText(
+            text: speedStr, x: cx, y: cy + mHy(m, 2.0), size: spSize,
+            colors: [rgba(255.0, 255.0, 255.0), mixColor(rgba(218.0, 236.0, 255.0), pal.accentDanger, redHot)],
+            glowColor: withAlpha(accent, 0.42),
+            skew: 0.05, align: .center, kern: -2.0, horizontal: false
+        )
+        canvas.drawText(
+            text: "KM/H", x: cx, y: hero.maxY - mHy(m, 18.0),
+            size: mSp(m, 17.0), weight: .heavy, color: accent, align: .center, kern: 2.2
+        )
+        drawMotoGearBadge(canvas: canvas, cx: hero.maxX - mWx(m, 26.0), cy: cy - mHy(m, 40.0), size: mSp(m, 26.0), ctx: ctx, pal: pal)
 
-        let powerCellText = snap.powerWatts != nil ? "\(DashCanvas.formatPowerWatts(fx.displayedPowerW)) W" : "-- W"
-        let powerCellCol = snap.powerWatts != nil
-            ? (fx.displayedPowerW < -20 ? DashCanvas.hex(0x22C55E) : DashCanvas.hex(0xFFFFFF))
-            : muted
-        let vi = DashCanvas.formatVoltageCurrent(voltage: snap.busVoltageVolts, current: snap.lineCurrentAmps)
-        let viText = snap.busVoltageVolts != nil ? vi.text.replacingOccurrences(of: "  ", with: " · ") : "-- V"
-        let maxSpdStr = snap.maxSpeedKmh.isFinite ? String(format: "%.0f km/h", snap.maxSpeedKmh) : "-- km/h"
-        let temps = DashCanvas.formatTemps(controller: snap.controllerTempC, motor: snap.motorTempC)
+        // 3. Full-width Slim Horizon Power / Regen Ribbon + Load Readout
+        let mid = stage.midLoadSlot.rect
+        let barRect = DashRect(x: mid.minX, y: mid.midY - mHy(m, 8.0), width: mid.width * 0.62, height: mHy(m, 15.0))
+        drawPowerBar(canvas: canvas, rect: barRect, segments: 22, reading: ctx.power, dark: true, regenShare: 0.14, skew: 2.5)
+        let loadRect = DashRect(x: barRect.maxX + mWx(m, 12.0), y: mid.y, width: dMax(80.0, mid.maxX - barRect.maxX - mWx(m, 12.0)), height: mid.height)
+        drawSharedLoadReadoutWidget(canvas: canvas, slot: SlotPlacement(rect: loadRect, alpha: 1.0, scale: 0.76), ctx: ctx, pal: pal, skew: 0.04, showSubtitle: true)
 
-        let cells: [(String, String, CGColor)] = [
-            ("实时功率", powerCellText, powerCellCol),
-            ("电压 / 电流", viText, vi.isAvailable ? DashCanvas.hex(0xFFFFFF) : muted),
-            ("极速 / 温度", "\(maxSpdStr) · \(temps.text)", DashCanvas.hex(0xE2E8F0))
-        ]
-        let cellStrokeW = rc.strokeWidth(1.0)
-        for (idx, item) in cells.enumerated() {
-            let rect = CGRect(x: 16 + CGFloat(idx) * (cellW + gap), y: stripY, width: cellW, height: stripH)
-            DashCanvas.fillRoundedRect(ctx, rect: rect, radius: 12, fill: DashCanvas.rgba(0.08, 0.11, 0.16, 0.78), stroke: DashCanvas.rgba(1, 1, 1, 0.12), lineWidth: cellStrokeW)
-            DashCanvas.drawText(ctx, item.0, x: rect.minX + 14, y: rect.minY + 9, size: 13, color: DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
-            DashCanvas.drawText(ctx, item.1, x: rect.minX + 14, y: rect.minY + 30, size: 22, color: item.2, align: .left, weight: .heavy)
-        }
+        // 4. Minimalist Footer Telemetry Strip
+        let footerRect = DashRect(x: work.minX + mWx(m, 14.0), y: footerTop, width: work.width - mWx(m, 28.0), height: footerH)
+        ThemeClusterHelpers.drawStandardFooterDeck(canvas: canvas, rect: footerRect, ctx: ctx, pal: pal, m: m, accent: pal.accentPrimary)
 
-        DashCanvas.drawCore4TelemetryDock(ctx, rc: rc, lightMode: false)
+        canvas.restore()
     }
 }

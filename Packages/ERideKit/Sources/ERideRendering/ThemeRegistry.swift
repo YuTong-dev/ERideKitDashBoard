@@ -20,15 +20,15 @@ public enum TPMSOverlayPlacement: Sendable, Equatable {
     case adaptiveLeft
 }
 
-/// Declarative registration entry pairing a `ThemeDescriptor` with its overlay placement and renderer.
+/// Declarative registration entry pairing a `ThemeDescriptor` with its overlay metadata and reactive `DashCanvas` renderer.
 struct RegisteredTheme: Sendable {
     let descriptor: ThemeDescriptor
     let navOverlayPlacement: NavOverlayPlacement
     let tpmsOverlayPlacement: TPMSOverlayPlacement
-    let render: @Sendable (CGContext, DashRenderContext) -> Void
+    let render: @Sendable (DashCanvas, CanvasPowerFXState, ReactiveThemeState, CanvasTelemetrySnapshot) -> Void
 }
 
-/// Declarative registry for all 11 built-in fixed-skeleton dashboard themes.
+/// Declarative registry for all 11 built-in reactive `DashCanvas` dashboard themes.
 public enum ThemeRegistry {
     public static let defaultThemeID = "cockpit"
 
@@ -40,13 +40,17 @@ public enum ThemeRegistry {
                 subtitle: "NAV HUD · 对称掠翼与导航视口",
                 shortBadge: "NAV",
                 supportsEmbeddedNav: true,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: true,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["hud", "navigation", "sci-fi"]
             ),
             navOverlayPlacement: .embedded,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in NavHudThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in NavHudThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -57,11 +61,15 @@ public enum ThemeRegistry {
                 supportsEmbeddedNav: true,
                 supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["mechanical", "racing"]
             ),
             navOverlayPlacement: .embedded,
             tpmsOverlayPlacement: .embedded,
-            render: { ctx, rc in CockpitThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in CockpitThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -69,14 +77,18 @@ public enum ThemeRegistry {
                 displayName: "动能竞速",
                 subtitle: "KINETIK RACE · 红白中置功率弧环",
                 shortBadge: "RACE",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["racing", "sport"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in KinetikThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in KinetikThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -84,14 +96,18 @@ public enum ThemeRegistry {
                 displayName: "锋线竞速",
                 subtitle: "BLADE SPORT · 橙黑折线能量条",
                 shortBadge: "BLADE",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["racing", "sport"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in BladeThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in BladeThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -99,14 +115,18 @@ public enum ThemeRegistry {
                 displayName: "极光机甲",
                 subtitle: "AURORA MECH · 能量翼展动态座舱",
                 shortBadge: "MECH",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: true,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["sci-fi", "dynamic"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in AuroraThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in AuroraThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -114,44 +134,56 @@ public enum ThemeRegistry {
                 displayName: "超维引擎",
                 subtitle: "HYPERDRIVE · 60段霓虹环与星流",
                 shortBadge: "WARP",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: true,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: false,
+                usesGear: true,
+                styleTags: ["sci-fi", "dynamic"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in HyperThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in HyperThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
                 id: "motopro",
                 displayName: "竞速机车",
-                subtitle: "MOTO PRO · 爬坡推进带与 G 值阶梯",
+                subtitle: "MOTO PRO · 爬坡推进带与倾角仪",
                 shortBadge: "PRO",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["racing", "moto"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in MotoProThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in MotoProThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
                 id: "cyber",
                 displayName: "运动霓虹",
-                subtitle: "CYBER NEON · 赛博三卡实时曲线",
+                subtitle: "CYBER NEON · 赛博实时速度曲线",
                 shortBadge: "NEON",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["cyber", "neon"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in CyberThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in CyberThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -159,14 +191,18 @@ public enum ThemeRegistry {
                 displayName: "赛道遥测",
                 subtitle: "TRACK · 赛道转速条与十分位车速",
                 shortBadge: "GP",
-                supportsEmbeddedNav: false,
-                supportsEmbeddedTPMS: false,
+                supportsEmbeddedNav: true,
+                supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["racing", "telemetry"]
             ),
             navOverlayPlacement: .topLeftCompact,
             tpmsOverlayPlacement: .belowKeepout,
-            render: { ctx, rc in TrackThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in TrackThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -177,11 +213,15 @@ public enum ThemeRegistry {
                 supportsEmbeddedNav: true,
                 supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: true
+                isLightAppearance: true,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: false,
+                usesGear: true,
+                styleTags: ["minimal", "daylight"]
             ),
             navOverlayPlacement: .embedded,
             tpmsOverlayPlacement: .embedded,
-            render: { ctx, rc in DaylightThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in DaylightThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         ),
         RegisteredTheme(
             descriptor: ThemeDescriptor(
@@ -192,11 +232,15 @@ public enum ThemeRegistry {
                 supportsEmbeddedNav: true,
                 supportsEmbeddedTPMS: true,
                 hasAmbientAnimation: false,
-                isLightAppearance: false
+                isLightAppearance: false,
+                isReactiveLayout: true,
+                supportsCustomWallpaper: true,
+                usesGear: true,
+                styleTags: ["minimal", "hud"]
             ),
             navOverlayPlacement: .embedded,
             tpmsOverlayPlacement: .adaptiveLeft,
-            render: { ctx, rc in PureSpeedThemeRenderer.render(in: ctx, rc: rc) }
+            render: { canvas, pfx, rfx, s in PureSpeedThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: s) }
         )
     ]
 

@@ -1,147 +1,137 @@
-import CoreGraphics
 import ERideDomain
 import Foundation
 
-/// Theme 9: Track Telemetry (`track`) — racing segmented top bar, tenth-decimal speed card, and 5-tile dock.
+/// Theme 9: Track Telemetry 赛道遥测 — pit-wall motorsport cluster with 36-segment shift light bar,
+/// high-precision tenth-km/h digital speed (`48.2`), controller/motor thermal strip, embedded nav & TPMS.
 enum TrackThemeRenderer {
-    static func render(in ctx: CGContext, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let fx = rc.fx
-        let w = rc.width
-        let h = rc.height
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
+    private static let palette = DashThemePalette(
+        isDark: true,
+        bgPrimary: rgba(4.0, 6.0, 8.0),
+        surfaceFill: rgba(12.0, 16.0, 20.0, 0.92),
+        surfaceStroke: rgba(164.0, 255.0, 36.0, 0.45),
+        trackFill: rgba(255.0, 255.0, 255.0, 0.10),
+        textPrimary: rgba(248.0, 252.0, 250.0),
+        textSecondary: rgba(196.0, 214.0, 204.0),
+        textMuted: rgba(132.0, 148.0, 140.0),
+        accentPrimary: rgba(164.0, 255.0, 36.0),
+        accentSecondary: rgba(0.0, 224.0, 255.0),
+        accentWarn: rgba(255.0, 198.0, 24.0),
+        accentDanger: rgba(255.0, 44.0, 66.0),
+        accentRegen: rgba(34.0, 232.0, 152.0)
+    )
 
-        ctx.setFillColor(DashCanvas.hex(0x060709))
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    static func render(
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot s: CanvasTelemetrySnapshot
+    ) {
+        let ctx = beginReactiveThemeFrame(
+            themeKey: "track",
+            canvas: canvas,
+            state: reactiveFX,
+            powerFX: powerFX,
+            s: s
+        )
+        let pal = palette
+        let stage = resolveResponsiveStage(ctx: ctx, policy: .swapUpperLeftWidget)
+        let m = ctx.metrics
 
-        let barCount = 26
-        let litBars = DashCanvas.safeRoundedInt(rc.speedFraction * CGFloat(barCount), min: 0, max: barCount)
-        let startX: CGFloat = 22
-        let barW: CGFloat = 18
-        let gap: CGFloat = 4.2
-        for i in 0..<barCount {
-            let f = CGFloat(i) / CGFloat(barCount - 1)
-            let bx = startX + CGFloat(i) * (barW + gap)
-            let topY = 72 - f * 18
-            let botY: CGFloat = 102
-            let slant: CGFloat = 4.5
+        _ = drawThemeBackdrop(canvas: canvas, ctx: ctx, fallbackOuterColor: pal.bgPrimary)
 
-            let p = CGMutablePath()
-            p.move(to: CGPoint(x: bx + slant, y: topY))
-            p.addLine(to: CGPoint(x: bx + barW + slant, y: topY - 0.6))
-            p.addLine(to: CGPoint(x: bx + barW, y: botY))
-            p.addLine(to: CGPoint(x: bx, y: botY))
-            p.closeSubpath()
+        canvas.save()
+        canvas.clipOutKeepouts()
 
-            let col: CGColor
-            if i < litBars && snap.speedKmh != nil {
-                if f < 0.45 { col = DashCanvas.hex(0x10B981) }
-                else if f < 0.78 { col = DashCanvas.hex(0xFBBF24) }
-                else { col = DashCanvas.hex(0xEF4444) }
-            } else {
-                col = DashCanvas.hex(0x1C1E24)
-            }
-            ctx.addPath(p); ctx.setFillColor(col); ctx.fillPath()
+        let work = stage.workRect
+        let footerH = mHy(m, 50.0)
+        let footerTop = work.maxY - footerH
+
+        // 1. Navigation Viewport <-> Thermal & Bus Telemetry Wing
+        drawNavViewportWidget(
+            canvas: canvas,
+            slot: stage.navSlot,
+            slideOffsetX: stage.navSlideOffsetX,
+            ctx: ctx,
+            pal: pal,
+            frameStyle: .sportBezel
+        )
+        if stage.upperAltSlot.isVisible {
+            drawTrackThermalWing(canvas: canvas, slot: stage.upperAltSlot, ctx: ctx, pal: pal, m: m)
         }
 
-        let maxScale = rc.maxSpeedScale
-        for idx in 0...4 {
-            let val = maxScale * idx / 4
-            let x = startX + CGFloat(idx) / 4.0 * (CGFloat(barCount) * (barW + gap) - gap)
-            DashCanvas.drawText(ctx, "\(val)", x: x, y: 108, size: 12.5, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .bold)
-        }
-
-        let cardFill = DashCanvas.hex(0x121419)
-        let cardStroke = DashCanvas.hex(0x272B35)
-
-        let mainCard = CGRect(x: 20, y: 128, width: 580, height: 226)
-        DashCanvas.fillRoundedRect(ctx, rect: mainCard, radius: 14, fill: cardFill, stroke: cardStroke, lineWidth: rc.strokeWidth(1.4))
-
-        let dotCol = DashCanvas.domainColor(for: snap.primaryOrigin?.domain)
-        let srcLabel = snap.primaryOrigin?.displayLabel ?? "待连接"
-        let rpmText = DashCanvas.formatRPM(snap.motorRPM).text
-        ctx.setFillColor(dotCol)
-        ctx.fillEllipse(in: CGRect(x: mainCard.minX + 18, y: mainCard.minY + 20, width: 9, height: 9))
-        DashCanvas.drawText(ctx, "\(srcLabel) · \(rpmText)", x: mainCard.minX + 34, y: mainCard.minY + 16, size: 14, color: snap.primaryOrigin == nil ? muted : DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
-
-        if snap.speedKmh != nil {
-            let clampedSpd = fx.displayedSpeed.isFinite ? max(0, fx.displayedSpeed) : 0
-            let tenths = DashCanvas.safeRoundedInt(clampedSpd * 10.0, min: 0, max: 9_999_999)
-            let intPart = tenths / 10
-            let decPart = tenths % 10
-            let intStr = "\(intPart)"
-            DashCanvas.drawText(ctx, intStr, x: mainCard.minX + 240, y: mainCard.minY + 34, size: 132, color: DashCanvas.hex(0xFFFFFF), align: .center, weight: .heavy)
-            let intW = DashCanvas.measureTextWidth(intStr, size: 132, weight: .heavy)
-            DashCanvas.drawText(ctx, ".\(decPart)", x: mainCard.minX + 240 + intW / 2 + 8, y: mainCard.minY + 104, size: 54, color: DashCanvas.hex(0xFBBF24), align: .left, weight: .heavy)
-        } else {
-            let intStr = "--"
-            DashCanvas.drawText(ctx, intStr, x: mainCard.minX + 240, y: mainCard.minY + 34, size: 132, color: muted, align: .center, weight: .heavy)
-            let intW = DashCanvas.measureTextWidth(intStr, size: 132, weight: .heavy)
-            DashCanvas.drawText(ctx, ".-", x: mainCard.minX + 240 + intW / 2 + 8, y: mainCard.minY + 104, size: 54, color: muted, align: .left, weight: .heavy)
-        }
-
-        DashCanvas.drawText(ctx, "KM/H", x: mainCard.maxX - 24, y: mainCard.minY + 52, size: 22, color: DashCanvas.hex(0x94A3B8), align: .right, weight: .heavy)
-        let batOpt = snap.batteryPercent.flatMap { $0.isFinite ? max(0, min(100, $0)) : nil }
-        let batStr = batOpt.map { String(format: "车电 %.0f%%", $0) } ?? "车电 --"
-        DashCanvas.drawText(ctx, batStr, x: mainCard.maxX - 24, y: mainCard.minY + 128, size: 16, color: batOpt != nil ? DashCanvas.hex(0x34D399) : muted, align: .right, weight: .bold)
-
-        let vStr = snap.busVoltageVolts.flatMap { $0.isFinite ? String(format: "%.1fV", $0) : nil } ?? "--V"
-        let tStr = snap.controllerTempC.flatMap { $0.isFinite ? String(format: "%.0f°C", $0) : nil } ?? "--°C"
-        DashCanvas.drawText(ctx, "\(vStr) · \(tStr)", x: mainCard.maxX - 24, y: mainCard.minY + 154, size: 13, color: (snap.busVoltageVolts != nil || snap.controllerTempC != nil) ? DashCanvas.hex(0x94A3B8) : muted, align: .right, weight: .medium)
-
-        DashCanvas.drawGForceBar(
-            ctx,
-            rect: CGRect(x: mainCard.minX + 28, y: mainCard.maxY - 34, width: mainCard.width - 56, height: 20),
-            gValue: fx.displayedG,
-            centerTickWidth: rc.strokeWidth(2.0)
+        // 2. Hero: 36-Segment Shift-Light Bar + Tenth-km/h Precision Speed
+        let hero = stage.upperHeroSlot.rect
+        let shiftRect = DashRect(x: hero.minX + mWx(m, 8.0), y: hero.minY + mHy(m, 10.0), width: dMax(80.0, hero.width - mWx(m, 16.0)), height: mHy(m, 16.0))
+        ThemeClusterHelpers.drawSegmentedBar(
+            canvas: canvas, rect: shiftRect, segments: 32,
+            fillFrac: dMax(ctx.fx.speedFrac, ctx.fx.loadOutFrac * 0.90),
+            peakFrac: ctx.fx.loadHoldFrac,
+            lowColor: pal.accentPrimary, midColor: pal.accentWarn, highColor: pal.accentDanger,
+            trackColor: pal.trackFill
         )
 
-        let pCard = CGRect(x: 614, y: 272, width: 214, height: 82)
-        DashCanvas.fillRoundedRect(ctx, rect: pCard, radius: 12, fill: cardFill, stroke: cardStroke, lineWidth: rc.strokeWidth(1.3))
-        DashCanvas.drawText(ctx, "实时功率", x: pCard.minX + 12, y: pCard.minY + 10, size: 12, color: DashCanvas.hex(0x94A3B8), align: .left, weight: .medium)
-        DashCanvas.drawText(ctx, fx.powerLevel.chineseLabel, x: pCard.minX + 12, y: pCard.minY + 26, size: 14, color: DashCanvas.hex(0xFBBF24), align: .left, weight: .bold)
+        let whole = iMax(0, floorInt(dMax(0.0, s.speedKmh)))
+        let tenth = iMax(0, roundInt((dMax(0.0, s.speedKmh) - toDouble(whole)) * 10.0)) % 10
+        let wholeStr = "\(whole)"
+        let cy = hero.midY + mHy(m, 14.0)
+        let speedCol = mixColor(pal.textPrimary, pal.accentDanger, ctx.fx.redlineGlow)
 
-        let pVal: String
-        let pCol: CGColor
-        if snap.powerWatts != nil {
-            pVal = "\(DashCanvas.formatPowerKW(fx.displayedPowerW)) kW"
-            pCol = DashCanvas.hex(0xFFFFFF)
-        } else if snap.longitudinalG != nil {
-            pVal = String(format: "%+.1fG", fx.displayedG)
-            pCol = DashCanvas.hex(0xFFFFFF)
-        } else {
-            pVal = "-- kW"
-            pCol = muted
-        }
-        DashCanvas.drawText(ctx, pVal, x: pCard.maxX - 12, y: pCard.minY + 12, size: 24, color: pCol, align: .right, weight: .heavy)
+        canvas.drawText(
+            text: wholeStr, x: hero.midX + mWx(m, 18.0), y: cy,
+            size: mSp(m, strLen(wholeStr) >= 3 ? 96.0 : 114.0), weight: .heavy,
+            color: speedCol, align: .right, monoDigits: true,
+            glowColor: withAlpha(pal.accentPrimary, 0.28), skew: 0.06
+        )
+        canvas.drawText(
+            text: ".\(tenth)", x: hero.midX + mWx(m, 22.0), y: cy + mHy(m, 18.0),
+            size: mSp(m, 44.0), weight: .heavy,
+            color: pal.accentPrimary, align: .left, monoDigits: true, skew: 0.06
+        )
+        canvas.drawText(
+            text: "TRACK · KM/H", x: hero.midX, y: hero.maxY - mHy(m, 12.0),
+            size: mSp(m, 12.5), weight: .heavy, color: pal.textMuted, align: .center, kern: 1.8
+        )
+        drawMotoGearBadge(canvas: canvas, cx: hero.maxX - mWx(m, 22.0), cy: shiftRect.maxY + mHy(m, 28.0), size: mSp(m, 24.0), ctx: ctx, pal: pal)
 
-        let miniBars = 12
-        let miniLit = DashCanvas.safeRoundedInt(fx.powerFraction * Double(miniBars), min: 0, max: miniBars)
-        for i in 0..<miniBars {
-            let bx = pCard.minX + 36 + CGFloat(i) * 13.5
-            let col = i < miniLit ? DashCanvas.powerColor(fraction: Double(i) / Double(miniBars - 1)) : DashCanvas.rgba(1, 1, 1, 0.1)
-            ctx.setFillColor(col)
-            ctx.fill(CGRect(x: bx, y: pCard.minY + 48, width: 9.5, height: 11))
-        }
-        DashCanvas.drawText(ctx, String(format: "回收 -%.0fW", snap.peakRegenWatts), x: pCard.minX + 12, y: pCard.maxY - 18, size: 11, color: DashCanvas.hex(0x34D399), align: .left, weight: .bold)
-        DashCanvas.drawText(ctx, String(format: "峰值 %.1fkW", snap.peakPowerWatts / 1000.0), x: pCard.maxX - 12, y: pCard.maxY - 18, size: 11, color: DashCanvas.hex(0xFB923C), align: .right, weight: .bold)
+        // 3. Mid Band: Dual Power Bar + Unified Power/G Readout
+        let mid = stage.midLoadSlot.rect
+        let barRect = DashRect(x: mid.minX, y: mid.midY - mHy(m, 8.0), width: mid.width * 0.56, height: mHy(m, 16.0))
+        drawPowerBar(canvas: canvas, rect: barRect, segments: 20, reading: ctx.power, dark: true, regenShare: 0.14, skew: 3.0)
+        let loadSlot = SlotPlacement(
+            rect: DashRect(x: barRect.maxX + mWx(m, 12.0), y: mid.y, width: dMax(80.0, mid.maxX - barRect.maxX - mWx(m, 12.0)), height: mid.height),
+            alpha: 1.0, scale: 0.78
+        )
+        drawSharedLoadReadoutWidget(canvas: canvas, slot: loadSlot, ctx: ctx, pal: pal, skew: 0.06, showSubtitle: true)
 
-        let rngOpt = snap.estimatedRangeKm.flatMap { $0.isFinite ? max(0, $0) : nil }
-        let tiles: [(String, String, CGColor)] = [
-            ("本次里程", String(format: "%.2f km", snap.tripDistanceKm.isFinite ? snap.tripDistanceKm : 0), DashCanvas.hex(0xFFFFFF)),
-            ("最高车速", DashCanvas.formatFinite(snap.maxSpeedKmh, format: "%.1f"), DashCanvas.hex(0xFB923C)),
-            ("平均车速", DashCanvas.formatFinite(snap.avgSpeedKmh, format: "%.1f"), DashCanvas.hex(0x38BDF8)),
-            ("骑行时长", snap.durationFormatted, DashCanvas.hex(0x10B981)),
-            ("剩余续航", rngOpt.map { String(format: "%.1f km", $0) } ?? "-- km", rngOpt != nil ? DashCanvas.hex(0x34D399) : muted)
+        // 4. Lower Frameless Telemetry Deck
+        let footerRect = DashRect(x: work.minX + mWx(m, 14.0), y: footerTop, width: work.width - mWx(m, 28.0), height: footerH)
+        ThemeClusterHelpers.drawStandardFooterDeck(canvas: canvas, rect: footerRect, ctx: ctx, pal: pal, m: m, accent: pal.accentPrimary)
+
+        canvas.restore()
+    }
+
+    private static func drawTrackThermalWing(
+        canvas: DashCanvas,
+        slot: SlotPlacement,
+        ctx: DashThemeContext,
+        pal: DashThemePalette,
+        m: DashScaleMetrics
+    ) {
+        let r = slot.rect
+        let a = dClamp(slot.alpha, 0.0, 1.0)
+        ThemeClusterHelpers.drawFramelessStatusHeader(canvas: canvas, xLeft: r.minX, xRight: r.maxX, y: r.minY + mHy(m, 10.0), ctx: ctx, pal: pal, m: m)
+
+        let rows: [(String, String, DashColor)] = [
+            ("峰值极速", "\(fmt1(ctx.s.maxSpeedKmh)) km/h", pal.accentWarn),
+            ("控温 / 电机", "\(ctx.s.controllerTempC.map { "\(roundInt($0))°" } ?? "--") / \(ctx.s.motorTempC.map { "\(roundInt($0))°" } ?? "--")", pal.accentSecondary),
+            ("母线 / 电流", "\(ctx.s.busVoltageVolts.map { "\(fmt1($0))V" } ?? "--") · \(ctx.s.lineCurrentAmps.map { "\(fmt1($0))A" } ?? "--")", pal.accentPrimary)
         ]
-        let tileW: CGFloat = 152
-        let tileGap: CGFloat = 12
-        for (i, t) in tiles.enumerated() {
-            let tx = 20 + CGFloat(i) * (tileW + tileGap)
-            let rect = CGRect(x: tx, y: 368, width: tileW, height: 94)
-            DashCanvas.fillRoundedRect(ctx, rect: rect, radius: 12, fill: cardFill, stroke: cardStroke, lineWidth: rc.strokeWidth(1.2))
-            DashCanvas.drawText(ctx, t.0, x: rect.midX, y: rect.minY + 16, size: 13, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .medium)
-            DashCanvas.drawText(ctx, t.1, x: rect.midX, y: rect.minY + 46, size: 24, color: t.2, align: .center, weight: .heavy)
+        let startY = r.minY + mHy(m, 42.0)
+        let rowStep = dMax(mHy(m, 34.0), (r.height - mHy(m, 46.0)) / 3.0)
+        for (idx, item) in rows.enumerated() {
+            let y = startY + toDouble(idx) * rowStep
+            canvas.drawText(text: item.0, x: r.minX, y: y - mHy(m, 9.0), size: mSp(m, 11.0), weight: .bold, color: withAlpha(pal.textMuted, a), align: .left)
+            canvas.drawText(text: item.1, x: r.minX, y: y + mHy(m, 8.0), size: mSp(m, 16.5), weight: .heavy, color: withAlpha(item.2, a), align: .left, monoDigits: true)
         }
     }
 }

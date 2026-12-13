@@ -23,6 +23,10 @@ final class SessionViewModel: ObservableObject {
     @Published private(set) var hasEligibleHardwarePowerSource: Bool = false
 
     @Published private(set) var selectedThemeID: String = ThemeRegistry.defaultThemeID
+    @Published private(set) var favoriteThemeIDs: [String] = []
+    @Published private(set) var phoneDashboardHiDPIEnabled: Bool = true
+    @Published private(set) var boostEnabled: Bool = false
+    @Published private(set) var boostColorID: String = "cyan"
     @Published private(set) var appearanceMode: AppAppearanceMode = .system
     @Published private(set) var demoModeEnabled: Bool = false
     @Published private(set) var keepoutDebugOverlay: Bool = false
@@ -38,8 +42,25 @@ final class SessionViewModel: ObservableObject {
 
     weak var container: AppContainer?
 
+    var availableThemes: [ThemeDescriptor] {
+        container?.availableThemes ?? ThemeRegistry.allDescriptors
+    }
+
+    var orderedThemes: [ThemeDescriptor] {
+        let all = availableThemes
+        let favSet = Set(favoriteThemeIDs)
+        let favs = all.filter { favSet.contains($0.id) }
+        let rest = all.filter { !favSet.contains($0.id) }
+        return favs + rest
+    }
+
+    func isFavoriteTheme(_ id: String) -> Bool {
+        favoriteThemeIDs.contains(id)
+    }
+
     var selectedThemeDescriptor: ThemeDescriptor {
-        ThemeRegistry.resolvedDescriptor(forID: selectedThemeID)
+        container?.resolvedThemeDescriptor(forID: selectedThemeID)
+            ?? ThemeRegistry.resolvedDescriptor(forID: selectedThemeID)
     }
 
     var httpPreviewURLString: String? {
@@ -48,8 +69,12 @@ final class SessionViewModel: ObservableObject {
     }
 
     func syncPreferences(_ prefs: AppPreferencesStore.Snapshot) {
-        let canonical = ThemeRegistry.canonicalID(prefs.selectedThemeID)
+        let canonical = container?.canonicalThemeID(prefs.selectedThemeID) ?? ThemeRegistry.canonicalID(prefs.selectedThemeID)
         if selectedThemeID != canonical { selectedThemeID = canonical }
+        if favoriteThemeIDs != prefs.favoriteThemeIDs { favoriteThemeIDs = prefs.favoriteThemeIDs }
+        if phoneDashboardHiDPIEnabled != prefs.phoneDashboardHiDPIEnabled { phoneDashboardHiDPIEnabled = prefs.phoneDashboardHiDPIEnabled }
+        if boostEnabled != prefs.boostEnabled { boostEnabled = prefs.boostEnabled }
+        if boostColorID != prefs.boostColorID { boostColorID = prefs.boostColorID }
         if appearanceMode != prefs.appearanceMode { appearanceMode = prefs.appearanceMode }
         if demoModeEnabled != prefs.demoModeEnabled { demoModeEnabled = prefs.demoModeEnabled }
         if keepoutDebugOverlay != prefs.keepoutDebugOverlay { keepoutDebugOverlay = prefs.keepoutDebugOverlay }
@@ -137,6 +162,22 @@ final class SessionViewModel: ObservableObject {
 
     func cycleTheme(step: Int) {
         container?.cycleTheme(step: step)
+    }
+
+    func toggleFavoriteTheme(_ themeID: String) {
+        container?.toggleFavoriteTheme(themeID)
+    }
+
+    func setPhoneDashboardHiDPIEnabled(_ enabled: Bool) {
+        container?.setPhoneDashboardHiDPIEnabled(enabled)
+    }
+
+    func setBoostEnabled(_ enabled: Bool) {
+        container?.setBoostEnabled(enabled)
+    }
+
+    func setFullscreenScreenProfile(_ profile: DashScreenProfile?) {
+        container?.setFullscreenScreenProfile(profile)
     }
 
     func setDemoMode(_ enabled: Bool) {

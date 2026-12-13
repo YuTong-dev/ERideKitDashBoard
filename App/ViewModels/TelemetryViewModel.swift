@@ -9,15 +9,27 @@ import PluginVehicleNinebot
 @MainActor
 final class DashboardPreviewStore: ObservableObject {
     @Published private(set) var previewImage: CGImage?
+    @Published private(set) var fullscreenImage: CGImage?
     @Published private(set) var screenProfile: DashScreenProfile = .standard848x480
+    @Published private(set) var fullscreenScreenProfile: DashScreenProfile?
 
     func updatePreviewImage(_ image: CGImage) {
         previewImage = image
     }
 
+    func updateFullscreenImage(_ image: CGImage?) {
+        fullscreenImage = image
+    }
+
     func updateScreenProfile(_ profile: DashScreenProfile) {
         if screenProfile != profile {
             screenProfile = profile
+        }
+    }
+
+    func updateFullscreenScreenProfile(_ profile: DashScreenProfile?) {
+        if fullscreenScreenProfile != profile {
+            fullscreenScreenProfile = profile
         }
     }
 }
@@ -43,6 +55,14 @@ final class TelemetryViewModel: ObservableObject {
 
     func updatePreviewImage(_ image: CGImage) {
         previewStore.updatePreviewImage(image)
+    }
+
+    func updateFullscreenImage(_ image: CGImage?) {
+        previewStore.updateFullscreenImage(image)
+    }
+
+    func updateFullscreenScreenProfile(_ profile: DashScreenProfile?) {
+        previewStore.updateFullscreenScreenProfile(profile)
     }
 
     func updateSnapshot(_ next: UnifiedRideSnapshot) {

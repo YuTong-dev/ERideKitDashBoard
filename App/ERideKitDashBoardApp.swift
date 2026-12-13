@@ -34,6 +34,7 @@ struct ERideKitDashShortcuts: AppShortcutsProvider {
 
 @main
 struct ERideKitDashBoardApp: App {
+    @UIApplicationDelegateAdaptor(AppOrientationDelegate.self) private var orientationDelegate
     @StateObject private var container = AppContainer()
     @Environment(\.scenePhase) private var scenePhase
 

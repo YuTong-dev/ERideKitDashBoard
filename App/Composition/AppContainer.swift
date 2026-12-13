@@ -32,7 +32,10 @@ final class AppContainer: ObservableObject {
     var autoRideController = AutoRideSessionController()
     let tripRecorder = TripRecorder()
     let demoSimulator = DemoRideSimulator()
+    let telemetryAnimator = DisplayTelemetryAnimator()
+    let boostEngine = BoostEngine()
     let renderer = DashboardRenderer()
+    private let fullscreenSurface = RenderSurfaceContext()
     let httpServer = HTTPPreviewServer(availableThemes: ThemeRegistry.allDescriptors)
     let amapClient: AmapWebServiceClient
     let weatherService: AmapWeatherService
@@ -84,6 +87,8 @@ final class AppContainer: ObservableObject {
         var targetFPS: Int = 15
         var idleFrameGateEnabled: Bool = true
         var previewVisible: Bool = true
+        var fullscreenVisible: Bool = false
+        var fullscreenScreenProfile: DashScreenProfile?
         var httpPreviewActive: Bool = false
         var hasHTTPViewers: Bool = false
         var displayOutput: (any DisplayOutputPort)?
@@ -91,6 +96,7 @@ final class AppContainer: ObservableObject {
         var deliveryMode: DisplayDeliveryMode = .pushDriven(targetFps: 15)
         var displayDemandActive: Bool = false
         private var previewDispatchInFlight: Bool = false
+        private var fullscreenDispatchInFlight: Bool = false
         private var lastHTTPJPEGUptime: TimeInterval = 0
         var frameGate = DashboardFrameGate()
 
@@ -101,6 +107,8 @@ final class AppContainer: ObservableObject {
             let targetFPS: Int
             let idleFrameGateEnabled: Bool
             let previewVisible: Bool
+            let fullscreenVisible: Bool
+            let fullscreenScreenProfile: DashScreenProfile?
             let httpPreviewActive: Bool
             let hasHTTPViewers: Bool
             let displayOutput: (any DisplayOutputPort)?
@@ -199,6 +207,8 @@ final class AppContainer: ObservableObject {
                     targetFPS: targetFPS,
                     idleFrameGateEnabled: idleFrameGateEnabled,
                     previewVisible: previewVisible,
+                    fullscreenVisible: fullscreenVisible,
+                    fullscreenScreenProfile: fullscreenScreenProfile,
                     httpPreviewActive: httpPreviewActive,
                     hasHTTPViewers: hasHTTPViewers,
                     displayOutput: displayOutput,
@@ -218,6 +228,37 @@ final class AppContainer: ObservableObject {
         func setPreviewVisible(_ visible: Bool) {
             lock.withLock {
                 previewVisible = visible
+            }
+        }
+
+        func setFullscreenVisible(_ visible: Bool) {
+            lock.withLock {
+                fullscreenVisible = visible
+                if !visible {
+                    fullscreenScreenProfile = nil
+                }
+            }
+        }
+
+        func setFullscreenScreenProfile(_ profile: DashScreenProfile?) {
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.withLock {
+                fullscreenScreenProfile = profile
+                frameGate.wakeImmediately(at: now)
+            }
+        }
+
+        func tryBeginFullscreenDispatch() -> Bool {
+            lock.withLock {
+                guard !fullscreenDispatchInFlight else { return false }
+                fullscreenDispatchInFlight = true
+                return true
+            }
+        }
+
+        func finishFullscreenDispatch() {
+            lock.withLock {
+                fullscreenDispatchInFlight = false
             }
         }
 
@@ -299,6 +340,7 @@ final class AppContainer: ObservableObject {
     private var isDashboardTabSelected = true
     private var isFullscreenPreviewVisible = false
     private var lastTelemetryPublishUptime: TimeInterval = 0
+    private var lastTickUptime: TimeInterval = 0
     private var lastWaterfallPublishUptime: TimeInterval = 0
     private var lastReachabilityProbeUptime: TimeInterval = 0
     private var activeStreamLocalIP: String?
@@ -319,6 +361,11 @@ final class AppContainer: ObservableObject {
         self.amapClient = AmapWebServiceClient(logger: AppLogger.shared, secretStore: secretStore)
         self.weatherService = AmapWeatherService(client: amapClient, logger: AppLogger.shared, secretStore: secretStore)
         self.navigationEngine = CyclingNavigationEngine(client: amapClient, logger: AppLogger.shared, secretStore: secretStore)
+        let rendererForMap = self.renderer
+        self.navigationEngine.onMapBackdropUpdated = { img, _ in
+            rendererForMap.setDynamicMapBackdrop(img)
+        }
+        UIDevice.current.isBatteryMonitoringEnabled = true
 
         // Wire ViewModels <-> Container
         sessionVM.container = self
@@ -436,7 +483,8 @@ final class AppContainer: ObservableObject {
                             coord,
                             headingDegrees: gps.headingDegrees,
                             simpleMode: self.preferences.navSimpleMode,
-                            key: nil
+                            key: nil,
+                            speedKmh: gps.speedKmh
                         )
                     }
                 }
@@ -1184,6 +1232,22 @@ final class AppContainer: ObservableObject {
             snap.speedHistory = lastTripMetrics.speedHistory
         }
 
+        let phoneBat = Double(UIDevice.current.batteryLevel)
+        if phoneBat >= 0 {
+            snap.phoneBatteryLevel = phoneBat
+            let batState = UIDevice.current.batteryState
+            snap.phoneIsCharging = (batState == .charging || batState == .full)
+        }
+        snap.boost = boostEngine.step(
+            nowUptime: now,
+            speedKmh: snap.speedKmh,
+            powerWatts: snap.powerWatts,
+            longitudinalG: snap.longitudinalG
+        )
+        let dt = (lastTickUptime > 0 && now > lastTickUptime) ? min(0.25, now - lastTickUptime) : currentUITickInterval
+        lastTickUptime = now
+        let animatedSnap = telemetryAnimator.step(target: snap, dt: dt)
+
         // Sync RenderBox for RenderPump (use cachedDisplaySettings — zero JSONDecoder on MainActor tick)
         let displaySettings = cachedDisplaySettings
         let screenProfile = displayOutput?.currentScreenProfile ?? telemetryVM.screenProfile
@@ -1193,7 +1257,7 @@ final class AppContainer: ObservableObject {
         let previewVisible = !isInBackground && (isDashboardTabSelected || isFullscreenPreviewVisible)
         let httpActive = prefs.httpPreviewEnabled && sessionVM.httpBoundPort > 0
         let signals = RenderSignals(
-            snapshot: snap,
+            snapshot: animatedSnap,
             maxSpeedScale: activeProfile?.scale.maxSpeedScale ?? 80,
             maxPowerWatts: activeProfile?.scale.maxPowerWatts ?? 3000.0,
             keepoutDebug: prefs.keepoutDebugOverlay,
@@ -1201,7 +1265,7 @@ final class AppContainer: ObservableObject {
             nowUptime: now
         )
         renderBox.write(
-            themeID: ThemeRegistry.canonicalID(prefs.selectedThemeID),
+            themeID: canonicalThemeID(prefs.selectedThemeID),
             signals: signals,
             screenProfile: screenProfile,
             targetFPS: targetFPS,
@@ -1259,6 +1323,7 @@ final class AppContainer: ObservableObject {
         timer.schedule(deadline: .now(), repeating: .milliseconds(16), leeway: .milliseconds(4))
         let box = renderBox
         let dashRenderer = renderer
+        let fsSurface = fullscreenSurface
         let server = httpServer
         let tVM = telemetryVM
         timer.setEventHandler { [weak self] in
@@ -1282,15 +1347,19 @@ final class AppContainer: ObservableObject {
             }()
             let needStream = isPushMode && state.displayAcceptsFrames && state.displayOutput != nil
             let needHTTP = state.httpPreviewActive && state.hasHTTPViewers
+            let needFullscreen = state.fullscreenVisible && state.fullscreenScreenProfile != nil
             let needPreview = state.previewVisible
-            guard needStream || needHTTP || needPreview else { return }
+            guard needStream || needHTTP || needPreview || needFullscreen else { return }
 
             let now = ProcessInfo.processInfo.systemUptime
-            let themeDesc = ThemeRegistry.resolvedDescriptor(forID: state.themeID)
+            let themeDesc = dashRenderer.hotThemeDelegate?.descriptor(forInstallID: state.themeID)
+                ?? ThemeRegistry.resolvedDescriptor(forID: state.themeID)
 
             let desiredFPS: Int
             if needStream {
                 desiredFPS = max(1, min(state.screenProfile.maxFps, state.targetFPS))
+            } else if needFullscreen {
+                desiredFPS = ((state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated) ? 30 : 8
             } else if (state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated {
                 desiredFPS = 15
             } else {
@@ -1309,30 +1378,48 @@ final class AppContainer: ObservableObject {
 
             var signals = state.signals
             signals.nowUptime = now
-            let capturePreview = needPreview || state.httpPreviewActive
-            guard let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
-                themeID: state.themeID,
-                signals: signals,
-                screenProfile: state.screenProfile,
-                capturePreviewImage: capturePreview
-            ) else { return }
 
-            if needStream, let display = state.displayOutput {
-                let frame = DashboardRenderer.wrapPixelBuffer(rendered.pixelBuffer, timestampUptime: now)
-                display.submitFrame(frame)
-            }
-
-            if let cgImg = rendered.previewImage {
-                if needPreview && box.tryBeginPreviewDispatch() {
-                    Task { @MainActor in
-                        tVM.updatePreviewImage(cgImg)
-                        box.finishPreviewDispatch()
+            if needStream || needHTTP || (needPreview && !needFullscreen) {
+                let capturePreview = (needPreview && !needFullscreen) || state.httpPreviewActive
+                if let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
+                    themeID: state.themeID,
+                    signals: signals,
+                    screenProfile: state.screenProfile,
+                    capturePreviewImage: capturePreview
+                ) {
+                    if needStream, let display = state.displayOutput {
+                        let frame = DashboardRenderer.wrapPixelBuffer(rendered.pixelBuffer, timestampUptime: now)
+                        display.submitFrame(frame)
+                    }
+                    if let cgImg = rendered.previewImage {
+                        if needPreview && !needFullscreen && box.tryBeginPreviewDispatch() {
+                            Task { @MainActor in
+                                tVM.updatePreviewImage(cgImg)
+                                box.finishPreviewDispatch()
+                            }
+                        }
+                        if state.httpPreviewActive && box.shouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers) {
+                            if let jpeg = DashboardRenderer.encodeJPEG(cgImg, quality: 0.78) {
+                                server.updateFrameJPEG(jpeg)
+                            }
+                        }
                     }
                 }
-                if state.httpPreviewActive && box.shouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers) {
-                    if let jpeg = DashboardRenderer.encodeJPEG(cgImg, quality: 0.78) {
-                        server.updateFrameJPEG(jpeg)
+            }
+
+            if needFullscreen, let fsProfile = state.fullscreenScreenProfile, box.tryBeginFullscreenDispatch() {
+                if let fsImg = dashRenderer.renderCGImage(
+                    themeID: state.themeID,
+                    signals: signals,
+                    screenProfile: fsProfile,
+                    surface: fsSurface
+                ) {
+                    Task { @MainActor in
+                        tVM.updateFullscreenImage(fsImg)
+                        box.finishFullscreenDispatch()
                     }
+                } else {
+                    box.finishFullscreenDispatch()
                 }
             }
         }
@@ -1767,10 +1854,35 @@ final class AppContainer: ObservableObject {
 
     // MARK: - Theme & Global Preferences
 
+    var availableThemes: [ThemeDescriptor] {
+        ThemeRegistry.allDescriptors
+    }
+
+    func canonicalThemeID(_ rawThemeID: String) -> String {
+        let trimmed = rawThemeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if ThemeRegistry.descriptor(forID: lower) != nil {
+            return lower
+        }
+        return trimmed.isEmpty ? ThemeRegistry.defaultThemeID : trimmed
+    }
+
+    func resolvedThemeDescriptor(forID id: String) -> ThemeDescriptor {
+        renderer.hotThemeDelegate?.descriptor(forInstallID: id)
+            ?? ThemeRegistry.resolvedDescriptor(forID: id)
+    }
+
     private func syncPreferencesToViewModels(_ snap: AppPreferencesStore.Snapshot) {
         sessionVM.syncPreferences(snap)
         navigationVM.syncPreferences(snap)
         navigationEngine.setSimpleMode(snap.navSimpleMode)
+        boostEngine.updateConfig(
+            BoostEngineConfig(
+                isEnabled: snap.boostEnabled,
+                colorId: snap.boostColorID,
+                strobeDelaySec: snap.boostStrobeDelaySec
+            )
+        )
         if !snap.weatherAlertEnabled {
             weatherService.clear()
         }
@@ -1778,26 +1890,54 @@ final class AppContainer: ObservableObject {
     }
 
     private func syncThemeAppearanceToVehicleHead() {
-        let desc = ThemeRegistry.resolvedDescriptor(forID: preferences.selectedThemeID)
+        let desc = resolvedThemeDescriptor(forID: preferences.selectedThemeID)
         capabilityRouter.syncOverlayAppearance(isLight: desc.isLightAppearance)
+        navigationEngine.tileStyleMode = desc.isLightAppearance ? .originalDaylight : .darkCockpit
     }
 
     func selectTheme(_ rawThemeID: String) {
-        let canonical = ThemeRegistry.canonicalID(rawThemeID)
+        let canonical = canonicalThemeID(rawThemeID)
         preferences.selectedThemeID = canonical
         renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
         syncThemeAppearanceToVehicleHead()
-        let desc = ThemeRegistry.resolvedDescriptor(forID: canonical)
+        let desc = resolvedThemeDescriptor(forID: canonical)
         logger.log("切换仪表主题：\(desc.displayName)", category: "UI")
     }
 
     func cycleTheme(step: Int) {
-        let all = ThemeRegistry.allDescriptors
+        let all = sessionVM.orderedThemes
         guard !all.isEmpty else { return }
-        let current = ThemeRegistry.canonicalID(preferences.selectedThemeID)
+        let current = canonicalThemeID(preferences.selectedThemeID)
         let idx = all.firstIndex(where: { $0.id == current }) ?? 0
         let nextIdx = (idx + step + all.count) % all.count
         selectTheme(all[nextIdx].id)
+    }
+
+    func toggleFavoriteTheme(_ themeID: String) {
+        let canonical = canonicalThemeID(themeID)
+        _ = preferences.toggleFavoriteTheme(canonical)
+    }
+
+    func setPhoneDashboardHiDPIEnabled(_ enabled: Bool) {
+        preferences.phoneDashboardHiDPIEnabled = enabled
+        renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func setBoostEnabled(_ enabled: Bool) {
+        preferences.boostEnabled = enabled
+        boostEngine.updateConfig(
+            BoostEngineConfig(
+                isEnabled: enabled,
+                colorId: preferences.boostColorID,
+                strobeDelaySec: preferences.boostStrobeDelaySec
+            )
+        )
+        renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func setFullscreenScreenProfile(_ profile: DashScreenProfile?) {
+        telemetryVM.updateFullscreenScreenProfile(profile)
+        renderBox.setFullscreenScreenProfile(profile)
     }
 
     func setDemoMode(_ enabled: Bool) {
@@ -1876,10 +2016,18 @@ final class AppContainer: ObservableObject {
 
     func setFullscreenPreviewVisible(_ visible: Bool) {
         isFullscreenPreviewVisible = visible
+        renderBox.setFullscreenVisible(visible)
         renderBox.setPreviewVisible(!isInBackground && (isDashboardTabSelected || isFullscreenPreviewVisible))
+        navigationEngine.fullScreenMapCoverage = visible
         if visible {
             renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+        } else {
+            telemetryVM.updateFullscreenImage(nil)
+            telemetryVM.updateFullscreenScreenProfile(nil)
+            fullscreenSurface.reset()
+            renderer.releaseOversizedPixelBufferPools(maxPixels: 1280 * 720)
         }
+        updateTickLoopCadence()
     }
 
     func renderAllThumbnailsAsync(completion: @escaping @MainActor (String, CGImage) -> Void) {

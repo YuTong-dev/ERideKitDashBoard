@@ -1,306 +1,291 @@
-import CoreGraphics
 import ERideDomain
 import Foundation
 
-/// Theme 2: Virtual Cockpit (`cockpit`) — dual metallic dials with glowing red needle and embedded nav/TPMS.
+/// Theme 2 (Default): Virtual Cockpit 超跑座舱 — machined metallic speed dial with sweeping red needle,
+/// upper-left crossfading power/G sub-dial <-> sport-bezel Mercator navigation, and frameless lower deck.
 enum CockpitThemeRenderer {
-    static func render(in ctx: CGContext, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let w = rc.width
-        let h = rc.height
+    private static let palette = DashThemePalette(
+        isDark: true,
+        bgPrimary: rgba(0.0, 0.0, 0.0),
+        surfaceFill: rgba(10.0, 13.0, 19.0, 0.92),
+        surfaceStroke: rgba(196.0, 208.0, 232.0, 0.45),
+        trackFill: rgba(255.0, 255.0, 255.0, 0.10),
+        textPrimary: rgba(248.0, 251.0, 255.0),
+        textSecondary: rgba(212.0, 222.0, 240.0),
+        textMuted: rgba(164.0, 176.0, 198.0),
+        accentPrimary: rgba(246.0, 28.0, 48.0),
+        accentSecondary: rgba(218.0, 228.0, 244.0),
+        accentWarn: rgba(255.0, 182.0, 68.0),
+        accentDanger: rgba(255.0, 38.0, 58.0),
+        accentRegen: rgba(68.0, 240.0, 196.0)
+    )
 
-        ctx.setFillColor(DashCanvas.hex(0x030508))
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-
-        let speedCenter = CGPoint(x: 424, y: 214)
-        let speedR: CGFloat = 160
-        drawMainSpeedDial(ctx, center: speedCenter, radius: speedR, rc: rc)
-
-        if let nav = snap.navigation, nav.status == .navigating || nav.status == .rerouting {
-            DashCanvas.drawCompactNavigationCard(
-                ctx,
-                rect: CGRect(x: 16, y: 56, width: 224, height: 118),
-                nav: nav,
-                lightMode: false,
-                borderWidth: rc.strokeWidth(1.8),
-                dividerWidth: rc.strokeWidth(1.0)
-            )
-            drawCompactPowerCard(ctx, rect: CGRect(x: 16, y: 186, width: 224, height: 186), rc: rc)
-        } else {
-            let powerCenter = CGPoint(x: 120, y: 152)
-            drawPowerSubDial(ctx, center: powerCenter, radius: 92, rc: rc)
-            drawLeftAuxCard(ctx, rect: CGRect(x: 18, y: 260, width: 204, height: 112), rc: rc)
-        }
-
-        drawRightAuxCard(ctx, rect: CGRect(x: 622, y: 268, width: 210, height: 104), rc: rc)
-        DashCanvas.drawCore4TelemetryDock(ctx, rc: rc, lightMode: false)
-    }
-
-    private static func drawMainSpeedDial(_ ctx: CGContext, center: CGPoint, radius: CGFloat, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let fx = rc.fx
-        let maxScale = Double(rc.maxSpeedScale)
-
-        if fx.redlineGlow > 0.05 {
-            DashCanvas.fillRadialGlow(
-                ctx,
-                center: center,
-                radius: radius + 36,
-                innerColor: DashCanvas.rgba(0.95, 0.12, 0.18, CGFloat(0.24 * fx.redlineGlow)),
-                outerColor: DashCanvas.rgba(0, 0, 0, 0)
-            )
-        }
-
-        let dialRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-        ctx.saveGState()
-        ctx.addEllipse(in: dialRect)
-        ctx.clip()
-        DashCanvas.fillLinearGradient(
-            ctx,
-            rect: dialRect,
-            colors: [DashCanvas.hex(0x1B222C), DashCanvas.hex(0x0B0F15), DashCanvas.hex(0x141A22)],
-            start: CGPoint(x: center.x, y: dialRect.minY),
-            end: CGPoint(x: center.x, y: dialRect.maxY)
+    static func render(
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot s: CanvasTelemetrySnapshot
+    ) {
+        let ctx = beginReactiveThemeFrame(
+            themeKey: "cockpit",
+            canvas: canvas,
+            state: reactiveFX,
+            powerFX: powerFX,
+            s: s
         )
-        ctx.restoreGState()
+        let pal = palette
+        let stage = resolveResponsiveStage(ctx: ctx, policy: .swapUpperLeftWidget)
+        let m = ctx.metrics
 
-        ctx.setStrokeColor(DashCanvas.hex(0x8896A8, alpha: 0.72))
-        ctx.setLineWidth(rc.strokeWidth(4.5))
-        ctx.strokeEllipse(in: dialRect)
-        ctx.setStrokeColor(DashCanvas.hex(0x2D3748))
-        ctx.setLineWidth(rc.strokeWidth(1.5))
-        ctx.strokeEllipse(in: dialRect.insetBy(dx: 8, dy: 8))
+        // Full-bleed pitch black base (or custom wallpaper + riding veil)
+        _ = drawThemeBackdrop(canvas: canvas, ctx: ctx, fallbackOuterColor: pal.bgPrimary)
 
-        let startDeg: CGFloat = 138
-        let sweepDeg: CGFloat = 264
-        let redStartDeg = startDeg + sweepDeg * 0.75
+        canvas.save()
+        canvas.clipOutKeepouts()
 
-        ctx.saveGState()
-        let sector = CGMutablePath()
-        sector.addArc(center: center, radius: radius - 10, startAngle: redStartDeg * .pi / 180, endAngle: (startDeg + sweepDeg) * .pi / 180, clockwise: false)
-        sector.addArc(center: center, radius: radius - 64, startAngle: (startDeg + sweepDeg) * .pi / 180, endAngle: redStartDeg * .pi / 180, clockwise: true)
-        sector.closeSubpath()
-        ctx.addPath(sector)
-        ctx.setFillColor(DashCanvas.rgba(0.92, 0.10, 0.16, fx.redlineActive ? 0.65 : 0.48))
-        ctx.fillPath()
-        ctx.restoreGState()
+        let work = stage.workRect
+        let footerH = mHy(m, 52.0)
+        let footerTop = work.maxY - footerH
+        let hero = stage.upperHeroSlot.rect
+        let mainCx = hero.midX
+        let mainCy = work.minY + (footerTop - work.minY) * 0.50
+        let mainOuterR = dMax(58.0, dMin(hero.width * 0.47, (footerTop - work.minY) * 0.46))
 
-        let majorStep = maxScale >= 100 ? 20 : 10
-        let totalTicks = DashCanvas.safeInt(maxScale / 2, min: 20, max: 500)
-        for i in 0...totalTicks {
-            let valInt = i * 2
-            let val = Double(valInt)
-            let frac = CGFloat(val / maxScale)
-            let deg = startDeg + sweepDeg * frac
-            let isMajor = valInt % majorStep == 0
-            let isMid = valInt % (majorStep / 2) == 0
-            let isRed = frac >= 0.75
+        // Ambient metallic halo behind central speedometer
+        canvas.drawRadialGradient(
+            cx: mainCx, cy: mainCy, radius: mainOuterR * 1.16,
+            colors: [rgba(52.0, 64.0, 84.0, 0.28), rgba(22.0, 28.0, 38.0, 0.14), rgba(0.0, 0.0, 0.0, 0.0)],
+            locations: [0.0, 0.72, 1.0]
+        )
 
-            let outer = DashCanvas.pointOnCircle(center: center, radius: radius - 11, deg: deg)
-            let innerLen: CGFloat = isMajor ? 18 : (isMid ? 12 : 7)
-            let inner = DashCanvas.pointOnCircle(center: center, radius: radius - 11 - innerLen, deg: deg)
-            let tickCol = isRed
-                ? (isMajor ? DashCanvas.hex(0xFFFFFF) : DashCanvas.hex(0xFCA5A5, alpha: 0.75))
-                : (isMajor ? DashCanvas.hex(0xF1F5F9) : DashCanvas.hex(0x64748B))
-            DashCanvas.drawLine(ctx, from: inner, to: outer, color: tickCol, width: rc.strokeWidth(isMajor ? 2.6 : 1.1))
+        // 1. Upper-Left / Mirrored Slot: Sport-Bezel Nav Viewport <-> Machined Power / G Sub-Dial
+        drawNavViewportWidget(
+            canvas: canvas,
+            slot: stage.navSlot,
+            slideOffsetX: stage.navSlideOffsetX,
+            ctx: ctx,
+            pal: pal,
+            frameStyle: .sportBezel
+        )
 
-            if isMajor {
-                let lblPt = DashCanvas.pointOnCircle(center: center, radius: radius - 45, deg: deg)
-                DashCanvas.drawText(
-                    ctx,
-                    "\(valInt)",
-                    x: lblPt.x,
-                    y: lblPt.y - 11,
-                    size: 21,
-                    color: isRed ? DashCanvas.hex(0xFFFFFF) : DashCanvas.hex(0xE2E8F0),
-                    align: .center,
-                    weight: .italicBold
+        if stage.upperAltSlot.isVisible {
+            drawPowerSubDial(canvas: canvas, slot: stage.upperAltSlot, ctx: ctx, pal: pal, m: m)
+        }
+
+        // 2. Central Machined Speedometer Dial
+        drawMainSpeedDial(canvas: canvas, cx: mainCx, cy: mainCy, outerR: mainOuterR, ctx: ctx, pal: pal, m: m)
+
+        // 3. Lower-Right Wing (below floating keepout on 5" screens): Load + Source/Clock
+        let rightZoneX0 = mainCx + mainOuterR + mWx(m, 14.0)
+        let rightZoneX1 = work.maxX - mWx(m, 12.0)
+        if rightZoneX1 - rightZoneX0 >= mWx(m, 118.0) {
+            let wingTop = dMax(work.minY + mHy(m, 12.0), stage.midLoadSlot.rect.minY)
+            let wingRect = DashRect(x: rightZoneX0, y: wingTop, width: rightZoneX1 - rightZoneX0, height: dMax(50.0, footerTop - wingTop - mHy(m, 8.0)))
+            let info = sourceIndicator(s: s, darkStyle: true)
+            canvas.fillCircle(cx: wingRect.minX + mPx(m, 4.0), cy: wingRect.minY + mHy(m, 10.0), radius: mPx(m, 3.5), color: info.color)
+            canvas.drawText(
+                text: info.label, x: wingRect.minX + mPx(m, 13.0), y: wingRect.minY + mHy(m, 10.0),
+                size: mSp(m, 11.5), weight: .bold, color: pal.textSecondary, align: .left, monoDigits: true
+            )
+            canvas.drawText(
+                text: snapshotClockText(s), x: wingRect.maxX, y: wingRect.minY + mHy(m, 10.0),
+                size: mSp(m, 13.5), weight: .heavy, color: pal.textPrimary, align: .right, monoDigits: true
+            )
+            let avgSlot = formatSingleMetric(kind: .avgSpeed, ctx: ctx, pal: pal)
+            ThemeClusterHelpers.drawFramelessMetric(
+                canvas: canvas, x: wingRect.minX, y: wingRect.minY + mHy(m, 46.0),
+                slot: avgSlot, m: m, pal: pal, align: .left, valueSizePt: 20.0
+            )
+            let maxSlot = formatSingleMetric(kind: .maxSpeed, ctx: ctx, pal: pal)
+            ThemeClusterHelpers.drawFramelessMetric(
+                canvas: canvas, x: wingRect.maxX, y: wingRect.minY + mHy(m, 46.0),
+                slot: maxSlot, m: m, pal: pal, align: .right, valueSizePt: 20.0
+            )
+            if hasBoostTankWidget(s: s) {
+                drawBoostGaugeWidget(
+                    canvas: canvas,
+                    rect: DashRect(x: wingRect.minX, y: wingRect.maxY - mHy(m, 14.0), width: wingRect.width, height: mHy(m, 12.0)),
+                    ctx: ctx,
+                    pal: pal
                 )
             }
         }
 
-        let needleDeg = startDeg + sweepDeg * rc.speedFraction
-        let needleInner = DashCanvas.pointOnCircle(center: center, radius: 98, deg: needleDeg)
-        let needleTip = DashCanvas.pointOnCircle(center: center, radius: radius - 10, deg: needleDeg)
-        DashCanvas.drawLine(ctx, from: needleInner, to: needleTip, color: DashCanvas.hex(0xFF2D3A), width: rc.strokeWidth(4.5), cap: .round, glowColor: DashCanvas.hex(0xFF1E2D), glowRadius: 12)
-        DashCanvas.drawLine(ctx, from: needleInner, to: needleTip, color: DashCanvas.hex(0xFFE4E6), width: rc.strokeWidth(1.6), cap: .round)
+        // 4. Lower Frameless Telemetry Deck (Trip, Priority TPMS / Range, Battery)
+        let footerRect = DashRect(x: work.minX + mWx(m, 14.0), y: footerTop, width: work.width - mWx(m, 28.0), height: footerH)
+        ThemeClusterHelpers.drawStandardFooterDeck(canvas: canvas, rect: footerRect, ctx: ctx, pal: pal, m: m, accent: pal.accentSecondary)
 
-        let innerR: CGFloat = 100
-        let innerRect = CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2)
-        ctx.setFillColor(DashCanvas.hex(0x0B0E14))
-        ctx.fillEllipse(in: innerRect)
-        ctx.setStrokeColor(DashCanvas.hex(0x64748B, alpha: 0.65))
-        ctx.setLineWidth(rc.strokeWidth(2.0))
-        ctx.strokeEllipse(in: innerRect)
-
-        // Performance red slant mark + brand-neutral ERIDE badge.
-        let badgeY = center.y - 68
-        let slant = CGMutablePath()
-        slant.move(to: CGPoint(x: center.x - 52, y: badgeY + 13))
-        slant.addLine(to: CGPoint(x: center.x - 47, y: badgeY))
-        slant.addLine(to: CGPoint(x: center.x - 35, y: badgeY))
-        slant.addLine(to: CGPoint(x: center.x - 40, y: badgeY + 13))
-        slant.closeSubpath()
-        ctx.addPath(slant)
-        ctx.setFillColor(DashCanvas.hex(0xEF4444))
-        ctx.fillPath()
-        DashCanvas.drawText(ctx, "ERIDE", x: center.x + 12, y: badgeY - 1, size: 15, color: DashCanvas.hex(0xF8FAFC), align: .center, weight: .italicBold, tracking: 1.4)
-        DashCanvas.drawText(ctx, "km/h", x: center.x, y: center.y - 46, size: 15, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .medium)
-
-        let speedFmt = DashCanvas.formatSpeedInt(snap.speedKmh != nil ? fx.displayedSpeed : nil)
-        let speedCol = speedFmt.isAvailable ? DashCanvas.hex(0xF8FAFC) : DashCanvas.hex(DashCanvas.mutedSlateHex)
-        DashCanvas.drawText(ctx, speedFmt.text, x: center.x, y: center.y - 34, size: 84, color: speedCol, align: .center, weight: .heavy)
-
-        let liveSpeed = snap.speedKmh ?? 0
-        let modeTitle = fx.redlineActive ? "全速爆发" : (fx.powerLevel == .regen ? "动能回收" : (liveSpeed > 1 ? "运动模式" : "准备就绪"))
-        let modeCol = fx.redlineActive ? DashCanvas.hex(0xFF3B4E) : (fx.powerLevel == .regen ? DashCanvas.hex(0x10B981) : DashCanvas.hex(0xEF4444))
-        DashCanvas.drawText(ctx, modeTitle, x: center.x, y: center.y + 58, size: 15, color: modeCol, align: .center, weight: .bold)
-        DashCanvas.drawLine(ctx, from: CGPoint(x: center.x - 24, y: center.y + 80), to: CGPoint(x: center.x + 24, y: center.y + 80), color: modeCol, width: rc.strokeWidth(2.0), glowColor: modeCol, glowRadius: 6)
-
-        let isReady = snap.controllerConnected || snap.vehicleHeadConnected || snap.isSimulated
-        DashCanvas.drawText(ctx, isReady ? "READY" : "WAIT", x: center.x, y: center.y + radius - 34, size: 13, color: DashCanvas.hex(0xCBD5E1), align: .center, weight: .bold, tracking: 1.5)
+        canvas.restore()
     }
 
-    private static func drawPowerSubDial(_ ctx: CGContext, center: CGPoint, radius: CGFloat, rc: DashRenderContext) {
-        let fx = rc.fx
-        let snap = rc.snapshot
-        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+    private static func drawMainSpeedDial(
+        canvas: DashCanvas,
+        cx: Double,
+        cy: Double,
+        outerR: Double,
+        ctx: DashThemeContext,
+        pal: DashThemePalette,
+        m: DashScaleMetrics
+    ) {
+        let faceR = outerR - mPx(m, 5.5)
+        let startDeg = 135.0
+        let sweepDeg = 270.0
+        let speedFrac = dClamp(ctx.fx.speedFrac, 0.0, 1.0)
+        let redGlow = dClamp(ctx.fx.redlineGlow, 0.0, 1.0)
 
-        ctx.saveGState()
-        ctx.addEllipse(in: rect)
-        ctx.clip()
-        DashCanvas.fillLinearGradient(
-            ctx,
-            rect: rect,
-            colors: [DashCanvas.hex(0x1A212B), DashCanvas.hex(0x0B0F15)],
-            start: CGPoint(x: center.x, y: rect.minY),
-            end: CGPoint(x: center.x, y: rect.maxY)
+        // Deep brushed dial face
+        canvas.drawRadialGradient(
+            cx: cx, cy: cy - faceR * 0.14, radius: faceR,
+            colors: [rgba(24.0, 30.0, 42.0, 0.96), rgba(8.0, 11.0, 16.0, 0.98), rgba(3.0, 4.0, 8.0, 1.0)],
+            locations: [0.0, 0.65, 1.0]
         )
-        ctx.restoreGState()
 
-        ctx.setStrokeColor(DashCanvas.hex(0x8896A8, alpha: 0.7))
-        ctx.setLineWidth(rc.strokeWidth(3))
-        ctx.strokeEllipse(in: rect)
+        // Redline sector band (top 22% of sweep)
+        let redStart = startDeg + sweepDeg * 0.78
+        let redEnd = startDeg + sweepDeg
+        let redWedge = ThemeClusterHelpers.buildAnnularWedgePath(
+            cx: cx, cy: cy, innerR: faceR * 0.80, outerR: faceR * 0.93,
+            startDeg: redStart, endDeg: redEnd, steps: 16
+        )
+        canvas.fillPath(path: redWedge, color: withAlpha(pal.accentDanger, 0.24 + 0.34 * redGlow))
 
-        DashCanvas.strokeArc(ctx, center: center, radius: radius - 14, startDeg: 125, endDeg: 395, color: DashCanvas.rgba(1, 1, 1, 0.10), lineWidth: rc.strokeWidth(10))
-        DashCanvas.strokeArc(ctx, center: center, radius: radius - 14, startDeg: 342, endDeg: 395, color: DashCanvas.rgba(0.92, 0.14, 0.22, 0.45), lineWidth: rc.strokeWidth(10))
-        if fx.regenFraction > 0.02 {
-            let regenSpan = CGFloat(fx.regenFraction) * 38.0
-            DashCanvas.strokeArc(ctx, center: center, radius: radius - 14, startDeg: 165 - regenSpan, endDeg: 165, color: DashCanvas.hex(0x10B981), lineWidth: rc.strokeWidth(10), glowColor: DashCanvas.hex(0x10B981), glowRadius: 6)
-        }
-        if fx.powerFraction > 0.01 {
-            let pEnd = 165.0 + CGFloat(fx.powerFraction) * 230.0
-            let arcCol = fx.redlineActive ? DashCanvas.hex(0xFF3B4E) : DashCanvas.hex(0xF8FAFC)
-            DashCanvas.strokeArc(ctx, center: center, radius: radius - 14, startDeg: 165, endDeg: pEnd, color: arcCol, lineWidth: rc.strokeWidth(10), glowColor: fx.redlineActive ? DashCanvas.hex(0xFF2D3A) : nil, glowRadius: 8)
-            let p1 = DashCanvas.pointOnCircle(center: center, radius: radius - 22, deg: pEnd)
-            let p2 = DashCanvas.pointOnCircle(center: center, radius: radius - 5, deg: pEnd)
-            DashCanvas.drawLine(ctx, from: p1, to: p2, color: DashCanvas.hex(0xEF4444), width: rc.strokeWidth(3))
-        }
-
-        ctx.setStrokeColor(DashCanvas.rgba(1, 1, 1, 0.16))
-        ctx.setLineWidth(rc.strokeWidth(1.2))
-        ctx.strokeEllipse(in: rect.insetBy(dx: 24, dy: 24))
-
-        if snap.powerWatts != nil {
-            DashCanvas.drawText(ctx, "实时功率", x: center.x, y: center.y - 46, size: 13, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .medium)
-            let pColor = fx.redlineActive ? DashCanvas.hex(0xFF5A67) : DashCanvas.hex(0xF8FAFC)
-            DashCanvas.drawText(ctx, DashCanvas.formatPowerWatts(fx.displayedPowerW), x: center.x, y: center.y - 22, size: 32, color: pColor, align: .center, weight: .heavy)
-            DashCanvas.drawText(ctx, "W", x: center.x, y: center.y + 18, size: 15, color: DashCanvas.hex(0xCBD5E1), align: .center, weight: .bold)
-            DashCanvas.drawText(ctx, String(format: "%.0f W", rc.maxPowerWatts), x: center.x, y: center.y + 42, size: 12, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .medium)
-        } else if snap.longitudinalG != nil {
-            DashCanvas.drawText(ctx, "纵向 G 值", x: center.x, y: center.y - 42, size: 13, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .medium)
-            DashCanvas.drawText(ctx, String(format: "%+.2f", fx.displayedG), x: center.x, y: center.y - 16, size: 30, color: DashCanvas.hex(0x38BDF8), align: .center, weight: .heavy)
-            DashCanvas.drawText(ctx, "G", x: center.x, y: center.y + 22, size: 14, color: DashCanvas.hex(0xCBD5E1), align: .center, weight: .bold)
-        } else {
-            DashCanvas.drawText(ctx, "实时功率", x: center.x, y: center.y - 46, size: 13, color: DashCanvas.hex(0x94A3B8), align: .center, weight: .medium)
-            DashCanvas.drawText(ctx, "--", x: center.x, y: center.y - 22, size: 32, color: DashCanvas.hex(DashCanvas.mutedSlateHex), align: .center, weight: .heavy)
-            DashCanvas.drawText(ctx, "W", x: center.x, y: center.y + 18, size: 15, color: DashCanvas.hex(DashCanvas.mutedSlateHex), align: .center, weight: .bold)
-        }
-    }
-
-    private static func drawCompactPowerCard(_ ctx: CGContext, rect: CGRect, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let fx = rc.fx
-        DashCanvas.fillRoundedRect(ctx, rect: rect, radius: 14, fill: DashCanvas.rgba(0.08, 0.11, 0.16, 0.90), stroke: DashCanvas.rgba(1, 1, 1, 0.14), lineWidth: rc.strokeWidth(1.2))
-        DashCanvas.drawText(ctx, "实时功率", x: rect.minX + 14, y: rect.minY + 14, size: 14, color: DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
-
-        let pText: String
-        let pCol: CGColor
-        if snap.powerWatts != nil {
-            pText = "\(DashCanvas.formatPowerWatts(fx.displayedPowerW)) W"
-            pCol = fx.redlineActive ? DashCanvas.hex(0xFF4D6D) : DashCanvas.hex(0xFFFFFF)
-        } else if snap.longitudinalG != nil {
-            pText = String(format: "%+.2f G", fx.displayedG)
-            pCol = DashCanvas.hex(0xFFFFFF)
-        } else {
-            pText = "-- W"
-            pCol = DashCanvas.hex(DashCanvas.mutedSlateHex)
-        }
-        DashCanvas.drawText(ctx, pText, x: rect.minX + 14, y: rect.minY + 40, size: 34, color: pCol, align: .left, weight: .heavy)
-
-        let bar = CGRect(x: rect.minX + 14, y: rect.minY + 90, width: rect.width - 28, height: 8)
-        DashCanvas.fillRoundedRect(ctx, rect: bar, radius: 4, fill: DashCanvas.rgba(1, 1, 1, 0.14))
-        if fx.powerFraction > 0.01 {
-            DashCanvas.fillRoundedRect(
-                ctx,
-                rect: CGRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(fx.powerFraction), height: bar.height),
-                radius: 4,
-                fill: DashCanvas.powerColor(fraction: fx.powerFraction)
+        // Active crimson speed trail behind needle
+        if speedFrac > 0.01 {
+            let activeEnd = startDeg + sweepDeg * speedFrac
+            canvas.drawArc(
+                cx: cx, cy: cy, radius: faceR * 0.865,
+                startDeg: startDeg, endDeg: activeEnd,
+                color: withAlpha(pal.accentPrimary, 0.30),
+                lineWidth: dMax(2.0, faceR * 0.12), cap: .butt
+            )
+            canvas.drawArc(
+                cx: cx, cy: cy, radius: faceR * 0.92,
+                startDeg: startDeg, endDeg: activeEnd,
+                color: withAlpha(pal.accentPrimary, 0.95),
+                lineWidth: mLine(m, 3.0), cap: .round
             )
         }
 
-        DashCanvas.drawLine(ctx, from: CGPoint(x: rect.minX + 14, y: rect.minY + 114), to: CGPoint(x: rect.maxX - 14, y: rect.minY + 114), color: DashCanvas.rgba(1, 1, 1, 0.12), width: rc.strokeWidth(1.0))
-        DashCanvas.drawText(ctx, "极速", x: rect.minX + 14, y: rect.minY + 124, size: 13, color: DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
-        DashCanvas.drawText(ctx, "均速", x: rect.maxX - 14, y: rect.minY + 124, size: 13, color: DashCanvas.hex(0xCBD5E1), align: .right, weight: .bold)
-        DashCanvas.drawText(ctx, DashCanvas.formatFinite(snap.maxSpeedKmh, format: "%.1f"), x: rect.minX + 14, y: rect.minY + 144, size: 24, color: DashCanvas.hex(0xFFFFFF), align: .left, weight: .heavy)
-        DashCanvas.drawText(ctx, DashCanvas.formatFinite(snap.avgSpeedKmh, format: "%.1f"), x: rect.maxX - 14, y: rect.minY + 144, size: 24, color: DashCanvas.hex(0xFFFFFF), align: .right, weight: .heavy)
-    }
-
-    private static func drawLeftAuxCard(_ ctx: CGContext, rect: CGRect, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
-        DashCanvas.fillRoundedRect(ctx, rect: rect, radius: 14, fill: DashCanvas.rgba(0.08, 0.11, 0.16, 0.88), stroke: DashCanvas.rgba(1, 1, 1, 0.14), lineWidth: rc.strokeWidth(1.2))
-        DashCanvas.drawText(ctx, "极速", x: rect.minX + 14, y: rect.minY + 12, size: 13.5, color: DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
-        DashCanvas.drawText(ctx, "均速", x: rect.maxX - 14, y: rect.minY + 12, size: 13.5, color: DashCanvas.hex(0xCBD5E1), align: .right, weight: .bold)
-        DashCanvas.drawText(ctx, DashCanvas.formatFinite(snap.maxSpeedKmh, format: "%.1f"), x: rect.minX + 14, y: rect.minY + 32, size: 26, color: DashCanvas.hex(0xFFFFFF), align: .left, weight: .heavy)
-        DashCanvas.drawText(ctx, DashCanvas.formatFinite(snap.avgSpeedKmh, format: "%.1f"), x: rect.maxX - 14, y: rect.minY + 32, size: 26, color: DashCanvas.hex(0xFFFFFF), align: .right, weight: .heavy)
-
-        DashCanvas.drawLine(ctx, from: CGPoint(x: rect.minX + 14, y: rect.minY + 72), to: CGPoint(x: rect.maxX - 14, y: rect.minY + 72), color: DashCanvas.rgba(1, 1, 1, 0.12), width: rc.strokeWidth(1.0))
-        let dotCol = DashCanvas.domainColor(for: snap.primaryOrigin?.domain)
-        ctx.setFillColor(dotCol)
-        ctx.fillEllipse(in: CGRect(x: rect.minX + 14, y: rect.minY + 85, width: 8, height: 8))
-        let srcLabel = snap.primaryOrigin?.displayLabel ?? "待连接"
-        DashCanvas.drawText(ctx, srcLabel, x: rect.minX + 28, y: rect.minY + 82, size: 13.5, color: snap.primaryOrigin == nil ? muted : DashCanvas.hex(0xE2E8F0), align: .left, weight: .bold)
-
-        let rpmFmt = DashCanvas.formatRPM(snap.motorRPM)
-        DashCanvas.drawText(ctx, rpmFmt.text, x: rect.maxX - 14, y: rect.minY + 82, size: 13.5, color: rpmFmt.isAvailable ? DashCanvas.hex(0xCBD5E1) : muted, align: .right, weight: .bold)
-    }
-
-    private static func drawRightAuxCard(_ ctx: CGContext, rect: CGRect, rc: DashRenderContext) {
-        let snap = rc.snapshot
-        let muted = DashCanvas.hex(DashCanvas.mutedSlateHex)
-        DashCanvas.fillRoundedRect(ctx, rect: rect, radius: 14, fill: DashCanvas.rgba(0.08, 0.11, 0.16, 0.88), stroke: DashCanvas.rgba(1, 1, 1, 0.14), lineWidth: rc.strokeWidth(1.2))
-        DashCanvas.drawText(ctx, "电压", x: rect.minX + 14, y: rect.minY + 12, size: 13.5, color: DashCanvas.hex(0xCBD5E1), align: .left, weight: .bold)
-        DashCanvas.drawText(ctx, "峰值功率", x: rect.maxX - 14, y: rect.minY + 12, size: 13.5, color: DashCanvas.hex(0xCBD5E1), align: .right, weight: .bold)
-
-        let vFmt = DashCanvas.formatVoltageCurrent(voltage: snap.busVoltageVolts, current: nil)
-        DashCanvas.drawText(ctx, vFmt.isAvailable ? vFmt.text : "--V", x: rect.minX + 14, y: rect.minY + 32, size: 24, color: vFmt.isAvailable ? DashCanvas.hex(0xFFFFFF) : muted, align: .left, weight: .heavy)
-        let peakStr = snap.powerWatts != nil || snap.peakPowerWatts > 0 ? String(format: "%.0fW", snap.peakPowerWatts) : "--W"
-        DashCanvas.drawText(ctx, peakStr, x: rect.maxX - 14, y: rect.minY + 32, size: 24, color: (snap.powerWatts != nil || snap.peakPowerWatts > 0) ? DashCanvas.hex(0xFBBF24) : muted, align: .right, weight: .heavy)
-
-        DashCanvas.drawLine(ctx, from: CGPoint(x: rect.minX + 14, y: rect.minY + 68), to: CGPoint(x: rect.maxX - 14, y: rect.minY + 68), color: DashCanvas.rgba(1, 1, 1, 0.12), width: rc.strokeWidth(1.0))
-        if let tpms = snap.tirePressure, tpms.hasSamples {
-            let alert = tpms.hasAnyAlert
-            let tpCol = alert ? DashCanvas.hex(0xFCA5A5) : DashCanvas.hex(0x38BDF8)
-            DashCanvas.drawTireGlyph(ctx, center: CGPoint(x: rect.minX + 20, y: rect.minY + 86), radius: 5.5, color: alert ? DashCanvas.hex(0xEF4444) : DashCanvas.hex(0x38BDF8), lineWidth: rc.strokeWidth(2.2))
-            DashCanvas.drawText(ctx, tpms.compactBarSummary, x: rect.minX + 32, y: rect.minY + 78, size: 13.5, color: tpCol, align: .left, weight: .bold)
-            DashCanvas.drawText(ctx, rc.currentTimeString, x: rect.maxX - 14, y: rect.minY + 78, size: 13.5, color: DashCanvas.hex(0xFFFFFF), align: .right, weight: .bold)
-        } else {
-            let temps = DashCanvas.formatTemps(controller: snap.controllerTempC, motor: snap.motorTempC)
-            let cStr = snap.controllerTempC.flatMap { $0.isFinite ? String(format: "%.0f°", $0) : nil } ?? "--°"
-            let mStr = snap.motorTempC.flatMap { $0.isFinite ? String(format: "%.0f°", $0) : nil } ?? "--°"
-            DashCanvas.drawText(ctx, "控 \(cStr) / 机 \(mStr)", x: rect.minX + 14, y: rect.minY + 78, size: 13.5, color: temps.isAvailable ? DashCanvas.hex(0xCBD5E1) : muted, align: .left, weight: .bold)
-            DashCanvas.drawText(ctx, rc.currentTimeString, x: rect.maxX - 14, y: rect.minY + 78, size: 13.5, color: DashCanvas.hex(0xFFFFFF), align: .right, weight: .bold)
+        // Major + minor precision ticks and scale numerals
+        let maxScale = iMax(25, roundInt(ctx.s.maxScaleKmh))
+        let majorCount = 8
+        let totalTicks = majorCount * 4
+        for i in 0...totalTicks {
+            let u = toDouble(i) / toDouble(totalTicks)
+            let deg = startDeg + sweepDeg * u
+            let rad = deg * DASH_PI / 180.0
+            let isMajor = (i % 4 == 0)
+            let isRed = u >= 0.78
+            let innerF = isMajor ? 0.77 : 0.84
+            let outerF = 0.92
+            let col = isRed
+                ? withAlpha(pal.accentDanger, isMajor ? 0.96 : 0.65)
+                : withAlpha(pal.textPrimary, isMajor ? 0.92 : 0.42)
+            canvas.drawLine(
+                x1: cx + dCos(rad) * (faceR * innerF), y1: cy + dSin(rad) * (faceR * innerF),
+                x2: cx + dCos(rad) * (faceR * outerF), y2: cy + dSin(rad) * (faceR * outerF),
+                color: col, width: mLine(m, isMajor ? 2.4 : 1.4), cap: .round
+            )
+            if isMajor {
+                let val = roundInt(toDouble(maxScale) * u)
+                let labelR = faceR * 0.64
+                canvas.drawText(
+                    text: "\(val)",
+                    x: cx + dCos(rad) * labelR,
+                    y: cy + dSin(rad) * labelR,
+                    size: dClamp(faceR * 0.115, 9.5, 16.0),
+                    weight: .bold,
+                    color: isRed ? pal.accentDanger : pal.textSecondary,
+                    align: .center,
+                    monoDigits: true
+                )
+            }
         }
+
+        // Machined chrome outer bezel
+        ThemeClusterHelpers.drawMachinedChromeBezel(
+            canvas: canvas, cx: cx, cy: cy, radius: outerR,
+            outerWidth: dClamp(outerR * 0.042, 3.2, 6.2)
+        )
+
+        // Sweeping luminous red needle
+        let needleDeg = startDeg + sweepDeg * speedFrac
+        ThemeClusterHelpers.drawTaperedNeedle(
+            canvas: canvas, cx: cx, cy: cy, angleDeg: needleDeg,
+            tipRadius: faceR * 0.85, tailRadius: faceR * 0.20,
+            halfBaseWidth: dClamp(faceR * 0.032, 2.4, 4.4),
+            color: pal.accentPrimary, glowColor: pal.accentDanger
+        )
+
+        // Digital speed readout & unit in lower dial opening
+        let speedStr = dashboardSpeedText(ctx.s, honestMissing: false)
+        canvas.drawGradientText(
+            text: speedStr,
+            x: cx, y: cy + faceR * 0.34,
+            size: dClamp(faceR * 0.42, 32.0, 62.0),
+            colors: [rgba(255.0, 255.0, 255.0), mixColor(rgba(218.0, 228.0, 245.0), pal.accentPrimary, redGlow)],
+            glowColor: withAlpha(pal.accentPrimary, 0.35 + 0.35 * redGlow),
+            skew: 0.08, align: .center, kern: -1.2, horizontal: false
+        )
+        canvas.drawText(
+            text: "KM/H",
+            x: cx, y: cy + faceR * 0.62,
+            size: dClamp(faceR * 0.105, 9.5, 14.0),
+            weight: .heavy, color: pal.textMuted, align: .center, kern: 1.2
+        )
+
+        // Riding gear badge inside upper dial arch when present
+        drawMotoGearBadge(canvas: canvas, cx: cx, cy: cy - faceR * 0.34, size: dClamp(faceR * 0.16, 13.0, 22.0), ctx: ctx, pal: pal)
+    }
+
+    private static func drawPowerSubDial(
+        canvas: DashCanvas,
+        slot: SlotPlacement,
+        ctx: DashThemeContext,
+        pal: DashThemePalette,
+        m: DashScaleMetrics
+    ) {
+        let r = slot.rect
+        let a = dClamp(slot.alpha, 0.0, 1.0)
+        let cx = r.midX
+        let cy = r.midY
+        let outerR = dMax(42.0, dMin(r.width, r.height) * 0.45)
+        let faceR = outerR - mPx(m, 4.0)
+
+        canvas.drawRadialGradient(
+            cx: cx, cy: cy, radius: faceR,
+            colors: [rgba(20.0, 26.0, 38.0, 0.94 * a), rgba(6.0, 8.0, 14.0, 0.98 * a)],
+            locations: [0.0, 1.0]
+        )
+
+        drawPowerArc(
+            canvas: canvas,
+            cx: cx, cy: cy, radius: faceR * 0.82,
+            lineWidth: dMax(4.0, faceR * 0.14),
+            startDeg: 135.0, regenSweep: 45.0, outputSweep: 225.0,
+            segments: 20,
+            reading: ctx.power,
+            dark: true
+        )
+
+        ThemeClusterHelpers.drawMachinedChromeBezel(
+            canvas: canvas, cx: cx, cy: cy, radius: outerR,
+            outerWidth: dClamp(outerR * 0.045, 2.6, 4.8),
+            withTopBloom: false, alpha: a
+        )
+
+        let loadSlot = SlotPlacement(
+            rect: DashRect(x: cx - faceR * 0.72, y: cy - faceR * 0.36, width: faceR * 1.44, height: faceR * 0.78),
+            alpha: a,
+            scale: dClamp(faceR / 96.0, 0.56, 0.82)
+        )
+        drawSharedLoadReadoutWidget(canvas: canvas, slot: loadSlot, ctx: ctx, pal: pal, skew: 0.06, showSubtitle: false)
+
+        let subTag = ctx.signals.hasPower ? "POWER · \(ctx.power.level.en)" : "LONGITUDINAL G"
+        canvas.drawText(
+            text: subTag, x: cx, y: cy + faceR * 0.52,
+            size: mSp(m, 10.5), weight: .bold,
+            color: withAlpha(pal.textMuted, a), align: .center, kern: 0.8
+        )
     }
 }

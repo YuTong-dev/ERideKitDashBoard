@@ -426,7 +426,7 @@ struct MainDashboardView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("全部 11 套") {
+                Button("全部 \(sessionVM.availableThemes.count) 套") {
                     AppHaptics.selection()
                     showThemeGallery = true
                 }
@@ -435,13 +435,19 @@ struct MainDashboardView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(ThemeRegistry.allDescriptors) { desc in
+                    ForEach(sessionVM.orderedThemes) { desc in
                         let selected = sessionVM.selectedThemeID == desc.id
+                        let isFav = sessionVM.isFavoriteTheme(desc.id)
                         Button {
                             AppHaptics.selection()
                             sessionVM.selectTheme(desc.id)
                         } label: {
                             HStack(spacing: 6) {
+                                if isFav {
+                                    Image(systemName: "star.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(selected ? .yellow : .orange)
+                                }
                                 Text(desc.shortBadge)
                                     .font(.caption2.bold().monospaced())
                                     .padding(.horizontal, 5)
