@@ -373,19 +373,25 @@ public enum HotThemePackageParser {
     }
 
     /// Parses header key-value metadata directly from a Swift theme source file matching any configured marker.
+    /// Supports both standard multi-line comment blocks (`// @eride-theme\n// id: foo\n// entry: drawTheme`)
+    /// and single-line inline metadata (`// @eride-theme id=foo name="Bar" entry=drawTheme`).
     public static func parseThemeHeader(
         from swiftSource: String,
         markers: [String] = [defaultHeaderMarker]
     ) -> [String: String]? {
-        let markerSet = Set(markers.map { $0.trimmingCharacters(in: .whitespaces) })
+        let trimmedMarkers = markers.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let lines = swiftSource.components(separatedBy: .newlines)
         var inBlock = false
         var kv: [String: String] = [:]
         for raw in lines {
             let s = raw.trimmingCharacters(in: .whitespaces)
             if !inBlock {
-                if markerSet.contains(s) {
+                if let matched = trimmedMarkers.first(where: { s == $0 || s.hasPrefix($0 + " ") || s.hasPrefix($0 + "\t") }) {
                     inBlock = true
+                    let tail = String(s.dropFirst(matched.count)).trimmingCharacters(in: .whitespaces)
+                    if !tail.isEmpty {
+                        parseInlineHeaderTokens(tail, into: &kv)
+                    }
                 }
                 continue
             }
@@ -400,6 +406,45 @@ public enum HotThemePackageParser {
             }
         }
         return kv.isEmpty ? nil : kv
+    }
+
+    private static func parseInlineHeaderTokens(_ tail: String, into kv: inout [String: String]) {
+        var idx = tail.startIndex
+        while idx < tail.endIndex {
+            while idx < tail.endIndex && tail[idx].isWhitespace { idx = tail.index(after: idx) }
+            guard idx < tail.endIndex else { break }
+            let keyStart = idx
+            while idx < tail.endIndex && tail[idx] != "=" && !tail[idx].isWhitespace {
+                idx = tail.index(after: idx)
+            }
+            let key = String(tail[keyStart..<idx]).trimmingCharacters(in: .whitespaces)
+            guard idx < tail.endIndex && tail[idx] == "=" else {
+                while idx < tail.endIndex && !tail[idx].isWhitespace { idx = tail.index(after: idx) }
+                continue
+            }
+            idx = tail.index(after: idx) // skip '='
+            var val = ""
+            if idx < tail.endIndex && tail[idx] == "\"" {
+                idx = tail.index(after: idx)
+                let valStart = idx
+                while idx < tail.endIndex && tail[idx] != "\"" {
+                    idx = tail.index(after: idx)
+                }
+                val = String(tail[valStart..<idx])
+                if idx < tail.endIndex && tail[idx] == "\"" {
+                    idx = tail.index(after: idx)
+                }
+            } else {
+                let valStart = idx
+                while idx < tail.endIndex && !tail[idx].isWhitespace {
+                    idx = tail.index(after: idx)
+                }
+                val = String(tail[valStart..<idx])
+            }
+            if !key.isEmpty {
+                kv[key] = val
+            }
+        }
     }
 
     private static func parseThemeJSON(

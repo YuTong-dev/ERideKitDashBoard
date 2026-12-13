@@ -216,18 +216,22 @@ final class FluxVMAndSecurityTests: XCTestCase {
         """
 
         let themeSwift = """
-        // @ninebot-theme id=orbital_post name="Orbital Post"
+        // @ninebot-theme
+        // id: orbital_post
+        // name: Orbital Post
+        // entry: drawOrbitalTheme
         func drawOrbitalTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
-            let layout = computeDashboardLayout(screen: canvas.screen)
+            let m = computeScaleMetrics(screen: canvas.screen)
+            let bounds = DashRect(x: 0.0, y: 0.0, width: canvas.screen.width, height: canvas.screen.height)
             let topBar = NINEBOT_TOP_BAR
             let rightBox = NINEBOT_RIGHT_BOX
             let leftBox = NINEBOT_LEFT_NAV_BOX
             canvas.save()
             canvas.clipOutNinebotKeepouts()
-            canvas.fillRect(rect: layout.bounds, color: rgba(8.0, 12.0, 20.0, 1.0))
+            canvas.fillRect(rect: bounds, color: rgba(8.0, 12.0, 20.0, 1.0))
 
             let screenLabel = canvas.screen.id == "5inch" ? "SCREEN_5INCH_OK" : canvas.screen.id
-            canvas.drawText(text: screenLabel, x: topBar.midX, y: 20.0, size: 16.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .center)
+            canvas.drawText(text: screenLabel, x: topBar.midX, y: mHy(m, 20.0), size: mSp(m, 16.0), weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .center)
 
             let gearTag = s.vehicleGear.source == .ninebotBLE ? "GEAR_BLE_OK" : "GEAR_OTHER"
             canvas.drawText(text: gearTag, x: rightBox.midX, y: 80.0, size: 14.0, weight: .semibold, color: rgba(0.0, 220.0, 255.0, 1.0), align: .center)

@@ -69,7 +69,12 @@ public final class DisplayTelemetryAnimator: @unchecked Sendable {
                 displayedLeanDeg = targetLean
                 lastSpeedDomain = speedDomain
                 sourceBlendRemaining = 0
-                return target
+                var initialOut = target
+                initialOut.speedKmh = hasSpeed ? targetSpeed : nil
+                initialOut.longitudinalG = (target.longitudinalG?.isFinite == true) ? targetG : nil
+                initialOut.powerWatts = targetPower
+                initialOut.leanAngleDeg = (target.leanAngleDeg?.isFinite == true) ? targetLean : nil
+                return initialOut
             }
 
             let prevDisplayed = displayedSpeedKmh
@@ -148,16 +153,10 @@ public final class DisplayTelemetryAnimator: @unchecked Sendable {
             displayedLeanDeg += (targetLean - displayedLeanDeg) * leanAlpha
 
             var out = target
-            if hasSpeed {
-                out.speedKmh = displayedSpeedKmh
-            }
-            if target.longitudinalG != nil {
-                out.longitudinalG = displayedG
-            }
+            out.speedKmh = hasSpeed ? displayedSpeedKmh : nil
+            out.longitudinalG = (target.longitudinalG?.isFinite == true) ? displayedG : nil
             out.powerWatts = displayedPowerWatts
-            if target.leanAngleDeg != nil {
-                out.leanAngleDeg = displayedLeanDeg
-            }
+            out.leanAngleDeg = (target.leanAngleDeg?.isFinite == true) ? displayedLeanDeg : nil
             return out
         }
     }

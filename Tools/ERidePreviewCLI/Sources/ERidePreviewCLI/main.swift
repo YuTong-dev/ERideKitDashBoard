@@ -294,17 +294,23 @@ private func runSelfTest() throws {
 
     // Install a smoke FluxSwift v1 hot theme using Ninebot dialect markers & aliases
     let smokeTheme = """
-    // @ninebot-theme id=cli_smoke name="CLI Smoke" entry=drawTheme version="1.0.0" author="cli"
+    // @ninebot-theme
+    // id: cli_smoke
+    // name: CLI Smoke
+    // entry: drawTheme
+    // version: 1.0.0
+    // author: cli
     func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
-        let layout = computeDashboardLayout(screen: canvas.screen)
-        canvas.fillRect(rect: layout.bounds, color: rgba(10.0, 14.0, 24.0, 1.0))
+        let m = computeScaleMetrics(screen: canvas.screen)
+        let bounds = DashRect(x: 0.0, y: 0.0, width: canvas.screen.width, height: canvas.screen.height)
+        canvas.fillRect(rect: bounds, color: rgba(10.0, 14.0, 24.0, 1.0))
         canvas.save()
         canvas.clipOutNinebotKeepouts()
         canvas.drawText(
             text: dashboardSpeedText(s),
-            x: layout.bounds.midX,
-            y: layout.bounds.midY,
-            size: 96.0,
+            x: bounds.midX,
+            y: bounds.midY,
+            size: mSp(m, 96.0),
             weight: .heavy,
             color: rgba(245.0, 248.0, 255.0, 1.0),
             align: .center,
