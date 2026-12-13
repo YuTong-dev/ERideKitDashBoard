@@ -37,6 +37,7 @@ NO_UI_MODULES = [
     "ERidePreviewServer",
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
+    "PluginBatteryJBDBMS",
     "PluginBatteryJKBMS",
     "PluginControllerAPT",
     "PluginControllerFarDriver",

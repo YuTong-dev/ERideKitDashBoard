@@ -4,6 +4,7 @@ import ERideRendering
 import Foundation
 import PluginBatteryANTBMS
 import PluginBatteryDalyBMS
+import PluginBatteryJBDBMS
 import PluginBatteryJKBMS
 import PluginControllerAPT
 import PluginControllerFarDriver
@@ -63,7 +64,8 @@ enum PluginRegistry {
         APTControllerDriver.settingsDescriptor,
         JKBMSDriver.settingsDescriptor,
         ANTBMSDriver.settingsDescriptor,
-        DalyBMSDriver.settingsDescriptor
+        DalyBMSDriver.settingsDescriptor,
+        JBDBMSDriver.settingsDescriptor
     ]
 
     static func descriptors(for slot: PluginSlotKind) -> [PluginSettingsDescriptor] {
@@ -253,6 +255,9 @@ enum PluginRegistry {
         case DalyBMSDriver.pluginID:
             let config = DalyBMSConfig.decode(from: profile, pluginID: DalyBMSDriver.pluginID)
             return DalyBMSDriver(config: config)
+        case JBDBMSDriver.pluginID:
+            let config = JBDBMSConfig.decode(from: profile, pluginID: JBDBMSDriver.pluginID)
+            return JBDBMSDriver(config: config)
         case nil:
             return nil
         default:
@@ -268,6 +273,8 @@ enum PluginRegistry {
             return ANTBMSConfig.decode(from: profile, pluginID: ANTBMSDriver.pluginID).autoConnect
         case DalyBMSDriver.pluginID:
             return DalyBMSConfig.decode(from: profile, pluginID: DalyBMSDriver.pluginID).autoConnect
+        case JBDBMSDriver.pluginID:
+            return JBDBMSConfig.decode(from: profile, pluginID: JBDBMSDriver.pluginID).autoConnect
         default:
             return true
         }
@@ -352,6 +359,8 @@ enum PluginRegistry {
             return ANTBMSConfig().encodedData()
         case DalyBMSDriver.pluginID:
             return DalyBMSConfig().encodedData()
+        case JBDBMSDriver.pluginID:
+            return JBDBMSConfig().encodedData()
         default:
             return nil
         }

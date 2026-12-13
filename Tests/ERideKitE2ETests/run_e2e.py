@@ -44,6 +44,7 @@ EXPECTED_LIBS = [
     "ERidePreviewServer",
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
+    "PluginBatteryJBDBMS",
     "PluginBatteryJKBMS",
     "PluginControllerAPT",
     "PluginControllerFarDriver",
@@ -65,6 +66,7 @@ EXPECTED_TEST_TARGETS = [
     "ERidePreviewServerTests",
     "PluginBatteryANTBMSTests",
     "PluginBatteryDalyBMSTests",
+    "PluginBatteryJBDBMSTests",
     "PluginBatteryJKBMSTests",
     "PluginControllerAPTTests",
     "PluginControllerFarDriverTests",
@@ -1600,6 +1602,7 @@ def check_f1_swiftpm_topology(repo_root: pathlib.Path) -> CheckResult:
         "ERidePreviewServer": ["ERideDomain"],
         "PluginBatteryANTBMS": ["ERideDomain"],
         "PluginBatteryDalyBMS": ["ERideDomain"],
+        "PluginBatteryJBDBMS": ["ERideDomain"],
         "PluginBatteryJKBMS": ["ERideDomain"],
         "PluginControllerAPT": ["ERideDomain"],
         "PluginControllerFarDriver": ["ERideDomain"],
@@ -2200,6 +2203,7 @@ def check_t2_a1_tool_negative_gates(repo_root: pathlib.Path) -> CheckResult:
         "PluginBatteryJKBMS",
         "PluginBatteryANTBMS",
         "PluginBatteryDalyBMS",
+        "PluginBatteryJBDBMS",
     )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -3606,6 +3610,7 @@ let package = Package(
         .library(name: "ERidePreviewServer", targets: ["ERidePreviewServer"]),
         .library(name: "PluginBatteryANTBMS", targets: ["PluginBatteryANTBMS"]),
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
+        .library(name: "PluginBatteryJBDBMS", targets: ["PluginBatteryJBDBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
@@ -3627,6 +3632,7 @@ let package = Package(
         .target(name: "ERidePreviewServer", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryANTBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryDalyBMS", dependencies: ["ERideDomain"]),
+        .target(name: "PluginBatteryJBDBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryJKBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerAPT", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerFarDriver", dependencies: ["ERideDomain"]),
@@ -3645,6 +3651,7 @@ let package = Package(
         .testTarget(name: "ERidePreviewServerTests", dependencies: ["ERidePreviewServer", "ERideDomain"]),
         .testTarget(name: "PluginBatteryANTBMSTests", dependencies: ["PluginBatteryANTBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryDalyBMSTests", dependencies: ["PluginBatteryDalyBMS", "ERideDomain"]),
+        .testTarget(name: "PluginBatteryJBDBMSTests", dependencies: ["PluginBatteryJBDBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryJKBMSTests", dependencies: ["PluginBatteryJKBMS", "ERideDomain"]),
         .testTarget(name: "PluginControllerAPTTests", dependencies: ["PluginControllerAPT", "ERideDomain"]),
         .testTarget(name: "PluginControllerFarDriverTests", dependencies: ["PluginControllerFarDriver", "ERideDomain"]),
@@ -3997,6 +4004,7 @@ let package = Package(
         .library(name: "ERidePreviewServer", targets: ["ERidePreviewServer"]),
         .library(name: "PluginBatteryANTBMS", targets: ["PluginBatteryANTBMS"]),
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
+        .library(name: "PluginBatteryJBDBMS", targets: ["PluginBatteryJBDBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
@@ -4018,6 +4026,7 @@ let package = Package(
         .target(name: "ERidePreviewServer", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryANTBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryDalyBMS", dependencies: ["ERideDomain"]),
+        .target(name: "PluginBatteryJBDBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryJKBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerAPT", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerFarDriver", dependencies: ["ERideDomain"]),
@@ -4036,6 +4045,7 @@ let package = Package(
         .testTarget(name: "ERidePreviewServerTests", dependencies: ["ERidePreviewServer", "ERideDomain"]),
         .testTarget(name: "PluginBatteryANTBMSTests", dependencies: ["PluginBatteryANTBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryDalyBMSTests", dependencies: ["PluginBatteryDalyBMS", "ERideDomain"]),
+        .testTarget(name: "PluginBatteryJBDBMSTests", dependencies: ["PluginBatteryJBDBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryJKBMSTests", dependencies: ["PluginBatteryJKBMS", "ERideDomain"]),
         .testTarget(name: "PluginControllerAPTTests", dependencies: ["PluginControllerAPT", "ERideDomain"]),
         .testTarget(name: "PluginControllerFarDriverTests", dependencies: ["PluginControllerFarDriver", "ERideDomain"]),
@@ -4076,7 +4086,7 @@ let package = Package(
                 '    "PluginVehicleM365", "PluginVehicleOpenCAN",\n'
                 '    "PluginDisplayZeeho", "PluginDisplayOpenCast",\n'
                 '    "PluginControllerFarDriver", "PluginControllerAPT",\n'
-                '    "PluginBatteryJKBMS", "PluginBatteryANTBMS", "PluginBatteryDalyBMS",\n'
+                '    "PluginBatteryJKBMS", "PluginBatteryANTBMS", "PluginBatteryDalyBMS", "PluginBatteryJBDBMS",\n'
                 ']\n'
                 "pbx = (ROOT / 'ERideKitDashBoard.xcodeproj' / 'project.pbxproj').read_text(encoding='utf-8')\n"
                 "if re.search(r'DEVELOPMENT_TEAM\\s*=\\s*\"[^\"]+\"', pbx):\n"
