@@ -39,6 +39,7 @@ NO_UI_MODULES = [
     "PluginBatteryDalyBMS",
     "PluginBatteryJBDBMS",
     "PluginBatteryJKBMS",
+    "PluginBatteryTianPowerBMS",
     "PluginControllerAPT",
     "PluginControllerFarDriver",
     "PluginControllerLingbo",

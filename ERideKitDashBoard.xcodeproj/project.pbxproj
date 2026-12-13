@@ -98,6 +98,8 @@
 		F27AEE649040518CF8F5019E = { isa = PBXBuildFile; productRef = B114D630E5AA2696284F13C5; };
 		98CDB97D2C224095533D654A = { isa = XCSwiftPackageProductDependency; package = E1926AAF2E3FDBC53F59E6CF; productName = "PluginBatteryJKBMS"; };
 		7C3AF346337267B2AA46243A = { isa = PBXBuildFile; productRef = 98CDB97D2C224095533D654A; };
+		0A48D9E7565746BE2D660C85 = { isa = XCSwiftPackageProductDependency; package = E1926AAF2E3FDBC53F59E6CF; productName = "PluginBatteryTianPowerBMS"; };
+		A3931EBC62946212135ED559 = { isa = PBXBuildFile; productRef = 0A48D9E7565746BE2D660C85; };
 		7471A289C1486FD5D649D39F = { isa = XCSwiftPackageProductDependency; package = E1926AAF2E3FDBC53F59E6CF; productName = "PluginControllerAPT"; };
 		870C66F508D0DEA4D27F440B = { isa = PBXBuildFile; productRef = 7471A289C1486FD5D649D39F; };
 		C0F2C2A7BB39DC53A59CFAB6 = { isa = XCSwiftPackageProductDependency; package = E1926AAF2E3FDBC53F59E6CF; productName = "PluginControllerFarDriver"; };

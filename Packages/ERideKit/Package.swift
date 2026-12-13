@@ -19,6 +19,7 @@ let package = Package(
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
         .library(name: "PluginBatteryJBDBMS", targets: ["PluginBatteryJBDBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
+        .library(name: "PluginBatteryTianPowerBMS", targets: ["PluginBatteryTianPowerBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
@@ -75,6 +76,10 @@ let package = Package(
         ),
         .target(
             name: "PluginBatteryJKBMS",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginBatteryTianPowerBMS",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -152,6 +157,10 @@ let package = Package(
         .testTarget(
             name: "PluginBatteryJKBMSTests",
             dependencies: ["PluginBatteryJKBMS", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginBatteryTianPowerBMSTests",
+            dependencies: ["PluginBatteryTianPowerBMS", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginControllerAPTTests",

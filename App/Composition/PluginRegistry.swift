@@ -6,6 +6,7 @@ import PluginBatteryANTBMS
 import PluginBatteryDalyBMS
 import PluginBatteryJBDBMS
 import PluginBatteryJKBMS
+import PluginBatteryTianPowerBMS
 import PluginControllerAPT
 import PluginControllerFarDriver
 import PluginControllerLingbo
