@@ -4,6 +4,8 @@ import SwiftUI
 /// 第 4 槽位「电池与续航」完整配置页：
 /// 电压平台（48V–96V / 自动）、电芯体系、容量 Ah、电量来源策略、续航算法与按车隔离的自学习电耗摘要。
 struct BatterySlotSheetView: View {
+    private static let capacityPresets: [Int] = [20, 24, 32, 45, 50, 60, 100]
+
     @ObservedObject var garageVM: GarageViewModel
     @ObservedObject var telemetryVM: TelemetryViewModel
     @Environment(\.dismiss) private var dismiss
@@ -72,6 +74,30 @@ struct BatterySlotSheetView: View {
                         in: 10...200,
                         step: 2
                     )
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Self.capacityPresets, id: \.self) { ah in
+                                let isSelected = Int(packSpec.capacityAh.rounded()) == ah
+                                Button {
+                                    packSpec.capacityAh = Double(ah)
+                                    AppHaptics.selection()
+                                } label: {
+                                    Text("\(ah)Ah")
+                                        .font(.caption.weight(isSelected ? .semibold : .regular).monospacedDigit())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            Capsule()
+                                                .fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
+                                        )
+                                        .foregroundStyle(isSelected ? Color.white : Color(.label))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                 }
 
                 Section {
@@ -147,6 +173,91 @@ struct BatterySlotSheetView: View {
                             .foregroundStyle(Color.accentColor)
                     }
                 }
+
+                if let bms = telemetryVM.snapshot.bmsSummary {
+                    Section("BMS 实时诊断") {
+                        if bms.hasFault {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                                Text(bmsFaultDisplayText(bms))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        if let protocolLabel = bms.protocolLabel, !protocolLabel.isEmpty {
+                            LabeledContent("协议 / 类型", value: protocolLabel)
+                        }
+
+                        if let model = bms.deviceModel, !model.isEmpty {
+                            let fw = bms.firmwareVersion.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+                            LabeledContent("设备型号", value: "\(model)\(fw)")
+                        } else if let fw = bms.firmwareVersion, !fw.isEmpty {
+                            LabeledContent("固件版本", value: fw)
+                        }
+
+                        if let cells = bms.resolvedCellCount {
+                            LabeledContent("串联电芯") {
+                                Text("\(cells) 串")
+                                    .font(.subheadline.monospacedDigit())
+                            }
+                        }
+
+                        if let minV = bms.resolvedMinCellVolts, let maxV = bms.resolvedMaxCellVolts {
+                            LabeledContent("单体电压范围") {
+                                Text(String(format: "%.3f ~ %.3f V", minV, maxV))
+                                    .font(.subheadline.monospacedDigit())
+                            }
+                        }
+
+                        if let deltaMv = bms.resolvedDeltaCellMillivolts {
+                            LabeledContent("单体压差") {
+                                Text("\(deltaMv) mV")
+                                    .font(.subheadline.weight(deltaMv >= 80 ? .semibold : .regular).monospacedDigit())
+                                    .foregroundStyle(deltaMv >= 100 ? Color.red : (deltaMv >= 80 ? Color.orange : Color(.label)))
+                            }
+                        }
+
+                        if bms.remainingCapacityAh != nil || bms.designCapacityAh != nil {
+                            LabeledContent("剩余 / 设计容量") {
+                                Text(bmsCapacityDisplayText(bms))
+                                    .font(.subheadline.monospacedDigit())
+                            }
+                        }
+
+                        if bms.cycleCount != nil || bms.sohPercent != nil {
+                            LabeledContent("循环 / 健康度") {
+                                Text(bmsCycleSOHDisplayText(bms))
+                                    .font(.subheadline.monospacedDigit())
+                            }
+                        }
+
+                        if let maxCellTemp = bms.maxCellTemperatureC {
+                            LabeledContent("最高电芯温度") {
+                                Text(String(format: "%.1f °C", maxCellTemp))
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(maxCellTemp >= 55.0 ? Color.red : Color(.label))
+                            }
+                        }
+
+                        if let mosTemp = bms.mosfetTempC {
+                            LabeledContent("MOS 管温度") {
+                                Text(String(format: "%.1f °C", mosTemp))
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(mosTemp >= 70.0 ? Color.red : Color(.label))
+                            }
+                        }
+
+                        if bms.chargeMosfetOn != nil || bms.dischargeMosfetOn != nil || bms.balancingActive != nil {
+                            LabeledContent("保护板状态") {
+                                Text(bmsSwitchStatusText(bms))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
             .navigationTitle("电池与续航（槽位 4）")
             .navigationBarTitleDisplayMode(.inline)
@@ -217,6 +328,44 @@ struct BatterySlotSheetView: View {
         case .fixedWhPerKm: return "固定电耗 (Wh/km)"
         case .vehicleReported: return "车机 / BMS 原生续航"
         }
+    }
+
+    private func bmsFaultDisplayText(_ bms: BMSTelemetrySummary) -> String {
+        if let summary = bms.faultSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            return summary
+        }
+        return String(format: "保护告警 (0x%llX)", bms.faultCode)
+    }
+
+    private func bmsCapacityDisplayText(_ bms: BMSTelemetrySummary) -> String {
+        let rem = bms.remainingCapacityAh.map { String(format: "%.1f", $0) } ?? "--"
+        let design = bms.designCapacityAh.map { String(format: "%.1f", $0) } ?? "--"
+        return "\(rem) / \(design) Ah"
+    }
+
+    private func bmsCycleSOHDisplayText(_ bms: BMSTelemetrySummary) -> String {
+        var parts: [String] = []
+        if let cycles = bms.cycleCount {
+            parts.append("\(cycles) 次")
+        }
+        if let soh = bms.sohPercent {
+            parts.append(String(format: "SOH %.0f%%", soh))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func bmsSwitchStatusText(_ bms: BMSTelemetrySummary) -> String {
+        var parts: [String] = []
+        if let chg = bms.chargeMosfetOn {
+            parts.append("充电\(chg ? "开" : "关")")
+        }
+        if let dsg = bms.dischargeMosfetOn {
+            parts.append("放电\(dsg ? "开" : "关")")
+        }
+        if let bal = bms.balancingActive {
+            parts.append("均衡\(bal ? "中" : "待机")")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func saveAndDismiss() {

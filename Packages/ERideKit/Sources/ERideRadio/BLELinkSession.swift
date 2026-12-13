@@ -3,8 +3,47 @@ import CoreBluetooth
 import ERideDomain
 import Foundation
 
+/// Pure-Swift metadata mirror of a discovered GATT characteristic handle (index-preserving for duplicate UUIDs).
+internal struct BLEGATTCharacteristicDescriptor: Equatable, Sendable {
+    let uuid: String
+    let canWrite: Bool
+    let canWriteWithResponse: Bool
+    let canWriteWithoutResponse: Bool
+    let canNotify: Bool
+    let canRead: Bool
+
+    init(
+        uuid: String,
+        canWrite: Bool = false,
+        canWriteWithResponse: Bool = false,
+        canWriteWithoutResponse: Bool = false,
+        canNotify: Bool = false,
+        canRead: Bool = false
+    ) {
+        self.uuid = uuid
+        self.canWrite = canWrite || canWriteWithResponse || canWriteWithoutResponse
+        self.canWriteWithResponse = canWriteWithResponse
+        self.canWriteWithoutResponse = canWriteWithoutResponse
+        self.canNotify = canNotify
+        self.canRead = canRead
+    }
+}
+
+/// Pure-Swift index pair referencing distinct characteristic handles within a single service.
+internal struct BLEGATTChannelEndpointIndices: Equatable, Sendable {
+    let writeIndex: Int?
+    let notifyIndex: Int
+}
+
 /// Managed per-slot GATT link session backed by `CBPeripheral`.
 public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeripheralDelegate, @unchecked Sendable {
+    private struct ActiveGATTChannel {
+        let serviceUUID: String
+        let writeCharacteristic: CBCharacteristic?
+        let writeUUID: String?
+        let notifyCharacteristics: [CBCharacteristic]
+    }
+
     public let slotID: BLESlotID
     public let permission: BLELinkPermission
     public let profile: BLELinkProfile
@@ -23,6 +62,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     private var _connectedPeripheralName: String?
     private var _discoveredCharacteristics: [String: [String]] = [:]
     private var _writableCharacteristicUUIDs: Set<String> = []
+    private var _activeServiceUUID: String?
+    private var _activeWriteCharacteristicUUID: String?
+    private var _candidateChannels: [ActiveGATTChannel] = []
+    private var _activeChannelIndex: Int = 0
 
     private var attemptToken: UInt64 = 0
     private var targetPeripheralID: UUID?
@@ -32,6 +75,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     private var _onCharacteristicsDiscovered: (@Sendable ([String: [String]]) -> Void)?
     private var _onValueReceived: (@Sendable (_ characteristicUUID: String, _ data: Data) -> Void)?
     private var _onWriteFailure: (@Sendable (_ characteristicUUID: String, _ errorMessage: String) -> Void)?
+    private var _onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)?
     private var _onLog: (@Sendable (String) -> Void)?
 
     private let stateSubject = CurrentValueSubject<BLELinkSessionState, Never>(.idle)
@@ -41,11 +85,16 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     private var queueToken: UInt64 = 0
     private var activeConnectMode: BLELinkConnectMode = .interactive()
     private var activePeripheral: CBPeripheral?
-    private var characteristicsByUUID: [String: CBCharacteristic] = [:]
+    private var discoveredServiceOrder: [String] = []
+    private var characteristicsByService: [String: [CBCharacteristic]] = [:]
     private var characteristicKeysByService: [String: [String]] = [:]
+    private var activeServiceOnQueue: String?
+    private var activeWriteCharacteristicOnQueue: CBCharacteristic?
+    private var activeNotifyCharacteristicsOnQueue: [CBCharacteristic] = []
     private var pendingServiceUUIDs: Set<String> = []
     private var awaitingPreSubscribeAuthUUID: String?
-    private var pendingNotifyUUIDs: Set<String> = []
+    private var pendingNotifyHandleIDs: Set<ObjectIdentifier> = []
+    private var subscribedNotifyHandleIDs: Set<ObjectIdentifier> = []
     private var subscribedNotifyUUIDs: Set<String> = []
     private var didFinishGATTSetup: Bool = false
 
@@ -102,6 +151,12 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         return _discoveredCharacteristics
     }
 
+    public var activeServiceUUID: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _activeServiceUUID
+    }
+
     public var onStateChanged: (@Sendable (BLELinkSessionState) -> Void)? {
         get {
             lock.lock()
@@ -150,6 +205,19 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         set {
             lock.lock()
             _onWriteFailure = newValue
+            lock.unlock()
+        }
+    }
+
+    public var onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onWriteModeFlipped
+        }
+        set {
+            lock.lock()
+            _onWriteModeFlipped = newValue
             lock.unlock()
         }
     }
@@ -295,6 +363,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
         _writableCharacteristicUUIDs = []
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         let pending = connectContinuation
         connectContinuation = nil
         let shouldResetToIdle: Bool
@@ -336,10 +408,11 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         let currentToken = attemptToken
         let discoveredMap = _discoveredCharacteristics
         let writableSet = _writableCharacteristicUUIDs
+        let activeWriteUUID = _activeWriteCharacteristicUUID
         lock.unlock()
 
         guard isConnected else {
-            let targetLabel = characteristicUUID ?? profile.writeCharacteristicUUIDs.first ?? "unknown"
+            let targetLabel = characteristicUUID ?? activeWriteUUID ?? profile.writeCharacteristicUUIDs.first ?? "unknown"
             emitWriteFailure(characteristicUUID: targetLabel, message: "Session is not connected")
             throw BLERadioError.notConnected
         }
@@ -347,10 +420,11 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         let resolvedCharUUID = resolveWriteCharacteristicUUID(
             explicit: characteristicUUID,
             discoveredMap: discoveredMap,
-            writableUUIDs: writableSet
+            writableUUIDs: writableSet,
+            activeChannelWriteUUID: activeWriteUUID
         )
         guard let targetUUID = resolvedCharUUID else {
-            let requested = characteristicUUID ?? profile.writeCharacteristicUUIDs.first ?? "unspecified"
+            let requested = characteristicUUID ?? activeWriteUUID ?? profile.writeCharacteristicUUIDs.first ?? "unspecified"
             emitWriteFailure(characteristicUUID: requested, message: "Write characteristic \(requested) not found")
             throw BLERadioError.characteristicNotFound(requested)
         }
@@ -373,7 +447,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         bleQueue.async { [weak self] in
             guard let self, self.isCurrentOnQueue(token: currentToken),
                   let peripheral = self.activePeripheral,
-                  let characteristic = self.findCharacteristicOnQueue(normalized) else {
+                  let characteristic = self.findReadCharacteristicOnQueue(normalized) else {
                 return
             }
             peripheral.readValue(for: characteristic)
@@ -389,11 +463,40 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         bleQueue.async { [weak self] in
             guard let self, self.isCurrentOnQueue(token: currentToken),
                   let peripheral = self.activePeripheral,
-                  let characteristic = self.findCharacteristicOnQueue(normalized) else {
+                  let characteristic = self.findNotifyCharacteristicOnQueue(
+                      normalized,
+                      preferredService: self.activeServiceOnQueue
+                  ) else {
                 return
             }
             peripheral.setNotifyValue(enabled, for: characteristic)
         }
+    }
+
+    public func tryNextChannel() -> Bool {
+        lock.lock()
+        guard !_invalidated,
+              _state.isConnected,
+              _activeChannelIndex + 1 < _candidateChannels.count else {
+            lock.unlock()
+            return false
+        }
+        let previousChannel = _candidateChannels[_activeChannelIndex]
+        _activeChannelIndex += 1
+        let nextChannel = _candidateChannels[_activeChannelIndex]
+        _activeServiceUUID = nextChannel.serviceUUID
+        _activeWriteCharacteristicUUID = nextChannel.writeUUID
+        let currentToken = attemptToken
+        lock.unlock()
+
+        bleQueue.async { [weak self] in
+            self?.activateSwitchedChannelOnQueue(
+                previous: previousChannel,
+                next: nextChannel,
+                token: currentToken
+            )
+        }
+        return true
     }
 
     // MARK: - Broker Routing Hooks (called on bleQueue)
@@ -512,8 +615,9 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
 
         let prioritizedServices = prioritizeServices(services)
         if prioritizedServices.isEmpty {
-            if !profile.serviceUUIDs.isEmpty {
-                let expected = profile.serviceUUIDs.joined(separator: ", ")
+            let candidateUUIDs = profile.allCandidateServiceUUIDs
+            if !candidateUUIDs.isEmpty {
+                let expected = candidateUUIDs.joined(separator: ", ")
                 failAttemptOnQueue(
                     token: token,
                     peripheralID: peripheral.identifier,
@@ -526,7 +630,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             return
         }
 
-        pendingServiceUUIDs = Set(prioritizedServices.map { BLERadioUUID.normalize($0.uuid.uuidString) })
+        discoveredServiceOrder = prioritizedServices.map { BLERadioUUID.normalize($0.uuid.uuidString) }
+        pendingServiceUUIDs = Set(discoveredServiceOrder)
         for service in prioritizedServices {
             peripheral.discoverCharacteristics(nil, for: service)
         }
@@ -547,15 +652,22 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             emitLog("Characteristic discovery error for service \(serviceKey): \(error.localizedDescription)")
         } else {
             let chars = service.characteristics ?? []
+            // Preserve every distinct CBCharacteristic handle (including duplicate-UUID write/notify pairs).
+            characteristicsByService[serviceKey] = chars
+            if !discoveredServiceOrder.contains(serviceKey) {
+                discoveredServiceOrder.append(serviceKey)
+            }
             var charKeys: [String] = []
+            var seenCharKeys = Set<String>()
             for characteristic in chars {
                 let charKey = BLERadioUUID.normalize(characteristic.uuid.uuidString)
-                charKeys.append(charKey)
-                characteristicsByUUID[charKey] = characteristic
+                if seenCharKeys.insert(charKey).inserted {
+                    charKeys.append(charKey)
+                }
 
                 let supportsWNR = characteristic.properties.contains(.writeWithoutResponse)
                 let supportsWR = characteristic.properties.contains(.write)
-                if supportsWNR || supportsWR {
+                if (supportsWNR || supportsWR) && writeMonitorsByChar[charKey] == nil {
                     let initialMode: BLEWriteMode = supportsWNR ? .withoutResponse : .withResponse
                     writeMonitorsByChar[charKey] = SilentWriteModeMonitor(
                         initialMode: initialMode,
@@ -584,20 +696,29 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         }
         let token = queueToken
         let charKey = BLERadioUUID.normalize(characteristic.uuid.uuidString)
+        let handleID = ObjectIdentifier(characteristic)
+
+        // Ignore disable/stale callbacks for handles belonging to a superseded channel.
+        let isTrackedActiveHandle = activeNotifyCharacteristicsOnQueue.contains { $0 === characteristic }
+            || pendingNotifyHandleIDs.contains(handleID)
+        guard isTrackedActiveHandle else {
+            return
+        }
 
         if let error {
             emitLog("Notify state update error for \(charKey): \(error.localizedDescription)")
             if !characteristic.isNotifying {
-                subscribedNotifyUUIDs.remove(charKey)
+                subscribedNotifyHandleIDs.remove(handleID)
             }
         } else if characteristic.isNotifying {
-            subscribedNotifyUUIDs.insert(charKey)
+            subscribedNotifyHandleIDs.insert(handleID)
         } else {
-            subscribedNotifyUUIDs.remove(charKey)
+            subscribedNotifyHandleIDs.remove(handleID)
         }
+        rebuildSubscribedNotifyUUIDsOnQueue()
 
-        pendingNotifyUUIDs.remove(charKey)
-        if pendingNotifyUUIDs.isEmpty && !didFinishGATTSetup {
+        pendingNotifyHandleIDs.remove(handleID)
+        if pendingNotifyHandleIDs.isEmpty && !didFinishGATTSetup {
             notifyTimeoutWorkItem?.cancel()
             notifyTimeoutWorkItem = nil
             scheduleGATTSettleOnQueue(token: token)
@@ -695,6 +816,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
         _writableCharacteristicUUIDs = []
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         let pending = connectContinuation
         connectContinuation = nil
         lock.unlock()
@@ -738,6 +863,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
         _writableCharacteristicUUIDs = []
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         lock.unlock()
 
         previousContinuation?.resume(throwing: BLERadioError.cancelled)
@@ -763,6 +892,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
         _writableCharacteristicUUIDs = []
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         let pending = connectContinuation
         connectContinuation = nil
         lock.unlock()
@@ -796,11 +929,16 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         cancelAllTimersOnQueue()
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
-        characteristicsByUUID.removeAll()
+        discoveredServiceOrder.removeAll()
+        characteristicsByService.removeAll()
         characteristicKeysByService.removeAll()
+        activeServiceOnQueue = nil
+        activeWriteCharacteristicOnQueue = nil
+        activeNotifyCharacteristicsOnQueue.removeAll()
         pendingServiceUUIDs.removeAll()
         awaitingPreSubscribeAuthUUID = nil
-        pendingNotifyUUIDs.removeAll()
+        pendingNotifyHandleIDs.removeAll()
+        subscribedNotifyHandleIDs.removeAll()
         subscribedNotifyUUIDs.removeAll()
         didFinishGATTSetup = false
 
@@ -841,14 +979,15 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     }
 
     private func prioritizeServices(_ services: [CBService]) -> [CBService] {
-        if profile.serviceUUIDs.isEmpty {
+        let candidateUUIDs = profile.allCandidateServiceUUIDs
+        if candidateUUIDs.isEmpty {
             return services
         }
 
         var ordered: [CBService] = []
         var includedIDs = Set<String>()
 
-        for targetUUID in profile.serviceUUIDs {
+        for targetUUID in candidateUUIDs {
             if let match = services.first(where: { BLERadioUUID.matches($0.uuid.uuidString, targetUUID) }) {
                 let norm = BLERadioUUID.normalize(match.uuid.uuidString)
                 if includedIDs.insert(norm).inserted {
@@ -877,8 +1016,107 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         return ordered
     }
 
+    private func buildCandidateChannelsOnQueue() -> [ActiveGATTChannel] {
+        if !profile.additionalChannels.isEmpty {
+            var channels: [ActiveGATTChannel] = []
+            for serviceKey in discoveredServiceOrder {
+                let chars = characteristicsByService[serviceKey] ?? []
+                guard !chars.isEmpty else { continue }
+                let descriptors = chars.map { Self.descriptor(for: $0) }
+                let pairs = Self.resolveServiceEndpoints(
+                    serviceUUID: serviceKey,
+                    characteristics: descriptors,
+                    profile: profile
+                )
+                for pair in pairs {
+                    let writeChar = pair.writeIndex.map { chars[$0] }
+                    let writeUUID = writeChar.map { BLERadioUUID.normalize($0.uuid.uuidString) }
+                    let notifyChar = chars[pair.notifyIndex]
+                    let duplicate = channels.contains { existing in
+                        existing.serviceUUID == serviceKey
+                            && existing.writeCharacteristic === writeChar
+                            && existing.notifyCharacteristics.count == 1
+                            && existing.notifyCharacteristics.first === notifyChar
+                    }
+                    if !duplicate {
+                        channels.append(ActiveGATTChannel(
+                            serviceUUID: serviceKey,
+                            writeCharacteristic: writeChar,
+                            writeUUID: writeUUID,
+                            notifyCharacteristics: [notifyChar]
+                        ))
+                    }
+                }
+            }
+            if !channels.isEmpty {
+                return channels
+            }
+        }
+
+        // Standard single-channel / simultaneous multi-notify path (handle-preserving).
+        var notifyHandles: [CBCharacteristic] = []
+        for notifyUUID in profile.notifyCharacteristicUUIDs {
+            let normalized = BLERadioUUID.normalize(notifyUUID)
+            if let char = findNotifyCharacteristicOnQueue(normalized, preferredService: nil),
+               !notifyHandles.contains(where: { $0 === char }) {
+                notifyHandles.append(char)
+            }
+        }
+
+        var writeHandle: CBCharacteristic?
+        for writeUUID in profile.writeCharacteristicUUIDs {
+            let normalized = BLERadioUUID.normalize(writeUUID)
+            if let char = findWriteCharacteristicOnQueue(normalized, preferredService: nil) {
+                writeHandle = char
+                break
+            }
+        }
+
+        if notifyHandles.isEmpty, profile.notifyCharacteristicUUIDs.isEmpty {
+            for serviceKey in discoveredServiceOrder {
+                let chars = characteristicsByService[serviceKey] ?? []
+                guard !chars.isEmpty else { continue }
+                let descriptors = chars.map { Self.descriptor(for: $0) }
+                if let pair = Self.resolveServiceEndpoints(
+                    serviceUUID: serviceKey,
+                    characteristics: descriptors,
+                    profile: profile
+                ).first {
+                    notifyHandles = [chars[pair.notifyIndex]]
+                    if writeHandle == nil, let wIdx = pair.writeIndex {
+                        writeHandle = chars[wIdx]
+                    }
+                    break
+                }
+            }
+        }
+
+        let resolvedService = notifyHandles.first?.service.map { BLERadioUUID.normalize($0.uuid.uuidString) }
+            ?? writeHandle?.service.map { BLERadioUUID.normalize($0.uuid.uuidString) }
+            ?? discoveredServiceOrder.first
+        guard let resolvedService else { return [] }
+        let resolvedWriteUUID = writeHandle.map { BLERadioUUID.normalize($0.uuid.uuidString) }
+        return [
+            ActiveGATTChannel(
+                serviceUUID: resolvedService,
+                writeCharacteristic: writeHandle,
+                writeUUID: resolvedWriteUUID,
+                notifyCharacteristics: notifyHandles
+            )
+        ]
+    }
+
     private func completeCharacteristicDiscoveryOnQueue(peripheral: CBPeripheral, token: UInt64) {
         guard isCurrentOnQueue(token: token) else { return }
+
+        let channels = buildCandidateChannelsOnQueue()
+        let firstChannel = channels.first
+        activeServiceOnQueue = firstChannel?.serviceUUID
+        activeWriteCharacteristicOnQueue = firstChannel?.writeCharacteristic
+        activeNotifyCharacteristicsOnQueue = firstChannel?.notifyCharacteristics ?? []
+        if let activeWrite = activeWriteCharacteristicOnQueue {
+            registerWriteMonitorOnQueue(for: activeWrite)
+        }
 
         let snapshot = characteristicKeysByService
         let writableSnapshot = Set(writeMonitorsByChar.keys)
@@ -886,17 +1124,24 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         if attemptToken == token {
             _discoveredCharacteristics = snapshot
             _writableCharacteristicUUIDs = writableSnapshot
+            _candidateChannels = channels
+            _activeChannelIndex = 0
+            _activeServiceUUID = firstChannel?.serviceUUID
+            _activeWriteCharacteristicUUID = firstChannel?.writeUUID
         }
         lock.unlock()
 
         for readUUID in profile.readCharacteristicUUIDs {
-            if let char = findCharacteristicOnQueue(BLERadioUUID.normalize(readUUID)) {
+            if let char = findReadCharacteristicOnQueue(BLERadioUUID.normalize(readUUID)) {
                 peripheral.readValue(for: char)
             }
         }
 
         if let preAuth = profile.preSubscribeAuthWrite,
-           let authChar = findCharacteristicOnQueue(BLERadioUUID.normalize(preAuth.characteristicUUID)) {
+           let authChar = findWriteCharacteristicOnQueue(
+               BLERadioUUID.normalize(preAuth.characteristicUUID),
+               preferredService: BLERadioUUID.normalize(preAuth.serviceUUID)
+           ) {
             let authCharKey = BLERadioUUID.normalize(authChar.uuid.uuidString)
             emitLog("Executing pre-subscribe write on \(authCharKey)")
             let writeType: CBCharacteristicWriteType = preAuth.writeWithResponse ? .withResponse : .withoutResponse
@@ -924,35 +1169,96 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     private func subscribeToNotifyCharacteristicsOnQueue(peripheral: CBPeripheral, token: UInt64) {
         guard isCurrentOnQueue(token: token) else { return }
 
-        var pending = Set<String>()
-        var subscribed = Set<String>()
-        for notifyUUID in profile.notifyCharacteristicUUIDs {
-            let normalized = BLERadioUUID.normalize(notifyUUID)
-            guard let char = findCharacteristicOnQueue(normalized) else { continue }
+        var pending = Set<ObjectIdentifier>()
+        var subscribed = Set<ObjectIdentifier>()
+        for char in activeNotifyCharacteristicsOnQueue {
             guard char.properties.contains(.notify) || char.properties.contains(.indicate) else { continue }
-            let charKey = BLERadioUUID.normalize(char.uuid.uuidString)
-            subscribed.insert(charKey)
+            let handleID = ObjectIdentifier(char)
+            subscribed.insert(handleID)
             if char.isNotifying {
                 continue
             }
-            pending.insert(charKey)
+            pending.insert(handleID)
             peripheral.setNotifyValue(true, for: char)
         }
 
-        subscribedNotifyUUIDs = subscribed
-        pendingNotifyUUIDs = pending
+        subscribedNotifyHandleIDs = subscribed
+        pendingNotifyHandleIDs = pending
+        rebuildSubscribedNotifyUUIDsOnQueue()
         if pending.isEmpty {
             scheduleGATTSettleOnQueue(token: token)
         } else {
             let notifyTimeout = DispatchWorkItem { [weak self] in
                 guard let self, self.isCurrentOnQueue(token: token) else { return }
                 guard !self.didFinishGATTSetup else { return }
-                self.pendingNotifyUUIDs.removeAll()
+                self.pendingNotifyHandleIDs.removeAll()
                 self.scheduleGATTSettleOnQueue(token: token)
             }
             notifyTimeoutWorkItem = notifyTimeout
             bleQueue.asyncAfter(deadline: .now() + 3.0, execute: notifyTimeout)
         }
+    }
+
+    private func activateSwitchedChannelOnQueue(
+        previous: ActiveGATTChannel,
+        next: ActiveGATTChannel,
+        token: UInt64
+    ) {
+        guard isCurrentOnQueue(token: token), let peripheral = activePeripheral else { return }
+
+        notifyTimeoutWorkItem?.cancel()
+        notifyTimeoutWorkItem = nil
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        for work in silentFlipWorkItemsByChar.values {
+            work.cancel()
+        }
+        silentFlipWorkItemsByChar.removeAll()
+        writeQueue.clear()
+
+        didFinishGATTSetup = false
+        pendingNotifyHandleIDs.removeAll()
+        subscribedNotifyHandleIDs.removeAll()
+        subscribedNotifyUUIDs.removeAll()
+
+        activeServiceOnQueue = next.serviceUUID
+        activeWriteCharacteristicOnQueue = next.writeCharacteristic
+        activeNotifyCharacteristicsOnQueue = next.notifyCharacteristics
+        if let writeChar = next.writeCharacteristic {
+            registerWriteMonitorOnQueue(for: writeChar)
+        }
+
+        for prevChar in previous.notifyCharacteristics {
+            let reused = next.notifyCharacteristics.contains { $0 === prevChar }
+            if !reused && prevChar.isNotifying {
+                peripheral.setNotifyValue(false, for: prevChar)
+            }
+        }
+
+        emitLog("Switched GATT channel to service \(next.serviceUUID) (write=\(next.writeUUID ?? "none"))")
+        subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+    }
+
+    private func registerWriteMonitorOnQueue(for characteristic: CBCharacteristic) {
+        let charKey = BLERadioUUID.normalize(characteristic.uuid.uuidString)
+        let supportsWNR = characteristic.properties.contains(.writeWithoutResponse)
+        let supportsWR = characteristic.properties.contains(.write)
+        guard supportsWNR || supportsWR else { return }
+        let initialMode: BLEWriteMode = supportsWNR ? .withoutResponse : .withResponse
+        writeMonitorsByChar[charKey] = SilentWriteModeMonitor(
+            initialMode: initialMode,
+            supportsWithoutResponse: supportsWNR,
+            supportsWithResponse: supportsWR,
+            timeoutSeconds: profile.silentWriteFlipTimeoutSeconds
+        )
+    }
+
+    private func rebuildSubscribedNotifyUUIDsOnQueue() {
+        var uuids = Set<String>()
+        for char in activeNotifyCharacteristicsOnQueue where subscribedNotifyHandleIDs.contains(ObjectIdentifier(char)) {
+            uuids.insert(BLERadioUUID.normalize(char.uuid.uuidString))
+        }
+        subscribedNotifyUUIDs = uuids
     }
 
     private func scheduleGATTSettleOnQueue(token: UInt64) {
@@ -1005,7 +1311,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             return
         }
         let charKey = BLERadioUUID.normalize(characteristicUUID)
-        guard let characteristic = findCharacteristicOnQueue(charKey) else {
+        guard let characteristic = findWriteCharacteristicOnQueue(charKey, preferredService: activeServiceOnQueue) else {
             emitWriteFailure(characteristicUUID: charKey, message: "Characteristic \(charKey) unavailable")
             return
         }
@@ -1046,7 +1352,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                 break
             }
 
-            guard let characteristic = findCharacteristicOnQueue(next.characteristicUUID) else {
+            guard let characteristic = findWriteCharacteristicOnQueue(
+                next.characteristicUUID,
+                preferredService: activeServiceOnQueue
+            ) else {
                 emitWriteFailure(
                     characteristicUUID: next.characteristicUUID,
                     message: "Characteristic \(next.characteristicUUID) missing during transmit"
@@ -1082,6 +1391,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             let checkUptime = ProcessInfo.processInfo.systemUptime
             if let flippedMode = self.writeMonitorsByChar[charKey]?.evaluateTimeout(at: checkUptime) {
                 self.emitLog("Silent write timeout on \(charKey); flipped write mode to \(flippedMode.rawValue)")
+                self.emitWriteModeFlipped(characteristicUUID: charKey, newModeDescription: flippedMode.rawValue)
                 if let peripheral = self.activePeripheral {
                     self.pumpWritesOnQueue(peripheral: peripheral, token: token)
                 }
@@ -1109,6 +1419,10 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
         _writableCharacteristicUUIDs = []
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         let continuation = connectContinuation
         connectContinuation = nil
         lock.unlock()
@@ -1122,11 +1436,16 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         cancelAllTimersOnQueue()
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
-        characteristicsByUUID.removeAll()
+        discoveredServiceOrder.removeAll()
+        characteristicsByService.removeAll()
         characteristicKeysByService.removeAll()
+        activeServiceOnQueue = nil
+        activeWriteCharacteristicOnQueue = nil
+        activeNotifyCharacteristicsOnQueue.removeAll()
         pendingServiceUUIDs.removeAll()
         awaitingPreSubscribeAuthUUID = nil
-        pendingNotifyUUIDs.removeAll()
+        pendingNotifyHandleIDs.removeAll()
+        subscribedNotifyHandleIDs.removeAll()
         subscribedNotifyUUIDs.removeAll()
         didFinishGATTSetup = false
 
@@ -1177,23 +1496,211 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         return isCurrentOnQueue(token: queueToken)
     }
 
-    private func findCharacteristicOnQueue(_ normalizedUUID: String) -> CBCharacteristic? {
-        if let exact = characteristicsByUUID[normalizedUUID] {
-            return exact
+    internal static let excludedInfrastructureCharacteristicUUIDs: Set<String> = ["2A05", "2B29"]
+
+    internal static func isExcludedInfrastructureCharacteristic(_ uuid: String) -> Bool {
+        excludedInfrastructureCharacteristicUUIDs.contains { BLERadioUUID.matches(uuid, $0) }
+    }
+
+    private static func descriptor(for characteristic: CBCharacteristic) -> BLEGATTCharacteristicDescriptor {
+        let props = characteristic.properties
+        return BLEGATTCharacteristicDescriptor(
+            uuid: BLERadioUUID.normalize(characteristic.uuid.uuidString),
+            canWriteWithResponse: props.contains(.write),
+            canWriteWithoutResponse: props.contains(.writeWithoutResponse),
+            canNotify: props.contains(.notify) || props.contains(.indicate),
+            canRead: props.contains(.read)
+        )
+    }
+
+    /// Resolves ordered `(writeIndex, notifyIndex)` handle pairs for a service without collapsing
+    /// duplicate-UUID characteristics, and excludes standard GATT infrastructure UUIDs (`2A05`, `2B29`).
+    internal static func resolveServiceEndpoints(
+        serviceUUID: String,
+        characteristics: [BLEGATTCharacteristicDescriptor],
+        profile: BLELinkProfile,
+        allowGenericFallback: Bool = true
+    ) -> [BLEGATTChannelEndpointIndices] {
+        func firstIndex(_ targetUUID: String, supporting predicate: (BLEGATTCharacteristicDescriptor) -> Bool) -> Int? {
+            characteristics.firstIndex { predicate($0) && BLERadioUUID.matches($0.uuid, targetUUID) }
         }
-        return characteristicsByUUID.first(where: { BLERadioUUID.matches($0.key, normalizedUUID) })?.value
+        func firstPreferred(_ uuids: [String], supporting predicate: (BLEGATTCharacteristicDescriptor) -> Bool) -> Int? {
+            for targetUUID in uuids {
+                if let idx = firstIndex(targetUUID, supporting: predicate) {
+                    return idx
+                }
+            }
+            return nil
+        }
+
+        let isPrimaryService = profile.serviceUUIDs.isEmpty
+            || profile.serviceUUIDs.contains { BLERadioUUID.matches(serviceUUID, $0) }
+        let preferredNotify = firstPreferred(profile.notifyCharacteristicUUIDs) { $0.canNotify }
+        let preferredWrite = firstPreferred(profile.writeCharacteristicUUIDs) { $0.canWrite }
+
+        var matches: [BLEGATTChannelEndpointIndices] = []
+        if isPrimaryService, let preferredNotify {
+            if let preferredWrite {
+                matches.append(BLEGATTChannelEndpointIndices(writeIndex: preferredWrite, notifyIndex: preferredNotify))
+            } else if profile.writeCharacteristicUUIDs.isEmpty {
+                matches.append(BLEGATTChannelEndpointIndices(writeIndex: nil, notifyIndex: preferredNotify))
+            }
+        }
+
+        let matchingChannels = profile.additionalChannels.filter {
+            BLERadioUUID.matches(serviceUUID, $0.serviceUUID)
+        }
+        for channel in matchingChannels {
+            let trimmedWrite = channel.writeCharacteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let notifyIdx = firstIndex(channel.notifyCharacteristicUUID, supporting: { $0.canNotify }) else {
+                continue
+            }
+            let writeIdx: Int? = trimmedWrite.isEmpty
+                ? nil
+                : firstIndex(trimmedWrite, supporting: { $0.canWrite })
+            if !trimmedWrite.isEmpty && writeIdx == nil {
+                continue
+            }
+            let pair = BLEGATTChannelEndpointIndices(writeIndex: writeIdx, notifyIndex: notifyIdx)
+            if !matches.contains(pair) {
+                matches.append(pair)
+            }
+        }
+
+        if !matches.isEmpty || !isPrimaryService {
+            return matches
+        }
+
+        let fallbackIndices = characteristics.indices.filter { idx in
+            let uuid = characteristics[idx].uuid
+            if isExcludedInfrastructureCharacteristic(uuid) { return false }
+            return !matchingChannels.contains {
+                BLERadioUUID.matches(uuid, $0.writeCharacteristicUUID)
+                    || BLERadioUUID.matches(uuid, $0.notifyCharacteristicUUID)
+            }
+        }
+        let fallbackNotify = fallbackIndices.first { characteristics[$0].canNotify }
+        let duplexWrite = preferredWrite.flatMap { characteristics[$0].canNotify ? $0 : nil }
+        guard let notify = preferredNotify ?? (allowGenericFallback ? (fallbackNotify ?? duplexWrite) : nil) else {
+            return []
+        }
+        let write: Int? = preferredWrite ?? (
+            characteristics[notify].canWrite
+                ? notify
+                : fallbackIndices.first { characteristics[$0].canWrite }
+        )
+        return [BLEGATTChannelEndpointIndices(writeIndex: write, notifyIndex: notify)]
+    }
+
+    private func orderedServiceKeysOnQueue(preferredService: String?) -> [String] {
+        var keys: [String] = []
+        var seen = Set<String>()
+        func add(_ key: String) {
+            if seen.insert(key).inserted {
+                keys.append(key)
+            }
+        }
+        if let preferredService {
+            let normPref = BLERadioUUID.normalize(preferredService)
+            if let matchedKey = characteristicsByService.keys.first(where: { BLERadioUUID.matches($0, normPref) }) {
+                add(matchedKey)
+            }
+        }
+        for key in discoveredServiceOrder where characteristicsByService[key] != nil {
+            add(key)
+        }
+        for key in characteristicsByService.keys.sorted() {
+            add(key)
+        }
+        return keys
+    }
+
+    private func findWriteCharacteristicOnQueue(
+        _ normalizedUUID: String,
+        preferredService: String?
+    ) -> CBCharacteristic? {
+        if let activeWrite = activeWriteCharacteristicOnQueue,
+           BLERadioUUID.matches(activeWrite.uuid.uuidString, normalizedUUID),
+           (activeWrite.properties.contains(.write) || activeWrite.properties.contains(.writeWithoutResponse)) {
+            if let preferredService, let svcUUID = activeWrite.service?.uuid.uuidString {
+                if BLERadioUUID.matches(svcUUID, preferredService) {
+                    return activeWrite
+                }
+            } else {
+                return activeWrite
+            }
+        }
+
+        let serviceKeys = orderedServiceKeysOnQueue(preferredService: preferredService)
+        for key in serviceKeys {
+            if let match = characteristicsByService[key]?.first(where: {
+                BLERadioUUID.matches($0.uuid.uuidString, normalizedUUID)
+                    && ($0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse))
+            }) {
+                return match
+            }
+        }
+        for key in serviceKeys {
+            if let fallback = characteristicsByService[key]?.first(where: {
+                BLERadioUUID.matches($0.uuid.uuidString, normalizedUUID)
+                    && !Self.isExcludedInfrastructureCharacteristic($0.uuid.uuidString)
+            }) {
+                return fallback
+            }
+        }
+        return nil
+    }
+
+    private func findNotifyCharacteristicOnQueue(
+        _ normalizedUUID: String,
+        preferredService: String?
+    ) -> CBCharacteristic? {
+        let serviceKeys = orderedServiceKeysOnQueue(preferredService: preferredService)
+        for key in serviceKeys {
+            if let match = characteristicsByService[key]?.first(where: {
+                BLERadioUUID.matches($0.uuid.uuidString, normalizedUUID)
+                    && ($0.properties.contains(.notify) || $0.properties.contains(.indicate))
+            }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func findReadCharacteristicOnQueue(_ normalizedUUID: String) -> CBCharacteristic? {
+        let serviceKeys = orderedServiceKeysOnQueue(preferredService: activeServiceOnQueue)
+        for key in serviceKeys {
+            if let match = characteristicsByService[key]?.first(where: {
+                BLERadioUUID.matches($0.uuid.uuidString, normalizedUUID)
+                    && $0.properties.contains(.read)
+            }) {
+                return match
+            }
+        }
+        for key in serviceKeys {
+            if let fallback = characteristicsByService[key]?.first(where: {
+                BLERadioUUID.matches($0.uuid.uuidString, normalizedUUID)
+            }) {
+                return fallback
+            }
+        }
+        return nil
     }
 
     private func resolveWriteCharacteristicUUID(
         explicit: String?,
         discoveredMap: [String: [String]],
-        writableUUIDs: Set<String>
+        writableUUIDs: Set<String>,
+        activeChannelWriteUUID: String? = nil
     ) -> String? {
-        Self.selectWriteCharacteristicUUID(
+        let preferredWrites = profile.writeCharacteristicUUIDs
+            + profile.additionalChannels.map(\.writeCharacteristicUUID)
+        return Self.selectWriteCharacteristicUUID(
             explicit: explicit,
             discoveredMap: discoveredMap,
             writableUUIDs: writableUUIDs,
-            preferredWriteUUIDs: profile.writeCharacteristicUUIDs
+            preferredWriteUUIDs: preferredWrites,
+            activeChannelWriteUUID: activeChannelWriteUUID
         )
     }
 
@@ -1201,7 +1708,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         explicit: String?,
         discoveredMap: [String: [String]],
         writableUUIDs: Set<String>,
-        preferredWriteUUIDs: [String]
+        preferredWriteUUIDs: [String],
+        activeChannelWriteUUID: String? = nil
     ) -> String? {
         let allDiscovered = discoveredMap.values.flatMap { $0 }
         let hasWritableInfo = !writableUUIDs.isEmpty
@@ -1216,13 +1724,20 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             }
             return allDiscovered.first(where: { BLERadioUUID.matches($0, norm) })
         }
-        for preferred in preferredWriteUUIDs {
+        if let activeChannelWriteUUID, !activeChannelWriteUUID.isEmpty {
+            if let match = allDiscovered.first(where: {
+                BLERadioUUID.matches($0, activeChannelWriteUUID) && isWritable($0)
+            }) {
+                return match
+            }
+        }
+        for preferred in preferredWriteUUIDs where !preferred.isEmpty {
             if let match = allDiscovered.first(where: { BLERadioUUID.matches($0, preferred) && isWritable($0) }) {
                 return match
             }
         }
         if hasWritableInfo {
-            for preferred in preferredWriteUUIDs {
+            for preferred in preferredWriteUUIDs where !preferred.isEmpty {
                 if let match = allDiscovered.first(where: { BLERadioUUID.matches($0, preferred) }) {
                     return match
                 }
@@ -1309,6 +1824,13 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         let callback = _onWriteFailure
         lock.unlock()
         callback?(characteristicUUID, message)
+    }
+
+    private func emitWriteModeFlipped(characteristicUUID: String, newModeDescription: String) {
+        lock.lock()
+        let callback = _onWriteModeFlipped
+        lock.unlock()
+        callback?(characteristicUUID, newModeDescription)
     }
 
     private func emitLog(_ message: String) {

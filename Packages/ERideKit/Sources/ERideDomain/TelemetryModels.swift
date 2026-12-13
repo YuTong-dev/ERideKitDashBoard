@@ -213,6 +213,127 @@ public struct TirePressureReading: Equatable, Codable, Sendable {
     }
 }
 
+/// Vendor-neutral structured battery management system diagnostics summary.
+public struct BMSTelemetrySummary: Codable, Equatable, Sendable {
+    public var cellCount: Int?
+    public var cellVoltagesVolts: [Double]
+    public var minCellVolts: Double?
+    public var maxCellVolts: Double?
+    public var deltaCellMillivolts: Int?
+    public var remainingCapacityAh: Double?
+    public var designCapacityAh: Double?
+    public var cycleCount: Int?
+    public var sohPercent: Double?
+    public var cellTemperaturesC: [Double]
+    public var mosfetTempC: Double?
+    public var chargeMosfetOn: Bool?
+    public var dischargeMosfetOn: Bool?
+    public var balancingActive: Bool?
+    public var faultCode: UInt64
+    public var faultSummary: String?
+    public var protocolLabel: String?
+    public var deviceModel: String?
+    public var firmwareVersion: String?
+
+    public init(
+        cellCount: Int? = nil,
+        cellVoltagesVolts: [Double] = [],
+        minCellVolts: Double? = nil,
+        maxCellVolts: Double? = nil,
+        deltaCellMillivolts: Int? = nil,
+        remainingCapacityAh: Double? = nil,
+        designCapacityAh: Double? = nil,
+        cycleCount: Int? = nil,
+        sohPercent: Double? = nil,
+        cellTemperaturesC: [Double] = [],
+        mosfetTempC: Double? = nil,
+        chargeMosfetOn: Bool? = nil,
+        dischargeMosfetOn: Bool? = nil,
+        balancingActive: Bool? = nil,
+        faultCode: UInt64 = 0,
+        faultSummary: String? = nil,
+        protocolLabel: String? = nil,
+        deviceModel: String? = nil,
+        firmwareVersion: String? = nil
+    ) {
+        self.cellCount = cellCount
+        self.cellVoltagesVolts = cellVoltagesVolts.filter(\.isFinite)
+        self.minCellVolts = minCellVolts.flatMap { $0.isFinite ? $0 : nil }
+        self.maxCellVolts = maxCellVolts.flatMap { $0.isFinite ? $0 : nil }
+        self.deltaCellMillivolts = deltaCellMillivolts
+        self.remainingCapacityAh = remainingCapacityAh.flatMap { $0.isFinite ? $0 : nil }
+        self.designCapacityAh = designCapacityAh.flatMap { $0.isFinite ? $0 : nil }
+        self.cycleCount = cycleCount
+        self.sohPercent = sohPercent.flatMap { $0.isFinite ? $0 : nil }
+        self.cellTemperaturesC = cellTemperaturesC.filter(\.isFinite)
+        self.mosfetTempC = mosfetTempC.flatMap { $0.isFinite ? $0 : nil }
+        self.chargeMosfetOn = chargeMosfetOn
+        self.dischargeMosfetOn = dischargeMosfetOn
+        self.balancingActive = balancingActive
+        self.faultCode = faultCode
+        self.faultSummary = faultSummary
+        self.protocolLabel = protocolLabel
+        self.deviceModel = deviceModel
+        self.firmwareVersion = firmwareVersion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cellCount = container.lossyDecode(Int.self, forKey: .cellCount)
+        self.cellVoltagesVolts = (container.lossyDecodeArray(Double.self, forKey: .cellVoltagesVolts) ?? []).filter(\.isFinite)
+        self.minCellVolts = container.lossyDecodeFiniteDouble(forKey: .minCellVolts)
+        self.maxCellVolts = container.lossyDecodeFiniteDouble(forKey: .maxCellVolts)
+        self.deltaCellMillivolts = container.lossyDecode(Int.self, forKey: .deltaCellMillivolts)
+        self.remainingCapacityAh = container.lossyDecodeFiniteDouble(forKey: .remainingCapacityAh)
+        self.designCapacityAh = container.lossyDecodeFiniteDouble(forKey: .designCapacityAh)
+        self.cycleCount = container.lossyDecode(Int.self, forKey: .cycleCount)
+        self.sohPercent = container.lossyDecodeFiniteDouble(forKey: .sohPercent)
+        self.cellTemperaturesC = (container.lossyDecodeArray(Double.self, forKey: .cellTemperaturesC) ?? []).filter(\.isFinite)
+        self.mosfetTempC = container.lossyDecodeFiniteDouble(forKey: .mosfetTempC)
+        self.chargeMosfetOn = container.lossyDecode(Bool.self, forKey: .chargeMosfetOn)
+        self.dischargeMosfetOn = container.lossyDecode(Bool.self, forKey: .dischargeMosfetOn)
+        self.balancingActive = container.lossyDecode(Bool.self, forKey: .balancingActive)
+        self.faultCode = container.lossyDecode(UInt64.self, forKey: .faultCode) ?? 0
+        self.faultSummary = container.lossyDecode(String.self, forKey: .faultSummary)
+        self.protocolLabel = container.lossyDecode(String.self, forKey: .protocolLabel)
+        self.deviceModel = container.lossyDecode(String.self, forKey: .deviceModel)
+        self.firmwareVersion = container.lossyDecode(String.self, forKey: .firmwareVersion)
+    }
+
+    public var resolvedCellCount: Int? {
+        if let cellCount, cellCount > 0 { return cellCount }
+        return cellVoltagesVolts.isEmpty ? nil : cellVoltagesVolts.count
+    }
+
+    public var resolvedMinCellVolts: Double? {
+        minCellVolts ?? cellVoltagesVolts.min()
+    }
+
+    public var resolvedMaxCellVolts: Double? {
+        maxCellVolts ?? cellVoltagesVolts.max()
+    }
+
+    public var resolvedDeltaCellMillivolts: Int? {
+        if let deltaCellMillivolts { return deltaCellMillivolts }
+        guard let minV = resolvedMinCellVolts, let maxV = resolvedMaxCellVolts else { return nil }
+        let diffMv = (maxV - minV) * 1000.0
+        guard diffMv.isFinite else { return nil }
+        return max(0, Int(diffMv.rounded()))
+    }
+
+    public var maxCellTemperatureC: Double? {
+        cellTemperaturesC.max()
+    }
+
+    public var hasFault: Bool {
+        if faultCode != 0 { return true }
+        if let summary = faultSummary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return false
+    }
+}
+
 /// Sanitized telemetry observation produced by a single domain plugin or sensor adapter.
 public struct TelemetryObservation: Equatable, Sendable {
     public var origin: TelemetryOrigin
@@ -257,6 +378,7 @@ public struct TelemetryObservation: Equatable, Sendable {
     // Evidence & Diagnostics
     public var powerEvidence: PowerEvidence?
     public var diagnostics: [String: String]
+    public var bmsSummary: BMSTelemetrySummary?
 
     public init(
         origin: TelemetryOrigin,
@@ -290,7 +412,8 @@ public struct TelemetryObservation: Equatable, Sendable {
         vehicleStatusRaw: UInt16? = nil,
         referenceSpeedKmh: Double? = nil,
         powerEvidence: PowerEvidence? = nil,
-        diagnostics: [String: String] = [:]
+        diagnostics: [String: String] = [:],
+        bmsSummary: BMSTelemetrySummary? = nil
     ) {
         self.origin = origin
         self.observedUptime = observedUptime
@@ -324,6 +447,7 @@ public struct TelemetryObservation: Equatable, Sendable {
         self.referenceSpeedKmh = referenceSpeedKmh
         self.powerEvidence = powerEvidence
         self.diagnostics = diagnostics
+        self.bmsSummary = bmsSummary
     }
 }
 
@@ -491,6 +615,7 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
     public var tirePressure: TirePressureReading?
     public var navigation: NavigationHUDState?
     public var weather: WeatherReading?
+    public var bmsSummary: BMSTelemetrySummary?
 
     public init(
         timestamp: Date = Date(),
@@ -547,7 +672,8 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
         vehicleStatusRaw: UInt16? = nil,
         tirePressure: TirePressureReading? = nil,
         navigation: NavigationHUDState? = nil,
-        weather: WeatherReading? = nil
+        weather: WeatherReading? = nil,
+        bmsSummary: BMSTelemetrySummary? = nil
     ) {
         self.timestamp = timestamp
         self.uptime = uptime
@@ -604,6 +730,7 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
         self.tirePressure = tirePressure
         self.navigation = navigation
         self.weather = weather
+        self.bmsSummary = bmsSummary
     }
 
     /// Cardinal direction shorthand (N / NE / E / SE / S / SW / W / NW) or `--` if heading is unavailable.

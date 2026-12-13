@@ -459,4 +459,111 @@ final class BLEWriteQueueTests: XCTestCase {
             ["FFE2", "FFF2"]
         )
     }
+
+    func testBLELinkSessionResolvesDualHandleSameUUIDWithoutOverwritingAndExcludes2A05And2B29() {
+        let profile = BLELinkProfile(
+            slotID: .batteryBMS,
+            pluginID: "plugin.bms.dual_handle",
+            serviceUUIDs: ["FFE0"],
+            notifyCharacteristicUUIDs: ["FFE1"],
+            writeCharacteristicUUIDs: ["FFE1"]
+        )
+
+        // 1. Two distinct CBCharacteristic handles sharing UUID FFE1: [0]=write-only, [1]=notify-only
+        let dualHandlesForward: [BLEGATTCharacteristicDescriptor] = [
+            BLEGATTCharacteristicDescriptor(uuid: "FFE1", canWriteWithoutResponse: true, canNotify: false),
+            BLEGATTCharacteristicDescriptor(uuid: "FFE1", canWrite: false, canNotify: true)
+        ]
+        let forwardPairs = BLELinkSession.resolveServiceEndpoints(
+            serviceUUID: "FFE0",
+            characteristics: dualHandlesForward,
+            profile: profile
+        )
+        XCTAssertEqual(forwardPairs, [BLEGATTChannelEndpointIndices(writeIndex: 0, notifyIndex: 1)])
+
+        // 2. Reversed discovery order: [0]=notify-only, [1]=write-only
+        let dualHandlesReversed: [BLEGATTCharacteristicDescriptor] = [
+            BLEGATTCharacteristicDescriptor(uuid: "FFE1", canWrite: false, canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFE1", canWriteWithResponse: true, canNotify: false)
+        ]
+        let reversedPairs = BLELinkSession.resolveServiceEndpoints(
+            serviceUUID: "FFE0",
+            characteristics: dualHandlesReversed,
+            profile: profile
+        )
+        XCTAssertEqual(reversedPairs, [BLEGATTChannelEndpointIndices(writeIndex: 1, notifyIndex: 0)])
+
+        // 3. Generic fallback must NEVER pick 2A05 (Service Changed) or 2B29 (Client Features)
+        let genericProfile = BLELinkProfile(
+            slotID: .batteryBMS,
+            pluginID: "plugin.bms.generic",
+            serviceUUIDs: ["FFE0"],
+            notifyCharacteristicUUIDs: ["FFE9"],
+            writeCharacteristicUUIDs: ["FFE8"]
+        )
+        let infraOnlyChars: [BLEGATTCharacteristicDescriptor] = [
+            BLEGATTCharacteristicDescriptor(uuid: "2A05", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "2B29", canWriteWithResponse: true)
+        ]
+        XCTAssertTrue(
+            BLELinkSession.resolveServiceEndpoints(
+                serviceUUID: "FFE0",
+                characteristics: infraOnlyChars,
+                profile: genericProfile
+            ).isEmpty
+        )
+
+        let infraPlusRealChars: [BLEGATTCharacteristicDescriptor] = [
+            BLEGATTCharacteristicDescriptor(uuid: "2A05", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "2B29", canWriteWithResponse: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFF4", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFF5", canWriteWithoutResponse: true)
+        ]
+        XCTAssertEqual(
+            BLELinkSession.resolveServiceEndpoints(
+                serviceUUID: "FFE0",
+                characteristics: infraPlusRealChars,
+                profile: genericProfile
+            ),
+            [BLEGATTChannelEndpointIndices(writeIndex: 3, notifyIndex: 2)]
+        )
+
+        // 4. Multi-channel profile resolves primary + additional channel on same service cleanly
+        let multiProfile = BLELinkProfile(
+            slotID: .batteryBMS,
+            pluginID: "plugin.bms.multi",
+            serviceUUIDs: ["FFE0"],
+            notifyCharacteristicUUIDs: ["FFE1"],
+            writeCharacteristicUUIDs: ["FFE1"],
+            additionalChannels: [
+                BLEGATTChannel(serviceUUID: "FFE0", writeCharacteristicUUID: "FFE2", notifyCharacteristicUUID: "FFE1"),
+                BLEGATTChannel(serviceUUID: "FF00", writeCharacteristicUUID: "FF02", notifyCharacteristicUUID: "FF01")
+            ]
+        )
+        let ffe0Chars: [BLEGATTCharacteristicDescriptor] = [
+            BLEGATTCharacteristicDescriptor(uuid: "FFE1", canWriteWithoutResponse: true, canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFE2", canWriteWithoutResponse: true, canNotify: false)
+        ]
+        XCTAssertEqual(
+            BLELinkSession.resolveServiceEndpoints(
+                serviceUUID: "FFE0",
+                characteristics: ffe0Chars,
+                profile: multiProfile
+            ),
+            [
+                BLEGATTChannelEndpointIndices(writeIndex: 0, notifyIndex: 0),
+                BLEGATTChannelEndpointIndices(writeIndex: 1, notifyIndex: 0)
+            ]
+        )
+
+        // 5. selectWriteCharacteristicUUID honors activeChannelWriteUUID when explicit == nil
+        let selected = BLELinkSession.selectWriteCharacteristicUUID(
+            explicit: nil,
+            discoveredMap: ["FFE0": ["FFE1"], "FF00": ["FF01", "FF02"]],
+            writableUUIDs: ["FFE1", "FF02"],
+            preferredWriteUUIDs: ["FFE1", "FF02"],
+            activeChannelWriteUUID: "FF02"
+        )
+        XCTAssertEqual(selected, "FF02")
+    }
 }

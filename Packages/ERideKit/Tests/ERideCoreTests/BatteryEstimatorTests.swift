@@ -224,4 +224,95 @@ final class BatteryEstimatorTests: XCTestCase {
         XCTAssertEqual(res2.snapshot.batteryNominalVoltage, 60.0)
         XCTAssertEqual(res2.snapshot.batteryPercent ?? -1, 50.0, accuracy: 3.0)
     }
+
+    func testHybridEnergyIntegrationRestOCVSnapAndChemistryAwareLowLoadGuard48VTo96V() {
+        // 1. Capacity-scaled internal resistance scales inversely with Ah across 48V–96V × NCM/LFP/LeadAcid
+        let r72Small = VoltageBatteryEstimator.estimatedInternalResistanceOhms(nominalVoltage: 72, chemistry: .ncm, capacityAh: 24)
+        let r72Large = VoltageBatteryEstimator.estimatedInternalResistanceOhms(nominalVoltage: 72, chemistry: .ncm, capacityAh: 48)
+        XCTAssertEqual(r72Small, r72Large * 2.0, accuracy: 0.0001)
+
+        for nominal in [48.0, 60.0, 72.0, 84.0, 96.0] {
+            let rLFP = VoltageBatteryEstimator.estimatedInternalResistanceOhms(nominalVoltage: nominal, chemistry: .lfp, capacityAh: 30)
+            let rNCM = VoltageBatteryEstimator.estimatedInternalResistanceOhms(nominalVoltage: nominal, chemistry: .ncm, capacityAh: 30)
+            let rLead = VoltageBatteryEstimator.estimatedInternalResistanceOhms(nominalVoltage: nominal, chemistry: .leadAcid, capacityAh: 30)
+            XCTAssertGreaterThan(rLFP, 0)
+            XCTAssertGreaterThan(rNCM, rLFP)
+            XCTAssertGreaterThan(rLead, rNCM)
+        }
+
+        // 2. Chemistry-aware 48V–96V auto-platform thresholds
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 55.8, chemistry: .lfp), 48.0)
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 55.8, chemistry: .ncm), 60.0)
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 69.5, chemistry: .lfp), 60.0)
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 69.5, chemistry: .ncm), 72.0)
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 96.0, chemistry: .leadAcid), 96.0)
+        XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 96.0, chemistry: .ncm), 84.0)
+
+        // 3. Hybrid energy integration (94% discharge / 80% regen) + low-load platform guard + settled rest OCV snap
+        var est = VoltageBatteryEstimator()
+        let start = est.estimate(
+            voltage: 76.8,
+            currentAmps: 0.0,
+            platform: .auto,
+            chemistry: .ncm,
+            capacityAh: 40.0,
+            whPerKm: 30.0,
+            uptime: 100.0
+        )
+        XCTAssertEqual(start.nominalVoltage, 72.0)
+        XCTAssertEqual(start.percent, 70.0, accuracy: 0.5)
+
+        // 10s of heavy 3000W discharge with severe terminal sag -> platform MUST stay locked 72V & SOC must stay smooth
+        var t = 100.0
+        var last = start
+        for _ in 0..<10 {
+            t += 1.0
+            last = est.estimate(
+                voltage: 68.0,
+                currentAmps: 44.0,
+                platform: .auto,
+                chemistry: .ncm,
+                capacityAh: 40.0,
+                whPerKm: 30.0,
+                uptime: t
+            )
+            XCTAssertEqual(last.nominalVoltage, 72.0, "Heavy load sag must never unlock platform")
+        }
+        // Expected chemical drop over 10s at ~3000W on 2880Wh pack: ~(3000/0.94)*(10/3600)/2880*100 ≈ 0.31% + gentle load anchor
+        XCTAssertLessThan(last.percent, start.percent)
+        XCTAssertGreaterThan(last.percent, 60.0, "Hybrid integrator must resist sudden sag-induced SOC collapse")
+
+        // 10s of regenerative braking (-25A, terminal voltage elevated above OCV by I*R_int) -> SOC recovers upward (80% efficiency)
+        let afterDischargeSoc = last.percent
+        for _ in 0..<10 {
+            t += 1.0
+            last = est.estimate(
+                voltage: 79.0,
+                currentAmps: -25.0,
+                platform: .auto,
+                chemistry: .ncm,
+                capacityAh: 40.0,
+                whPerKm: 30.0,
+                uptime: t
+            )
+        }
+        XCTAssertGreaterThan(last.percent, afterDischargeSoc, "Regenerative braking must recover SOC")
+
+        // Settled rest after external charging (83.6V = 100% OCV, |P| < 80W for >= 4s) -> fast upward snap (tau = 2.5s)
+        let preChargeSoc = last.percent
+        for _ in 0..<12 {
+            t += 1.0
+            last = est.estimate(
+                voltage: 83.6,
+                currentAmps: 0.0,
+                platform: .auto,
+                chemistry: .ncm,
+                capacityAh: 40.0,
+                whPerKm: 30.0,
+                uptime: t
+            )
+        }
+        XCTAssertGreaterThan(last.percent, preChargeSoc + 15.0, "Settled rest OCV must snap upward rapidly after charging")
+        XCTAssertGreaterThan(last.percent, 85.0)
+    }
 }

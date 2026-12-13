@@ -69,6 +69,36 @@ public struct BLEPreSubscribeWrite: Equatable, Sendable {
     }
 }
 
+/// Canonical uppercase key for UUID deduplication (maps 128-bit Bluetooth Base UUID to 16-bit short form).
+fileprivate func canonicalBLEUUIDKey(_ raw: String) -> String {
+    let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    if upper.count == 36,
+       upper.hasPrefix("0000"),
+       upper.hasSuffix("-0000-1000-8000-00805F9B34FB") {
+        let start = upper.index(upper.startIndex, offsetBy: 4)
+        let end = upper.index(start, offsetBy: 4)
+        return String(upper[start..<end])
+    }
+    return upper
+}
+
+/// Explicit GATT channel pairing a service UUID with its write and notify characteristic UUIDs.
+public struct BLEGATTChannel: Equatable, Hashable, Codable, Sendable {
+    public var serviceUUID: String
+    public var writeCharacteristicUUID: String
+    public var notifyCharacteristicUUID: String
+
+    public init(
+        serviceUUID: String,
+        writeCharacteristicUUID: String,
+        notifyCharacteristicUUID: String
+    ) {
+        self.serviceUUID = serviceUUID
+        self.writeCharacteristicUUID = writeCharacteristicUUID
+        self.notifyCharacteristicUUID = notifyCharacteristicUUID
+    }
+}
+
 /// Declarative GATT profile describing a plugin's expected services and characteristics.
 public struct BLELinkProfile: Equatable, Sendable {
     public var slotID: BLESlotID
@@ -84,6 +114,28 @@ public struct BLELinkProfile: Equatable, Sendable {
     public var gattSettleDelaySeconds: TimeInterval
     public var requiresUnfilteredForegroundScan: Bool
     public var silentWriteFlipTimeoutSeconds: TimeInterval
+    public var additionalChannels: [BLEGATTChannel]
+
+    /// Deduplicated union of primary `serviceUUIDs` and `additionalChannels.map(\.serviceUUID)`.
+    public var allCandidateServiceUUIDs: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        func appendUnique(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let key = canonicalBLEUUIDKey(trimmed)
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        for uuid in serviceUUIDs {
+            appendUnique(uuid)
+        }
+        for channel in additionalChannels {
+            appendUnique(channel.serviceUUID)
+        }
+        return result
+    }
 
     public init(
         slotID: BLESlotID,
@@ -98,7 +150,8 @@ public struct BLELinkProfile: Equatable, Sendable {
         isAlwaysPowered: Bool = false,
         gattSettleDelaySeconds: TimeInterval = 0,
         requiresUnfilteredForegroundScan: Bool = false,
-        silentWriteFlipTimeoutSeconds: TimeInterval = 2.5
+        silentWriteFlipTimeoutSeconds: TimeInterval = 2.5,
+        additionalChannels: [BLEGATTChannel] = []
     ) {
         self.slotID = slotID
         self.pluginID = pluginID
@@ -113,6 +166,7 @@ public struct BLELinkProfile: Equatable, Sendable {
         self.gattSettleDelaySeconds = gattSettleDelaySeconds
         self.requiresUnfilteredForegroundScan = requiresUnfilteredForegroundScan
         self.silentWriteFlipTimeoutSeconds = silentWriteFlipTimeoutSeconds
+        self.additionalChannels = additionalChannels
     }
 }
 
@@ -189,11 +243,13 @@ public protocol BLELinkSessionProtocol: AnyObject, Sendable {
     var connectedPeripheralID: UUID? { get }
     var connectedPeripheralName: String? { get }
     var discoveredCharacteristics: [String: [String]] { get }
+    var activeServiceUUID: String? { get }
 
     var onStateChanged: (@Sendable (BLELinkSessionState) -> Void)? { get set }
     var onCharacteristicsDiscovered: (@Sendable ([String: [String]]) -> Void)? { get set }
     var onValueReceived: (@Sendable (_ characteristicUUID: String, _ data: Data) -> Void)? { get set }
     var onWriteFailure: (@Sendable (_ characteristicUUID: String, _ errorMessage: String) -> Void)? { get set }
+    var onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)? { get set }
     var onLog: (@Sendable (String) -> Void)? { get set }
 
     func connect(peripheralID: UUID) async throws
@@ -202,9 +258,17 @@ public protocol BLELinkSessionProtocol: AnyObject, Sendable {
     func write(_ data: Data, auditFrame: Data?, to characteristicUUID: String?) throws
     func readValue(characteristicUUID: String)
     func setNotifyEnabled(_ enabled: Bool, characteristicUUID: String)
+    func tryNextChannel() -> Bool
 }
 
 public extension BLELinkSessionProtocol {
+    var activeServiceUUID: String? { nil }
+
+    var onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)? {
+        get { nil }
+        set { _ = newValue }
+    }
+
     func connect(peripheralID: UUID, mode: BLELinkConnectMode) async throws {
         _ = mode
         try await connect(peripheralID: peripheralID)
@@ -212,6 +276,10 @@ public extension BLELinkSessionProtocol {
 
     func write(_ data: Data, to characteristicUUID: String? = nil) throws {
         try write(data, auditFrame: nil, to: characteristicUUID)
+    }
+
+    func tryNextChannel() -> Bool {
+        false
     }
 }
 
@@ -366,11 +434,15 @@ public protocol SmartBMSDriver: Sendable {
     var linkProfile: BLELinkProfile { get }
     var commandGuard: any CommandGuardPolicy { get }
     var defaultPollIntervalMs: Int { get }
+    var passiveAdvertisementOnly: Bool { get }
 
     func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int
     func configure(profile: VehicleProfile)
+    func linkProfile(forDeviceNameHint nameHint: String) -> BLELinkProfile
+    func onSessionConnected(deviceName: String, activeServiceUUID: String?)
     func initialHandshakeCommands() -> [Data]
     func pollCommand(nowUptime: TimeInterval) -> Data?
+    func pollCommands(nowUptime: TimeInterval) -> [Data]
     func ingestNotification(
         data: Data,
         characteristicUUID: String,
@@ -381,7 +453,35 @@ public protocol SmartBMSDriver: Sendable {
         _ peripheral: BLEDiscoveredPeripheral,
         uptime: TimeInterval
     ) -> TelemetryObservation?
+    func notifyCharacteristicMatches(_ characteristicUUID: String) -> Bool
     func resetSession()
+}
+
+public extension SmartBMSDriver {
+    var passiveAdvertisementOnly: Bool { false }
+
+    func linkProfile(forDeviceNameHint nameHint: String) -> BLELinkProfile {
+        _ = nameHint
+        return linkProfile
+    }
+
+    func onSessionConnected(deviceName: String, activeServiceUUID: String?) {
+        _ = deviceName
+        _ = activeServiceUUID
+    }
+
+    func pollCommands(nowUptime: TimeInterval) -> [Data] {
+        pollCommand(nowUptime: nowUptime).map { [$0] } ?? []
+    }
+
+    func notifyCharacteristicMatches(_ characteristicUUID: String) -> Bool {
+        let candidate = canonicalBLEUUIDKey(characteristicUUID)
+        guard !candidate.isEmpty else { return true }
+        let expected = linkProfile.notifyCharacteristicUUIDs
+            + linkProfile.additionalChannels.map(\.notifyCharacteristicUUID)
+        if expected.isEmpty { return true }
+        return expected.contains { canonicalBLEUUIDKey($0) == candidate }
+    }
 }
 
 // MARK: - Display Output Port (Slot 2, Pure Foundation)

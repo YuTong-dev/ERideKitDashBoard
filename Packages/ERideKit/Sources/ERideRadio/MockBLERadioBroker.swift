@@ -386,12 +386,22 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
     private weak var broker: MockBLERadioBroker?
     private let lock = NSLock()
 
+    private struct MockChannel {
+        let serviceUUID: String
+        let writeUUID: String?
+        let notifyUUID: String
+    }
+
     private var _state: BLELinkSessionState = .idle
     private var _invalidated: Bool = false
     private var _connectingPeripheralID: UUID?
     private var _connectedPeripheralID: UUID?
     private var _connectedPeripheralName: String?
     private var _discoveredCharacteristics: [String: [String]] = [:]
+    private var _activeServiceUUID: String?
+    private var _activeWriteCharacteristicUUID: String?
+    private var _candidateChannels: [MockChannel] = []
+    private var _activeChannelIndex: Int = 0
     private var _attemptToken: UInt64 = 0
     private var _lastConnectMode: BLELinkConnectMode?
 
@@ -402,6 +412,7 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
     private var _onCharacteristicsDiscovered: (@Sendable ([String: [String]]) -> Void)?
     private var _onValueReceived: (@Sendable (_ characteristicUUID: String, _ data: Data) -> Void)?
     private var _onWriteFailure: (@Sendable (_ characteristicUUID: String, _ errorMessage: String) -> Void)?
+    private var _onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)?
     private var _onLog: (@Sendable (String) -> Void)?
 
     private let stateSubject = CurrentValueSubject<BLELinkSessionState, Never>(.idle)
@@ -522,6 +533,12 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         return _discoveredCharacteristics
     }
 
+    public var activeServiceUUID: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _activeServiceUUID
+    }
+
     public var activeAttemptToken: UInt64 {
         lock.lock()
         defer { lock.unlock() }
@@ -546,6 +563,11 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
     public var onWriteFailure: (@Sendable (_ characteristicUUID: String, _ errorMessage: String) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return _onWriteFailure }
         set { lock.lock(); _onWriteFailure = newValue; lock.unlock() }
+    }
+
+    public var onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onWriteModeFlipped }
+        set { lock.lock(); _onWriteModeFlipped = newValue; lock.unlock() }
     }
 
     public var onLog: (@Sendable (String) -> Void)? {
@@ -728,6 +750,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
         lock.unlock()
@@ -760,6 +786,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
         return (token, _connectError)
@@ -781,6 +811,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
         lock.unlock()
@@ -801,6 +835,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
         let resetToIdle: Bool
@@ -840,6 +878,17 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
             )
         }
 
+        let channels = buildMockChannels(from: effectiveCharacteristics)
+        _candidateChannels = channels
+        _activeChannelIndex = 0
+        if let first = channels.first {
+            _activeServiceUUID = first.serviceUUID
+            _activeWriteCharacteristicUUID = first.writeUUID
+        } else {
+            _activeServiceUUID = effectiveCharacteristics.keys.sorted().first.map(BLERadioUUID.normalize)
+            _activeWriteCharacteristicUUID = nil
+        }
+
         for readUUID in profile.readCharacteristicUUIDs {
             let norm = BLERadioUUID.normalize(readUUID)
             _readRequests.append(norm)
@@ -853,10 +902,15 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
             _sentWriteRequests.append((characteristicUUID: authChar, data: normalizedPayload, auditFrame: normalizedPayload))
         }
 
-        for notifyUUID in profile.notifyCharacteristicUUIDs {
-            let norm = BLERadioUUID.normalize(notifyUUID)
-            _notifyRequests.append((characteristicUUID: norm, enabled: true))
-            _lifecycleEvents.append("setNotify:\(norm):true")
+        if !profile.additionalChannels.isEmpty, let first = channels.first {
+            _notifyRequests.append((characteristicUUID: first.notifyUUID, enabled: true))
+            _lifecycleEvents.append("setNotify:\(first.notifyUUID):true")
+        } else {
+            for notifyUUID in profile.notifyCharacteristicUUIDs {
+                let norm = BLERadioUUID.normalize(notifyUUID)
+                _notifyRequests.append((characteristicUUID: norm, enabled: true))
+                _lifecycleEvents.append("setNotify:\(norm):true")
+            }
         }
 
         if profile.gattSettleDelaySeconds > 0 {
@@ -903,6 +957,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         writeMonitorsByChar.removeAll()
         let resetToIdle: Bool
@@ -935,17 +993,22 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         lock.lock()
         let connected = _state.isConnected
         let discoveredMap = _discoveredCharacteristics
+        let activeWriteUUID = _activeWriteCharacteristicUUID
         lock.unlock()
 
         guard connected else {
-            let label = characteristicUUID ?? profile.writeCharacteristicUUIDs.first ?? "unknown"
+            let label = characteristicUUID ?? activeWriteUUID ?? profile.writeCharacteristicUUIDs.first ?? "unknown"
             emitWriteFailure(characteristicUUID: label, message: "Session is not connected")
             throw BLERadioError.notConnected
         }
 
-        let targetUUID = resolveWriteCharacteristicUUID(explicit: characteristicUUID, discoveredMap: discoveredMap)
+        let targetUUID = resolveWriteCharacteristicUUID(
+            explicit: characteristicUUID,
+            discoveredMap: discoveredMap,
+            activeWriteUUID: activeWriteUUID
+        )
         guard let targetUUID else {
-            let label = characteristicUUID ?? profile.writeCharacteristicUUIDs.first ?? "unspecified"
+            let label = characteristicUUID ?? activeWriteUUID ?? profile.writeCharacteristicUUIDs.first ?? "unspecified"
             emitWriteFailure(characteristicUUID: label, message: "Characteristic \(label) not found")
             throw BLERadioError.characteristicNotFound(label)
         }
@@ -981,6 +1044,33 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _notifyRequests.append((characteristicUUID: norm, enabled: enabled))
         _lifecycleEvents.append("setNotify:\(norm):\(enabled)")
         lock.unlock()
+    }
+
+    public func tryNextChannel() -> Bool {
+        lock.lock()
+        guard !_invalidated,
+              _state.isConnected,
+              _activeChannelIndex + 1 < _candidateChannels.count else {
+            lock.unlock()
+            return false
+        }
+        let previous = _candidateChannels[_activeChannelIndex]
+        _activeChannelIndex += 1
+        let next = _candidateChannels[_activeChannelIndex]
+        _activeServiceUUID = next.serviceUUID
+        _activeWriteCharacteristicUUID = next.writeUUID
+        if previous.notifyUUID != next.notifyUUID {
+            _notifyRequests.append((characteristicUUID: previous.notifyUUID, enabled: false))
+            _lifecycleEvents.append("setNotify:\(previous.notifyUUID):false")
+        }
+        _notifyRequests.append((characteristicUUID: next.notifyUUID, enabled: true))
+        _lifecycleEvents.append("setNotify:\(next.notifyUUID):true")
+        _lifecycleEvents.append("switchChannel:\(next.serviceUUID)")
+        let charsSnapshot = _discoveredCharacteristics
+        lock.unlock()
+
+        emitCharacteristicsDiscovered(charsSnapshot)
+        return true
     }
 
     // MARK: - Simulation & Inspection Hooks
@@ -1074,6 +1164,7 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
 
         if let flipped {
             emitLog("Silent write timeout on \(norm); flipped mode to \(flipped.rawValue)")
+            emitWriteModeFlipped(characteristicUUID: norm, newModeDescription: flipped.rawValue)
         }
         return flipped
     }
@@ -1092,6 +1183,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         lock.unlock()
 
@@ -1110,6 +1205,10 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         _connectedPeripheralID = nil
         _connectedPeripheralName = nil
         _discoveredCharacteristics = [:]
+        _activeServiceUUID = nil
+        _activeWriteCharacteristicUUID = nil
+        _candidateChannels = []
+        _activeChannelIndex = 0
         writeQueue.clear()
         lock.unlock()
 
@@ -1140,18 +1239,82 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         if !primaryChars.isEmpty {
             result[primaryService] = Array(Set(primaryChars)).sorted()
         }
+        for channel in profile.additionalChannels {
+            let svc = BLERadioUUID.normalize(channel.serviceUUID)
+            var existing = result[svc] ?? []
+            for raw in [channel.writeCharacteristicUUID, channel.notifyCharacteristicUUID] where !raw.isEmpty {
+                let norm = BLERadioUUID.normalize(raw)
+                if !existing.contains(norm) {
+                    existing.append(norm)
+                }
+            }
+            if !existing.isEmpty {
+                result[svc] = existing.sorted()
+            }
+        }
         return result
+    }
+
+    private func buildMockChannels(from discovered: [String: [String]]) -> [MockChannel] {
+        var channels: [MockChannel] = []
+        let normalizedMap: [(serviceUUID: String, chars: [String])] = discovered.map { key, values in
+            (BLERadioUUID.normalize(key), values.map(BLERadioUUID.normalize))
+        }
+        func findServiceChars(_ targetService: String) -> (serviceUUID: String, chars: [String])? {
+            normalizedMap.first { BLERadioUUID.matches($0.serviceUUID, targetService) }
+        }
+        func findMatchingChar(_ candidates: [String], in chars: [String]) -> String? {
+            for candidate in candidates where !candidate.isEmpty {
+                if let hit = chars.first(where: { BLERadioUUID.matches($0, candidate) }) {
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        for primaryService in profile.serviceUUIDs {
+            guard let entry = findServiceChars(primaryService) else { continue }
+            if let notify = findMatchingChar(profile.notifyCharacteristicUUIDs, in: entry.chars) {
+                let write = findMatchingChar(profile.writeCharacteristicUUIDs, in: entry.chars)
+                let candidate = MockChannel(serviceUUID: entry.serviceUUID, writeUUID: write, notifyUUID: notify)
+                if !channels.contains(where: {
+                    $0.serviceUUID == candidate.serviceUUID && $0.writeUUID == candidate.writeUUID && $0.notifyUUID == candidate.notifyUUID
+                }) {
+                    channels.append(candidate)
+                }
+            }
+        }
+
+        for extra in profile.additionalChannels {
+            guard let entry = findServiceChars(extra.serviceUUID) else { continue }
+            guard let notify = findMatchingChar([extra.notifyCharacteristicUUID], in: entry.chars) else { continue }
+            let trimmedWrite = extra.writeCharacteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let write = trimmedWrite.isEmpty ? nil : findMatchingChar([trimmedWrite], in: entry.chars)
+            if !trimmedWrite.isEmpty && write == nil { continue }
+            let candidate = MockChannel(serviceUUID: entry.serviceUUID, writeUUID: write, notifyUUID: notify)
+            if !channels.contains(where: {
+                $0.serviceUUID == candidate.serviceUUID && $0.writeUUID == candidate.writeUUID && $0.notifyUUID == candidate.notifyUUID
+            }) {
+                channels.append(candidate)
+            }
+        }
+        return channels
     }
 
     private func resolveWriteCharacteristicUUID(
         explicit: String?,
-        discoveredMap: [String: [String]]
+        discoveredMap: [String: [String]],
+        activeWriteUUID: String?
     ) -> String? {
         let allDiscovered = discoveredMap.values.flatMap { $0 }
         if let explicit {
             return allDiscovered.first(where: { BLERadioUUID.matches($0, explicit) })
         }
-        for preferred in profile.writeCharacteristicUUIDs {
+        if let activeWriteUUID,
+           let match = allDiscovered.first(where: { BLERadioUUID.matches($0, activeWriteUUID) }) {
+            return match
+        }
+        for preferred in profile.writeCharacteristicUUIDs + profile.additionalChannels.map(\.writeCharacteristicUUID) where !preferred.isEmpty {
             if let match = allDiscovered.first(where: { BLERadioUUID.matches($0, preferred) }) {
                 return match
             }
@@ -1207,6 +1370,13 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         let callback = _onWriteFailure
         lock.unlock()
         callback?(characteristicUUID, message)
+    }
+
+    private func emitWriteModeFlipped(characteristicUUID: String, newModeDescription: String) {
+        lock.lock()
+        let callback = _onWriteModeFlipped
+        lock.unlock()
+        callback?(characteristicUUID, newModeDescription)
     }
 
     private func emitLog(_ message: String) {

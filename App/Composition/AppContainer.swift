@@ -809,6 +809,7 @@ final class AppContainer: ObservableObject {
             } else {
                 garageVM.updateBatteryState(.idle)
             }
+            syncBatteryBackgroundStandby()
         } else {
             garageVM.updateBatteryState(.idle)
         }
@@ -1632,6 +1633,7 @@ final class AppContainer: ObservableObject {
         }
 
         refreshEffectiveScreenProfile(startCfg.screenProfile)
+        batteryClient?.setBackgroundStandbyMode(false)
         display.start(config: startCfg)
         renderBox.wakeFrameGate(at: now)
         updateTickLoopCadence()
@@ -1653,6 +1655,7 @@ final class AppContainer: ObservableObject {
             keepAlive.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         logger.log(userInitiated ? "已手动停止投屏（本趟不再自动拉起）" : "已停止仪表投屏", category: "STREAM")
     }
@@ -1763,6 +1766,11 @@ final class AppContainer: ObservableObject {
             || calibrationVM.isCalibrating
             || autoRideController.phase.isActiveSession
             || autoRideController.manualRideActive
+    }
+
+    private func syncBatteryBackgroundStandby() {
+        let shouldStandby = isInBackground && !needsBackgroundKeepAlive
+        batteryClient?.setBackgroundStandbyMode(shouldStandby)
     }
 
     // MARK: - Theme & Global Preferences
@@ -1928,6 +1936,7 @@ final class AppContainer: ObservableObject {
         switch phase {
         case .active:
             isInBackground = false
+            syncBatteryBackgroundStandby()
             renderBox.setPreviewVisible(isDashboardTabSelected || isFullscreenPreviewVisible)
             networkMonitor.refreshNow()
             nudgeAutoConnectSlots()
@@ -1942,6 +1951,7 @@ final class AppContainer: ObservableObject {
             }
         case .background:
             isInBackground = true
+            syncBatteryBackgroundStandby()
             renderBox.setPreviewVisible(false)
             if needsBackgroundKeepAlive {
                 if preferences.keepAliveEnabled && !keepAlive.isRunning {
@@ -2124,8 +2134,8 @@ final class AppContainer: ObservableObject {
                 ?? PluginRegistry.defaultLinkProfile(for: .controller, profile: profileStore.activeProfile)?.serviceUUIDs
                 ?? []
         case .batteryBMS:
-            uuids = batteryClient?.driver.linkProfile.serviceUUIDs
-                ?? PluginRegistry.defaultLinkProfile(for: .batteryBMS, profile: profileStore.activeProfile)?.serviceUUIDs
+            uuids = batteryClient?.driver.linkProfile.allCandidateServiceUUIDs
+                ?? PluginRegistry.defaultLinkProfile(for: .batteryBMS, profile: profileStore.activeProfile)?.allCandidateServiceUUIDs
                 ?? []
         }
         let connected = radioBroker.retrieveSystemConnectedPeripherals(serviceUUIDs: uuids)
