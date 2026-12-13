@@ -971,6 +971,9 @@ public enum FluxRuntime {
                 switch (l, r) {
                 case (.int(let a), .int(let b)):
                     guard b != 0 else { throw FluxVMError.runtimeError(line: line, message: "整数除零错误") }
+                    guard !(a == Int.min && b == -1) else {
+                        throw FluxVMError.runtimeError(line: line, message: "整数除法溢出错误")
+                    }
                     return .int(a / b)
                 case (.double(let a), .double(let b)):
                     return .double(b == 0.0 ? 0.0 : (a / b))
@@ -984,6 +987,7 @@ public enum FluxRuntime {
                 let a = try l.asInt(line: line)
                 let b = try r.asInt(line: line)
                 guard b != 0 else { throw FluxVMError.runtimeError(line: line, message: "取模除零错误") }
+                if a == Int.min && b == -1 { return .int(0) }
                 return .int(a % b)
             case .lt:
                 switch (l, r) {

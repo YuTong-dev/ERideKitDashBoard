@@ -345,4 +345,59 @@ final class RendererSnapshotTests: XCTestCase {
             }
         }
     }
+
+    func testGradientTextCoreTextMemorySafetyStress() throws {
+        let renderer = DashboardRenderer()
+        let richSnap = makeRichSnapshot()
+        let profile = DashScreenProfiles.standard848x480
+
+        // Repeatedly exercise drawGradientText through default & aurora themes (regression for CTRun ARC over-release).
+        for frameIdx in 0..<80 {
+            let signals = RenderSignals(
+                snapshot: richSnap,
+                maxSpeedScale: 80,
+                maxPowerWatts: 3000,
+                keepoutDebug: false,
+                nowUptime: 205.0 + Double(frameIdx) * 0.033
+            )
+            let themeID = frameIdx.isMultiple(of: 2) ? "cockpit" : "aurora"
+            let pb = try XCTUnwrap(renderer.renderPixelBuffer(themeID: themeID, signals: signals, screenProfile: profile))
+            XCTAssertEqual(CVPixelBufferGetWidth(pb), profile.width)
+            XCTAssertEqual(CVPixelBufferGetHeight(pb), profile.height)
+        }
+
+        // Directly exercise multi-run CTLine (mixed CJK + digits + ASCII) through CoreGraphicsDashCanvas.drawGradientText.
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 400,
+            height: 200,
+            bitsPerComponent: 8,
+            bytesPerRow: 400 * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.translateBy(x: 0, y: 200)
+        ctx.scaleBy(x: 1, y: -1)
+        let canvas = CoreGraphicsDashCanvas(ctx: ctx, screen: CanvasScreenProfile.standard5Inch)
+        let colors = [rgba(0, 240, 255, 1), rgba(255, 120, 40, 1)]
+        for i in 0..<100 {
+            canvas.drawGradientText(
+                text: "极速 \(i) km/h BOOST",
+                x: 200,
+                y: 100,
+                size: 36,
+                colors: colors,
+                glowColor: rgba(0, 240, 255, 0.5),
+                skew: 0.12,
+                align: .center,
+                kern: 1.5,
+                horizontal: i.isMultiple(of: 2)
+            )
+        }
+        let img = try XCTUnwrap(ctx.makeImage())
+        XCTAssertEqual(img.width, 400)
+        XCTAssertEqual(img.height, 200)
+    }
 }

@@ -43,26 +43,35 @@ struct RideDetailView: View {
             guard let detail else { return PreparedChartData() }
             let chart = detail.downsampled(maxPoints: 260)
             let gps = detail.gpsSamples
-            let voltages = chart.filter { $0.voltageV > 1.0 }
-            let bats = chart.filter { $0.batteryPercent > 0.1 }
-            let whs = chart.filter { $0.whPerKm > 1.0 }
+            let voltages = chart.filter { $0.voltageV.isFinite && $0.voltageV > 1.0 }
+            let bats = chart.filter { $0.batteryPercent.isFinite && $0.batteryPercent > 0.1 }
+            let whs = chart.filter { $0.whPerKm.isFinite && $0.whPerKm > 1.0 }
 
-            let maxSpd = max(10.0, (chart.map(\.speedKmh).max() ?? record.maxSpeedKmh) * 1.12)
-            let maxP = max(300.0, (chart.map(\.powerWatts).max() ?? record.peakPowerWatts) * 1.12)
-            let minP = min(0.0, (chart.map(\.powerWatts).min() ?? -record.peakRegenWatts) * 1.15)
+            let finiteSpeeds = chart.map(\.speedKmh).filter(\.isFinite)
+            let recMaxSpd = record.maxSpeedKmh.isFinite ? record.maxSpeedKmh : 0.0
+            let maxSpd = max(10.0, (finiteSpeeds.max() ?? recMaxSpd) * 1.12)
+
+            let finitePowers = chart.map(\.powerWatts).filter(\.isFinite)
+            let recPeakP = record.peakPowerWatts.isFinite ? record.peakPowerWatts : 0.0
+            let recPeakRegen = record.peakRegenWatts.isFinite ? record.peakRegenWatts : 0.0
+            let maxP = max(300.0, (finitePowers.max() ?? recPeakP) * 1.12)
+            let minP = min(0.0, (finitePowers.min() ?? -recPeakRegen) * 1.15)
 
             let minV = voltages.map(\.voltageV).min() ?? 40.0
-            let maxV = voltages.map(\.voltageV).max() ?? 56.0
+            let maxV = max(minV, voltages.map(\.voltageV).max() ?? 56.0)
             let vPad = max(1.0, (maxV - minV) * 0.18)
 
-            let startB = bats.first?.batteryPercent ?? record.startBatteryPercent ?? 0
-            let endB = bats.last?.batteryPercent ?? record.endBatteryPercent ?? 0
-            let minB = max(0, (bats.map(\.batteryPercent).min() ?? 0) - 5)
+            let rawStartB = bats.first?.batteryPercent ?? record.startBatteryPercent ?? 0
+            let rawEndB = bats.last?.batteryPercent ?? record.endBatteryPercent ?? 0
+            let startB = rawStartB.isFinite ? rawStartB : 0
+            let endB = rawEndB.isFinite ? rawEndB : 0
+            let minB = max(0, min(90, (bats.map(\.batteryPercent).min() ?? 0) - 5))
             let maxB = min(100, (bats.map(\.batteryPercent).max() ?? 100) + 5)
             let batDomainHi = max(minB + 10, maxB)
 
             let minE = max(0, (whs.map(\.whPerKm).min() ?? 10) - 4)
-            let maxE = (whs.map(\.whPerKm).max() ?? 40) + 4
+            let rawMaxE = (whs.map(\.whPerKm).max() ?? 40) + 4
+            let maxE = max(minE + 4, rawMaxE)
 
             return PreparedChartData(
                 chartSamples: chart,
@@ -793,9 +802,13 @@ private struct RideRouteMapView: UIViewRepresentable {
         map.removeAnnotations(existingNonCursor)
 
         let coords: [(coord: CLLocationCoordinate2D, speed: Double)] = samples.compactMap { s in
-            guard let wgs = s.coordinateWGS84 else { return nil }
+            guard let wgs = s.coordinateWGS84,
+                  wgs.latitude.isFinite, wgs.longitude.isFinite else { return nil }
             let gcj = CoordinateTransform.wgs84ToGCJ02(wgs)
-            return (CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude), s.speedKmh)
+            let coord = CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
+            guard CLLocationCoordinate2DIsValid(coord) else { return nil }
+            let speed = s.speedKmh.isFinite ? s.speedKmh : 0
+            return (coord, speed)
         }
         guard coords.count >= 2 else { return }
 
@@ -837,13 +850,30 @@ private struct RideRouteMapView: UIViewRepresentable {
     }
 
     private func fitRoute(on map: MKMapView, coordinator: Coordinator, animated: Bool) {
-        guard !coordinator.routeBoundingRect.isNull else { return }
+        var rect = coordinator.routeBoundingRect
+        guard !rect.isNull,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite else { return }
+        let minSpan: Double = 600.0
+        if rect.size.width < minSpan || rect.size.height < minSpan {
+            let expandW = max(0.0, (minSpan - rect.size.width) * 0.5)
+            let expandH = max(0.0, (minSpan - rect.size.height) * 0.5)
+            rect = MKMapRect(
+                x: rect.origin.x - expandW,
+                y: rect.origin.y - expandH,
+                width: rect.size.width + expandW * 2.0,
+                height: rect.size.height + expandH * 2.0
+            ).intersection(.world)
+        }
+        guard !rect.isNull, rect.size.width > 0, rect.size.height > 0 else { return }
         let padding = UIEdgeInsets(top: 34, left: 34, bottom: 34, right: 34)
-        map.setVisibleMapRect(coordinator.routeBoundingRect, edgePadding: padding, animated: animated)
+        map.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
     }
 
     private func updateCursorAnnotation(on map: MKMapView, coordinator: Coordinator) {
-        guard let sel = selectedSample, let wgs = sel.coordinateWGS84 else {
+        guard let sel = selectedSample,
+              let wgs = sel.coordinateWGS84,
+              wgs.latitude.isFinite, wgs.longitude.isFinite else {
             if let existing = coordinator.cursorAnnotation {
                 map.removeAnnotation(existing)
                 coordinator.cursorAnnotation = nil
@@ -852,6 +882,7 @@ private struct RideRouteMapView: UIViewRepresentable {
         }
         let gcj = CoordinateTransform.wgs84ToGCJ02(wgs)
         let coord = CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
+        guard CLLocationCoordinate2DIsValid(coord) else { return }
         if let existing = coordinator.cursorAnnotation {
             existing.coordinate = coord
         } else {

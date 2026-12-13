@@ -60,6 +60,9 @@ private let h264CompressionCallback: VTCompressionOutputCallback = { reference, 
             throw H264EncoderError.missingBlockBuffer
         }
         let length = CMBlockBufferGetDataLength(blockBuffer)
+        guard length > 0 else {
+            throw H264EncoderError.missingBlockBuffer
+        }
         var avcc = Data(count: length)
         let copyStatus = avcc.withUnsafeMutableBytes { bytes in
             guard let destination = bytes.baseAddress else { return kCMBlockBufferBadCustomBlockSourceErr }
@@ -115,6 +118,7 @@ private let h264CompressionCallback: VTCompressionOutputCallback = { reference, 
 }
 
 public final class NinebotH264Encoder: @unchecked Sendable {
+    private let sessionLock = NSLock()
     private var session: VTCompressionSession?
     private let callbackBox = H264CallbackBox()
     private let fps: Int
@@ -134,8 +138,7 @@ public final class NinebotH264Encoder: @unchecked Sendable {
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey: width,
             kCVPixelBufferHeightKey: height,
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-            kCVPixelBufferMetalCompatibilityKey: true
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
         ]
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
@@ -150,12 +153,18 @@ public final class NinebotH264Encoder: @unchecked Sendable {
             refcon: Unmanaged.passUnretained(callbackBox).toOpaque(),
             compressionSessionOut: &created
         )
-        guard status == noErr, let created else { throw H264EncoderError.create(status) }
+        guard status == noErr, let created else {
+            callbackBox.handler = nil
+            throw H264EncoderError.create(status)
+        }
         session = created
         do {
             try configure(created, bitrate: bitrate, profileLevel: profileLevel)
         } catch {
-            VTCompressionSessionInvalidate(created)
+            callbackBox.handler = nil
+            withExtendedLifetime(callbackBox) {
+                VTCompressionSessionInvalidate(created)
+            }
             session = nil
             throw error
         }
@@ -180,33 +189,41 @@ public final class NinebotH264Encoder: @unchecked Sendable {
     deinit { invalidate() }
 
     public func encode(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime, forceKeyframe: Bool) throws {
-        guard let session else { throw H264EncoderError.invalidated }
-        var flags = VTEncodeInfoFlags()
-        let properties: CFDictionary? = forceKeyframe
-            ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
-            : nil
-        let status = VTCompressionSessionEncodeFrame(
-            session,
-            imageBuffer: pixelBuffer,
-            presentationTimeStamp: presentationTime,
-            duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
-            frameProperties: properties,
-            sourceFrameRefcon: nil,
-            infoFlagsOut: &flags
-        )
-        guard status == noErr else { throw H264EncoderError.encode(status) }
+        try sessionLock.withLock {
+            guard let session else { throw H264EncoderError.invalidated }
+            var flags = VTEncodeInfoFlags()
+            let properties: CFDictionary? = forceKeyframe
+                ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+                : nil
+            let status = VTCompressionSessionEncodeFrame(
+                session,
+                imageBuffer: pixelBuffer,
+                presentationTimeStamp: presentationTime,
+                duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+                frameProperties: properties,
+                sourceFrameRefcon: nil,
+                infoFlagsOut: &flags
+            )
+            guard status == noErr else { throw H264EncoderError.encode(status) }
+        }
     }
 
     public func complete() {
-        guard let session else { return }
-        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        sessionLock.withLock {
+            guard let session else { return }
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        }
     }
 
     public func invalidate() {
-        guard let session else { return }
-        VTCompressionSessionInvalidate(session)
-        self.session = nil
         callbackBox.handler = nil
+        sessionLock.withLock {
+            guard let active = session else { return }
+            session = nil
+            withExtendedLifetime(callbackBox) {
+                VTCompressionSessionInvalidate(active)
+            }
+        }
     }
 
     private func set(_ key: CFString, value: CFTypeRef) throws {

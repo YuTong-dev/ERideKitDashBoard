@@ -605,4 +605,75 @@ final class FluxVMAndSecurityTests: XCTestCase {
             }
         }
     }
+
+    func testDuplicateStructFieldAndIntMinDivisionOverflowDoNotTrap() throws {
+        // 1. Duplicate stored field in a struct with computed property must fail compilation cleanly (no Dictionary fatalError).
+        let dupStructSrc = """
+        struct BadStruct {
+            var x: Int = 1
+            var x: Int = 2
+            var doubled: Int { x + x }
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let b = BadStruct()
+            let _ = b.doubled
+        }
+        """
+        XCTAssertThrowsError(try FluxCompiler.compile(source: dupStructSrc, entryName: "drawTheme")) { err in
+            guard case FluxVMError.compileError = err else {
+                XCTFail("Expected FluxVMError.compileError, got \(err)")
+                return
+            }
+        }
+
+        // 2. Int.min / -1 must return FluxVMError.runtimeError cleanly instead of trapping.
+        let intMinDivSrc = """
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let minVal = (0 - 9223372036854775807) - 1
+            let negOne = 0 - 1
+            let _ = minVal / negOne
+        }
+        """
+        let divProg = try FluxCompiler.compile(source: intMinDivSrc, entryName: "drawTheme")
+        let divInst = try FluxRuntime.instantiate(program: divProg)
+        let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 10.0), nowUptime: 1.0))
+        let divErr = FluxRuntime.renderTheme(
+            instance: divInst,
+            installId: "hot.test.intmindiv",
+            canvas: RecordingDashCanvas(),
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        let unwrappedDivErr = try XCTUnwrap(divErr)
+        guard case .runtimeError = unwrappedDivErr else {
+            XCTFail("Expected FluxVMError.runtimeError for Int.min / -1, got \(unwrappedDivErr)")
+            return
+        }
+
+        // 3. Int.min % -1 must evaluate cleanly to 0 without trapping.
+        let intMinModSrc = """
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let minVal = (0 - 9223372036854775807) - 1
+            let negOne = 0 - 1
+            let rem = minVal % negOne
+            if rem == 0 {
+                canvas.drawText(text: "MOD_ZERO_OK", x: 10.0, y: 10.0, size: 12.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+            }
+        }
+        """
+        let modProg = try FluxCompiler.compile(source: intMinModSrc, entryName: "drawTheme")
+        let modInst = try FluxRuntime.instantiate(program: modProg)
+        let modCanvas = RecordingDashCanvas()
+        let modErr = FluxRuntime.renderTheme(
+            instance: modInst,
+            installId: "hot.test.intminmod",
+            canvas: modCanvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNil(modErr)
+        XCTAssertTrue(modCanvas.drawnTexts.contains("MOD_ZERO_OK"))
+    }
 }

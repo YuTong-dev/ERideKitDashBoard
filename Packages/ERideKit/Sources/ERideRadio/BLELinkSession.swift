@@ -126,6 +126,31 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         super.init()
     }
 
+    deinit {
+        lock.lock()
+        _invalidated = true
+        let pending = connectContinuation
+        connectContinuation = nil
+        let continuations = Array(stateContinuations.values)
+        stateContinuations.removeAll()
+        lock.unlock()
+
+        pending?.resume(throwing: BLERadioError.cancelled)
+        for cont in continuations {
+            cont.finish()
+        }
+
+        connectTimeoutWorkItem?.cancel()
+        authTimeoutWorkItem?.cancel()
+        postAuthDelayWorkItem?.cancel()
+        notifyTimeoutWorkItem?.cancel()
+        settleWorkItem?.cancel()
+        for work in silentFlipWorkItemsByChar.values {
+            work.cancel()
+        }
+        activePeripheral?.delegate = nil
+    }
+
     // MARK: - BLELinkSessionProtocol Properties
 
     public var state: BLELinkSessionState {

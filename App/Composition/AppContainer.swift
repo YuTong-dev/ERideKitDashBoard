@@ -90,6 +90,7 @@ final class AppContainer: ObservableObject {
         var targetFPS: Int = 15
         var idleFrameGateEnabled: Bool = true
         var previewVisible: Bool = true
+        var appInBackground: Bool = false
         var fullscreenVisible: Bool = false
         var fullscreenScreenProfile: DashScreenProfile?
         var httpPreviewActive: Bool = false
@@ -110,6 +111,7 @@ final class AppContainer: ObservableObject {
             let targetFPS: Int
             let idleFrameGateEnabled: Bool
             let previewVisible: Bool
+            let appInBackground: Bool
             let fullscreenVisible: Bool
             let fullscreenScreenProfile: DashScreenProfile?
             let httpPreviewActive: Bool
@@ -210,6 +212,7 @@ final class AppContainer: ObservableObject {
                     targetFPS: targetFPS,
                     idleFrameGateEnabled: idleFrameGateEnabled,
                     previewVisible: previewVisible,
+                    appInBackground: appInBackground,
                     fullscreenVisible: fullscreenVisible,
                     fullscreenScreenProfile: fullscreenScreenProfile,
                     httpPreviewActive: httpPreviewActive,
@@ -231,6 +234,12 @@ final class AppContainer: ObservableObject {
         func setPreviewVisible(_ visible: Bool) {
             lock.withLock {
                 previewVisible = visible
+            }
+        }
+
+        func setAppInBackground(_ inBackground: Bool) {
+            lock.withLock {
+                appInBackground = inBackground
             }
         }
 
@@ -1124,16 +1133,18 @@ final class AppContainer: ObservableObject {
             }
         }
         display.onPullFrameRequested = { [weak display] in
-            guard let display else { return nil }
-            let state = box.snapshotState()
-            guard state.displayOutput === display else { return nil }
-            var signals = state.signals
-            signals.nowUptime = ProcessInfo.processInfo.systemUptime
-            return dashRenderer.renderFrame(
-                themeID: state.themeID,
-                signals: signals,
-                screenProfile: state.screenProfile
-            )
+            autoreleasepool { () -> DisplayFrame? in
+                guard let display else { return nil }
+                let state = box.snapshotState()
+                guard state.displayOutput === display else { return nil }
+                var signals = state.signals
+                signals.nowUptime = ProcessInfo.processInfo.systemUptime
+                return dashRenderer.renderFrame(
+                    themeID: state.themeID,
+                    signals: signals,
+                    screenProfile: state.screenProfile
+                )
+            }
         }
         display.onLog = { [weak self] msg in
             self?.logger.log(msg, category: "STREAM")
@@ -1546,86 +1557,88 @@ final class AppContainer: ObservableObject {
                 }
             }
 
-            let state = box.snapshotState()
-            let isPushMode: Bool = {
-                if case .pushDriven = state.deliveryMode { return true }
-                return false
-            }()
-            let needStream = isPushMode && state.displayAcceptsFrames && state.displayOutput != nil
-            let needHTTP = state.httpPreviewActive && state.hasHTTPViewers
-            let needFullscreen = state.fullscreenVisible && state.fullscreenScreenProfile != nil
-            let needPreview = state.previewVisible
-            guard needStream || needHTTP || needPreview || needFullscreen else { return }
+            autoreleasepool {
+                let state = box.snapshotState()
+                let isPushMode: Bool = {
+                    if case .pushDriven = state.deliveryMode { return true }
+                    return false
+                }()
+                let needStream = isPushMode && state.displayAcceptsFrames && state.displayOutput != nil
+                let needHTTP = state.httpPreviewActive && state.hasHTTPViewers
+                let needFullscreen = !state.appInBackground && state.fullscreenVisible && state.fullscreenScreenProfile != nil
+                let needPreview = !state.appInBackground && state.previewVisible
+                guard needStream || needHTTP || needPreview || needFullscreen else { return }
 
-            let now = ProcessInfo.processInfo.systemUptime
-            let themeDesc = dashRenderer.hotThemeDelegate?.descriptor(forInstallID: state.themeID)
-                ?? ThemeRegistry.resolvedDescriptor(forID: state.themeID)
+                let now = ProcessInfo.processInfo.systemUptime
+                let themeDesc = dashRenderer.hotThemeDelegate?.descriptor(forInstallID: state.themeID)
+                    ?? ThemeRegistry.resolvedDescriptor(forID: state.themeID)
 
-            let desiredFPS: Int
-            if needStream {
-                desiredFPS = max(1, min(state.screenProfile.maxFps, state.targetFPS))
-            } else if needFullscreen {
-                desiredFPS = ((state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated) ? 30 : 8
-            } else if (state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated {
-                desiredFPS = 15
-            } else {
-                desiredFPS = 4
-            }
+                let desiredFPS: Int
+                if needStream {
+                    desiredFPS = max(1, min(state.screenProfile.maxFps, state.targetFPS))
+                } else if needFullscreen {
+                    desiredFPS = ((state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated) ? 30 : 8
+                } else if (state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated {
+                    desiredFPS = 15
+                } else {
+                    desiredFPS = 4
+                }
 
-            let effectiveIdleGate = needStream ? state.idleFrameGateEnabled : true
-            guard box.shouldRenderFrame(
-                at: now,
-                effectiveFPS: desiredFPS,
-                idleGateEnabled: effectiveIdleGate,
-                speedKmh: state.signals.snapshot.speedKmh,
-                powerWatts: state.signals.snapshot.powerWatts,
-                themeHasAmbientAnimation: themeDesc.hasAmbientAnimation
-            ) else { return }
+                let effectiveIdleGate = needStream ? state.idleFrameGateEnabled : true
+                guard box.shouldRenderFrame(
+                    at: now,
+                    effectiveFPS: desiredFPS,
+                    idleGateEnabled: effectiveIdleGate,
+                    speedKmh: state.signals.snapshot.speedKmh,
+                    powerWatts: state.signals.snapshot.powerWatts,
+                    themeHasAmbientAnimation: themeDesc.hasAmbientAnimation
+                ) else { return }
 
-            var signals = state.signals
-            signals.nowUptime = now
+                var signals = state.signals
+                signals.nowUptime = now
 
-            if needStream || needHTTP || (needPreview && !needFullscreen) {
-                let capturePreview = (needPreview && !needFullscreen) || state.httpPreviewActive
-                if let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
-                    themeID: state.themeID,
-                    signals: signals,
-                    screenProfile: state.screenProfile,
-                    capturePreviewImage: capturePreview
-                ) {
-                    if needStream, let display = state.displayOutput {
-                        let frame = DashboardRenderer.wrapPixelBuffer(rendered.pixelBuffer, timestampUptime: now)
-                        display.submitFrame(frame)
-                    }
-                    if let cgImg = rendered.previewImage {
-                        if needPreview && !needFullscreen && box.tryBeginPreviewDispatch() {
-                            Task { @MainActor in
-                                tVM.updatePreviewImage(cgImg)
-                                box.finishPreviewDispatch()
-                            }
+                if needStream || needHTTP || (needPreview && !needFullscreen) {
+                    let capturePreview = (needPreview && !needFullscreen) || state.httpPreviewActive
+                    if let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
+                        themeID: state.themeID,
+                        signals: signals,
+                        screenProfile: state.screenProfile,
+                        capturePreviewImage: capturePreview
+                    ) {
+                        if needStream, let display = state.displayOutput {
+                            let frame = DashboardRenderer.wrapPixelBuffer(rendered.pixelBuffer, timestampUptime: now)
+                            display.submitFrame(frame)
                         }
-                        if state.httpPreviewActive && box.shouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers) {
-                            if let jpeg = DashboardRenderer.encodeJPEG(cgImg, quality: 0.78) {
-                                server.updateFrameJPEG(jpeg)
+                        if let cgImg = rendered.previewImage {
+                            if needPreview && !needFullscreen && box.tryBeginPreviewDispatch() {
+                                Task { @MainActor in
+                                    tVM.updatePreviewImage(cgImg)
+                                    box.finishPreviewDispatch()
+                                }
+                            }
+                            if state.httpPreviewActive && box.shouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers) {
+                                if let jpeg = DashboardRenderer.encodeJPEG(cgImg, quality: 0.78) {
+                                    server.updateFrameJPEG(jpeg)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if needFullscreen, let fsProfile = state.fullscreenScreenProfile, box.tryBeginFullscreenDispatch() {
-                if let fsImg = dashRenderer.renderCGImage(
-                    themeID: state.themeID,
-                    signals: signals,
-                    screenProfile: fsProfile,
-                    surface: fsSurface
-                ) {
-                    Task { @MainActor in
-                        tVM.updateFullscreenImage(fsImg)
+                if needFullscreen, let fsProfile = state.fullscreenScreenProfile, box.tryBeginFullscreenDispatch() {
+                    if let fsImg = dashRenderer.renderCGImage(
+                        themeID: state.themeID,
+                        signals: signals,
+                        screenProfile: fsProfile,
+                        surface: fsSurface
+                    ) {
+                        Task { @MainActor in
+                            tVM.updateFullscreenImage(fsImg)
+                            box.finishFullscreenDispatch()
+                        }
+                    } else {
                         box.finishFullscreenDispatch()
                     }
-                } else {
-                    box.finishFullscreenDispatch()
                 }
             }
         }
@@ -2429,6 +2442,7 @@ final class AppContainer: ObservableObject {
             isInBackground = false
             syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
+            renderBox.setAppInBackground(false)
             renderBox.setPreviewVisible(isDashboardTabSelected || isFullscreenPreviewVisible)
             networkMonitor.refreshNow()
             nudgeAutoConnectSlots()
@@ -2445,7 +2459,9 @@ final class AppContainer: ObservableObject {
             isInBackground = true
             syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
+            renderBox.setAppInBackground(true)
             renderBox.setPreviewVisible(false)
+            renderer.releaseOversizedPixelBufferPools()
             if needsBackgroundKeepAlive {
                 if preferences.keepAliveEnabled && !keepAlive.isRunning {
                     _ = keepAlive.start()

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import CoreMedia
 import CoreVideo
 import Darwin
 import ERideDomain
@@ -1404,5 +1405,65 @@ final class PluginDisplayZeehoTests: XCTestCase {
         XCTAssertEqual(plugin.configuredScreenProfile.id, ZeehoScreenProfiles.compact480x272.id)
         XCTAssertEqual(plugin.currentScreenProfile.width, 480)
         XCTAssertEqual(plugin.currentScreenProfile.height, 272)
+    }
+
+    func testPureCPUJPEGEncodingAspectFitScalingAndH264InvalidateSafety() throws {
+        let videoEncoder = ZeehoVideoEncoder()
+        let srcW = 64
+        let srcH = 48
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            for x in 0..<srcW {
+                rgba.append(UInt8((x * 3) & 0xFF))
+                rgba.append(0x90)
+                rgba.append(UInt8((y * 5) & 0xFF))
+                rgba.append(0xFF)
+            }
+        }
+        let sliced = (Data([0x11, 0x22]) + Data(rgba)).dropFirst(2)
+        XCTAssertNotEqual(sliced.startIndex, 0)
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 2.0,
+            pixelData: sliced
+        )
+
+        let encoded = try XCTUnwrap(videoEncoder.encode(
+            frame: frame,
+            targetWidth: 320,
+            targetHeight: 180,
+            fps: 15,
+            bitrateBps: 800_000,
+            preferJPEG: true,
+            forceKeyframe: true,
+            nowUptime: 2.0
+        ))
+        XCTAssertEqual(encoded.codec, .jpeg)
+        let jpegBytes = [UInt8](encoded.data)
+        XCTAssertGreaterThan(jpegBytes.count, 32)
+        XCTAssertEqual(jpegBytes[0], 0xFF)
+        XCTAssertEqual(jpegBytes[1], 0xD8)
+        XCTAssertEqual(jpegBytes[jpegBytes.count - 2], 0xFF)
+        XCTAssertEqual(jpegBytes[jpegBytes.count - 1], 0xD9)
+
+        let pb = try XCTUnwrap(ZeehoVideoEncoder.extractPixelBuffer(from: frame))
+        let scaled = try videoEncoder.scaleIfNeeded(pb, width: 320, height: 180)
+        XCTAssertEqual(CVPixelBufferGetWidth(scaled), 320)
+        XCTAssertEqual(CVPixelBufferGetHeight(scaled), 180)
+
+        let h264 = try ZeehoH264Encoder(width: 160, height: 120, fps: 15, bitrate: 600_000) { _ in }
+        h264.invalidate()
+        h264.invalidate()
+        h264.complete()
+        XCTAssertThrowsError(try h264.encode(pb, presentationTime: .zero, forceKeyframe: true)) { err in
+            guard case ZeehoVideoEncoderError.invalidated = err else {
+                XCTFail("Expected ZeehoVideoEncoderError.invalidated, got \(err)")
+                return
+            }
+        }
     }
 }

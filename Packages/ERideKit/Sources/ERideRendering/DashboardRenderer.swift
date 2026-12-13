@@ -282,68 +282,70 @@ public final class DashboardRenderer: @unchecked Sendable {
         capturePreviewImage: Bool,
         surface: RenderSurfaceContext
     ) -> (pixelBuffer: CVPixelBuffer, previewImage: CGImage?)? {
-        let backing = backingDimensions(for: rc.screenProfile)
-        let key = SizeKey(width: backing.pixelW, height: backing.pixelH)
+        return autoreleasepool { () -> (pixelBuffer: CVPixelBuffer, previewImage: CGImage?)? in
+            let backing = backingDimensions(for: rc.screenProfile)
+            let key = SizeKey(width: backing.pixelW, height: backing.pixelH)
 
-        var buffer: CVPixelBuffer?
-        if let activePool = pool(for: key) {
-            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, activePool, &buffer)
-        }
-        if buffer == nil {
-            let attrs: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: backing.pixelW,
-                kCVPixelBufferHeightKey as String: backing.pixelH,
-                kCVPixelBufferCGImageCompatibilityKey as String: true,
-                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-            ]
-            CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                backing.pixelW,
-                backing.pixelH,
-                kCVPixelFormatType_32BGRA,
-                attrs as CFDictionary,
-                &buffer
+            var buffer: CVPixelBuffer?
+            if let activePool = pool(for: key) {
+                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, activePool, &buffer)
+            }
+            if buffer == nil {
+                let attrs: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: backing.pixelW,
+                    kCVPixelBufferHeightKey as String: backing.pixelH,
+                    kCVPixelBufferCGImageCompatibilityKey as String: true,
+                    kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                ]
+                CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    backing.pixelW,
+                    backing.pixelH,
+                    kCVPixelFormatType_32BGRA,
+                    attrs as CFDictionary,
+                    &buffer
+                )
+            }
+            guard let buffer else { return nil }
+
+            CVPixelBufferLockBaseAddress(buffer, [])
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+            let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+            guard let ctx = CGContext(
+                data: base,
+                width: backing.pixelW,
+                height: backing.pixelH,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else { return nil }
+
+            ctx.translateBy(x: 0, y: CGFloat(backing.pixelH))
+            ctx.scaleBy(x: CGFloat(backing.scaleX), y: -CGFloat(backing.scaleY))
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsFontSmoothing(true)
+            ctx.setShouldSmoothFonts(true)
+
+            renderIntoContext(
+                themeID: themeID,
+                ctx: ctx,
+                logicalWidth: backing.logicalW,
+                logicalHeight: backing.logicalH,
+                shadowScale: CGFloat(min(backing.scaleX, backing.scaleY)),
+                rc: rc,
+                surface: surface
             )
+
+            let preview = capturePreviewImage ? ctx.makeImage() : nil
+            return (buffer, preview)
         }
-        guard let buffer else { return nil }
-
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-
-        guard let ctx = CGContext(
-            data: base,
-            width: backing.pixelW,
-            height: backing.pixelH,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else { return nil }
-
-        ctx.translateBy(x: 0, y: CGFloat(backing.pixelH))
-        ctx.scaleBy(x: CGFloat(backing.scaleX), y: -CGFloat(backing.scaleY))
-        ctx.setAllowsAntialiasing(true)
-        ctx.setShouldAntialias(true)
-        ctx.setAllowsFontSmoothing(true)
-        ctx.setShouldSmoothFonts(true)
-
-        renderIntoContext(
-            themeID: themeID,
-            ctx: ctx,
-            logicalWidth: backing.logicalW,
-            logicalHeight: backing.logicalH,
-            shadowScale: CGFloat(min(backing.scaleX, backing.scaleY)),
-            rc: rc,
-            surface: surface
-        )
-
-        let preview = capturePreviewImage ? ctx.makeImage() : nil
-        return (buffer, preview)
     }
 
     /// Renders directly to a `CGImage` for UI preview or snapshot export using a pooled `CGContext`.
@@ -373,52 +375,54 @@ public final class DashboardRenderer: @unchecked Sendable {
         context rc: DashRenderContext,
         surface: RenderSurfaceContext? = nil
     ) -> CGImage? {
-        let backing = backingDimensions(for: rc.screenProfile)
-        let key = SizeKey(width: backing.pixelW, height: backing.pixelH)
-        let activeSurface = surface ?? defaultSurface
+        return autoreleasepool { () -> CGImage? in
+            let backing = backingDimensions(for: rc.screenProfile)
+            let key = SizeKey(width: backing.pixelW, height: backing.pixelH)
+            let activeSurface = surface ?? defaultSurface
 
-        previewContextLock.lock()
-        defer { previewContextLock.unlock() }
+            previewContextLock.lock()
+            defer { previewContextLock.unlock() }
 
-        let ctx: CGContext
-        if let existing = previewContexts[key] {
-            ctx = existing
-        } else {
-            let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            guard let created = CGContext(
-                data: nil,
-                width: backing.pixelW,
-                height: backing.pixelH,
-                bitsPerComponent: 8,
-                bytesPerRow: backing.pixelW * 4,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo
-            ) else { return nil }
-            created.setAllowsAntialiasing(true)
-            created.setShouldAntialias(true)
-            created.setAllowsFontSmoothing(true)
-            created.setShouldSmoothFonts(true)
-            if previewContexts.count >= 8 {
-                previewContexts.removeAll(keepingCapacity: true)
+            let ctx: CGContext
+            if let existing = previewContexts[key] {
+                ctx = existing
+            } else {
+                let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                guard let created = CGContext(
+                    data: nil,
+                    width: backing.pixelW,
+                    height: backing.pixelH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: backing.pixelW * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                ) else { return nil }
+                created.setAllowsAntialiasing(true)
+                created.setShouldAntialias(true)
+                created.setAllowsFontSmoothing(true)
+                created.setShouldSmoothFonts(true)
+                if previewContexts.count >= 8 {
+                    previewContexts.removeAll(keepingCapacity: true)
+                }
+                previewContexts[key] = created
+                ctx = created
             }
-            previewContexts[key] = created
-            ctx = created
-        }
 
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: CGFloat(backing.pixelH))
-        ctx.scaleBy(x: CGFloat(backing.scaleX), y: -CGFloat(backing.scaleY))
-        renderIntoContext(
-            themeID: themeID,
-            ctx: ctx,
-            logicalWidth: backing.logicalW,
-            logicalHeight: backing.logicalH,
-            shadowScale: CGFloat(min(backing.scaleX, backing.scaleY)),
-            rc: rc,
-            surface: activeSurface
-        )
-        ctx.restoreGState()
-        return ctx.makeImage()
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: CGFloat(backing.pixelH))
+            ctx.scaleBy(x: CGFloat(backing.scaleX), y: -CGFloat(backing.scaleY))
+            renderIntoContext(
+                themeID: themeID,
+                ctx: ctx,
+                logicalWidth: backing.logicalW,
+                logicalHeight: backing.logicalH,
+                shadowScale: CGFloat(min(backing.scaleX, backing.scaleY)),
+                rc: rc,
+                surface: activeSurface
+            )
+            ctx.restoreGState()
+            return ctx.makeImage()
+        }
     }
 
     public static func encodeJPEG(_ image: CGImage, quality: CGFloat = 0.82) -> Data? {

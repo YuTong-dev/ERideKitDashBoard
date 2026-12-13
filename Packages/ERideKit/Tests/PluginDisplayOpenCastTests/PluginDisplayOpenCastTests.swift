@@ -1109,4 +1109,44 @@ final class PluginDisplayOpenCastTests: XCTestCase {
         }
         try? await Task.sleep(nanoseconds: 80_000_000)
     }
+
+    func testPureCPUJPEGEncoderHandlesMismatchedAspectAndSlicedPixelData() throws {
+        let encoder = OpenCastJPEGEncoder()
+        let srcW = 96
+        let srcH = 48
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            for x in 0..<srcW {
+                rgba.append(UInt8((x * 2) & 0xFF))
+                rgba.append(UInt8((y * 4) & 0xFF))
+                rgba.append(0xA0)
+                rgba.append(0xFF)
+            }
+        }
+        let sliced = (Data([0xDE, 0xAD, 0xBE, 0xEF]) + Data(rgba)).dropFirst(4)
+        XCTAssertNotEqual(sliced.startIndex, 0)
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 3.0,
+            pixelData: sliced
+        )
+
+        let jpeg = try XCTUnwrap(encoder.encodeJPEG(frame: frame, targetWidth: 320, targetHeight: 240, quality: 0.75))
+        let bytes = [UInt8](jpeg)
+        XCTAssertGreaterThan(bytes.count, 32)
+        XCTAssertEqual(bytes[0], 0xFF)
+        XCTAssertEqual(bytes[1], 0xD8)
+        XCTAssertEqual(bytes[bytes.count - 2], 0xFF)
+        XCTAssertEqual(bytes[bytes.count - 1], 0xD9)
+
+        let nanQualityJPEG = try XCTUnwrap(encoder.encodeJPEG(frame: frame, targetWidth: 320, targetHeight: 240, quality: .nan))
+        let nanBytes = [UInt8](nanQualityJPEG)
+        XCTAssertGreaterThan(nanBytes.count, 32)
+        XCTAssertEqual(nanBytes[0], 0xFF)
+        XCTAssertEqual(nanBytes[1], 0xD8)
+    }
 }

@@ -475,4 +475,77 @@ final class PluginDisplayNinebotTests: XCTestCase {
         XCTAssertEqual(finalDemands.last, false)
         XCTAssertEqual(finalStats.last?.isRunning, false)
     }
+
+    // MARK: - Pure-CPU Background-Safe Scaling/JPEG & H.264 Invalidate Safety
+
+    func testPureCPUScalingAndJPEGEncodingWithoutCoreImage() throws {
+        let srcW = 64
+        let srcH = 36
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            for x in 0..<srcW {
+                rgba.append(UInt8((x * 4) & 0xFF))
+                rgba.append(UInt8((y * 6) & 0xFF))
+                rgba.append(0xC0)
+                rgba.append(0xFF)
+            }
+        }
+        let sliced = (Data([0xAA, 0xBB, 0xCC]) + Data(rgba)).dropFirst(3)
+        XCTAssertNotEqual(sliced.startIndex, 0)
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 1.0,
+            pixelData: sliced
+        )
+
+        let pb = try XCTUnwrap(NinebotDisplayPlugin.extractPixelBuffer(from: frame))
+        let scaled = try XCTUnwrap(NinebotDisplayPlugin.scalePixelBuffer(pb, width: 480, height: 272))
+        XCTAssertEqual(CVPixelBufferGetWidth(scaled), 480)
+        XCTAssertEqual(CVPixelBufferGetHeight(scaled), 272)
+
+        let sameSize = try XCTUnwrap(NinebotDisplayPlugin.scalePixelBuffer(pb, width: srcW, height: srcH))
+        XCTAssertEqual(CVPixelBufferGetWidth(sameSize), srcW)
+        XCTAssertEqual(CVPixelBufferGetHeight(sameSize), srcH)
+
+        let jpeg = try XCTUnwrap(NinebotDisplayPlugin.encodeJPEG(pb, width: 480, height: 272, quality: 0.78))
+        let jpegBytes = [UInt8](jpeg)
+        XCTAssertGreaterThan(jpegBytes.count, 32)
+        XCTAssertEqual(jpegBytes[0], 0xFF)
+        XCTAssertEqual(jpegBytes[1], 0xD8)
+        XCTAssertEqual(jpegBytes[jpegBytes.count - 2], 0xFF)
+        XCTAssertEqual(jpegBytes[jpegBytes.count - 1], 0xD9)
+
+        let packets = try NinebotJPEGPacketizer(ssrc: 0x22334455).packets(for: jpeg, timestamp: 1234)
+        XCTAssertFalse(packets.isEmpty)
+    }
+
+    func testH264EncoderDoubleInvalidateAndEncodeAfterInvalidate() throws {
+        let encoder = try NinebotH264Encoder(width: 160, height: 120, fps: 15, bitrate: 500_000) { _ in }
+        encoder.invalidate()
+        encoder.invalidate()
+        encoder.complete()
+
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            160,
+            120,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary,
+            &pb
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let unwrappedPB = try XCTUnwrap(pb)
+
+        XCTAssertThrowsError(try encoder.encode(unwrappedPB, presentationTime: .zero, forceKeyframe: true)) { err in
+            guard case H264EncoderError.invalidated = err else {
+                XCTFail("Expected H264EncoderError.invalidated, got \(err)")
+                return
+            }
+        }
+    }
 }

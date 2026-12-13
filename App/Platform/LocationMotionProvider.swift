@@ -151,7 +151,8 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate, @unchec
 
     private func enableLocationUpdates() {
         #if !targetEnvironment(simulator)
-        if Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") is [String] {
+        if let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
+           modes.contains("location") {
             locationManager.allowsBackgroundLocationUpdates = true
         }
         #endif
@@ -227,7 +228,11 @@ final class LocationMotionProvider: NSObject, CLLocationManagerDelegate, @unchec
             }
             lastGPS.horizontalAccuracy = loc.horizontalAccuracy
             lastGPS.hasValidFix = validAccuracy
-            lastGPS.coordinate = NavigationGeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
+            if CLLocationCoordinate2DIsValid(loc.coordinate),
+               loc.coordinate.latitude.isFinite,
+               loc.coordinate.longitude.isFinite {
+                lastGPS.coordinate = NavigationGeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
+            }
             lastGPS.uptime = now
             return (lastGPS, _onGPSUpdate)
         }
