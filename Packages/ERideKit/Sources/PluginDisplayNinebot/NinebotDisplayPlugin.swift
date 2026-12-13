@@ -861,6 +861,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
         private var txClosed = false
         private var txPendingFrame: PendingTXFrame?
         private var txDraining = false
+        private var txDropPFramesUntilKeyframe = true
 
         private var closed = false
         private var timer: DispatchSourceTimer?
@@ -871,6 +872,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
         private var encoderGeneration: UInt64 = 0
         private var inFlightEncodeCount: Int = 0
         private var forceNextKeyframe: Bool = true
+        private var dropPFramesUntilKeyframe: Bool = true
         private var lastAppliedBitrate: Int = 0
         private var lastAppliedFPS: Int = 0
 
@@ -970,9 +972,11 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
             #endif
             lastCodecFailure = -Double.infinity
             forceNextKeyframe = true
+            dropPFramesUntilKeyframe = true
             lastKeyframe = -Double.infinity
             txLock.withLock {
                 txPendingFrame = nil
+                txDropPFramesUntilKeyframe = true
             }
             if hadActiveH264Session {
                 onLog("App 切\(inBackground ? "后台" : "前台")，已主动重置 H.264 编码会话")
@@ -1178,6 +1182,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                     lastAppliedBitrate = desiredBitrate
                     lastAppliedFPS = desiredFPS
                     forceNextKeyframe = true
+                    dropPFramesUntilKeyframe = true
                     lastKeyframe = -.infinity
                 }
 
@@ -1225,6 +1230,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                 flowWindowBackpressureDrops += 1
                 #endif
                 forceNextKeyframe = true
+                dropPFramesUntilKeyframe = true
                 lastKeyframe = -.infinity
             } catch {
                 #if DEBUG
@@ -1249,13 +1255,31 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                     encoded = frame
                 case .failure(H264EncoderError.frameDropped):
                     forceNextKeyframe = true
+                    dropPFramesUntilKeyframe = true
                     lastKeyframe = -.infinity
+                    txLock.withLock {
+                        txDropPFramesUntilKeyframe = true
+                        if txPendingFrame?.isKeyframe == false {
+                            txPendingFrame = nil
+                        }
+                    }
                     #if DEBUG
                     flowWindowBackpressureDrops += 1
                     #endif
                     return
                 case .failure(let error):
                     resetFailedEncoder(error: error, at: now)
+                    return
+                }
+
+                if encoded.isKeyframe {
+                    dropPFramesUntilKeyframe = false
+                } else if dropPFramesUntilKeyframe {
+                    // Suppress orphan P-frames that were already in-flight before a drop until a fresh IDR arrives.
+                    forceNextKeyframe = true
+                    #if DEBUG
+                    flowWindowBackpressureDrops += 1
+                    #endif
                     return
                 }
 
@@ -1286,6 +1310,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                     do {
                         guard let kcp, try kcp.enqueueFrame(packets) else {
                             forceNextKeyframe = true
+                            dropPFramesUntilKeyframe = true
                             lastKeyframe = -.infinity
                             return
                         }
@@ -1294,6 +1319,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                         recordFrameSent(at: now)
                     } catch let err as NinebotSocketError where err.isTransient {
                         forceNextKeyframe = true
+                        dropPFramesUntilKeyframe = true
                         lastKeyframe = -.infinity
                         governor.recordTransientSendDrop(at: now)
                     } catch {
@@ -1327,6 +1353,15 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                 var needRecoveryIDR = false
                 txLock.withLock {
                     guard !txClosed else { return }
+                    if item.isKeyframe {
+                        txDropPFramesUntilKeyframe = false
+                    } else if txDropPFramesUntilKeyframe {
+                        #if DEBUG
+                        droppedForBackpressure = true
+                        #endif
+                        needRecoveryIDR = true
+                        return
+                    }
                     if let existing = txPendingFrame {
                         #if DEBUG
                         droppedForBackpressure = true
@@ -1335,12 +1370,14 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                             // Fresh IDR supersedes any stale queued frame cleanly without needing another IDR.
                             txPendingFrame = item
                         } else if existing.isKeyframe {
-                            // Preserve pending IDR over newer P-frame; request fresh IDR after.
+                            // Preserve pending IDR over newer P-frame; suppress subsequent P-frames until fresh IDR.
+                            txDropPFramesUntilKeyframe = true
                             needRecoveryIDR = true
                         } else {
                             // Dropping a queued P-frame breaks reference chain for the newer P-frame too;
                             // clear the slot so zero corrupt orphan P-frames are sent and immediately request IDR.
                             txPendingFrame = nil
+                            txDropPFramesUntilKeyframe = true
                             needRecoveryIDR = true
                         }
                     } else {
@@ -1353,6 +1390,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                 }
                 if needRecoveryIDR {
                     forceNextKeyframe = true
+                    dropPFramesUntilKeyframe = true
                     lastKeyframe = -.infinity
                 }
                 #if DEBUG
@@ -1408,9 +1446,16 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                     }
                 } catch let err as NinebotSocketError where err.isTransient {
                     let dropAt = ProcessInfo.processInfo.systemUptime
+                    txLock.withLock {
+                        txDropPFramesUntilKeyframe = true
+                        if txPendingFrame?.isKeyframe == false {
+                            txPendingFrame = nil
+                        }
+                    }
                     queue.async { [weak self] in
                         guard let self, !self.closed else { return }
                         self.forceNextKeyframe = true
+                        self.dropPFramesUntilKeyframe = true
                         self.lastKeyframe = -.infinity
                         self.governor.recordTransientSendDrop(at: dropAt)
                     }
@@ -1441,7 +1486,12 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
             encodeStartTimes.removeAll(keepingCapacity: true)
             #endif
             forceNextKeyframe = true
+            dropPFramesUntilKeyframe = true
             lastKeyframe = -.infinity
+            txLock.withLock {
+                txPendingFrame = nil
+                txDropPFramesUntilKeyframe = true
+            }
             if now - lastCodecFailure > 4.0 {
                 onLog("H.264 编码器自动重建：\(error.localizedDescription)")
             }

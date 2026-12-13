@@ -1187,4 +1187,87 @@ final class FluxVMAndSecurityTests: XCTestCase {
         XCTAssertNil(err)
         XCTAssertTrue(canvas.drawnTexts.contains("ONE_TWO_OR_THREE_DEFAULT"), "Unexpected switch result: \(canvas.drawnTexts)")
     }
+
+    func testStructComputedPropertyValueSemanticsAliasPassThroughAndCorruptedBytecodeValidation() throws {
+        // 1. Pass-through alias function & wrapper struct/array taint must disable whole-frame reuse.
+        let aliasSrc = """
+        class Counter {
+            var n: Int = 0
+        }
+        struct Wrap {
+            var box: Counter
+        }
+        let gCounter = Counter(n: 0)
+        func passThrough(_ c: Counter) -> Counter {
+            return c
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let w = Wrap(box: passThrough(gCounter))
+            let arr = [w.box]
+            arr[0].n += 1
+            canvas.drawText(text: "N=\\(gCounter.n)", x: 10.0, y: 10.0, size: 14.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+        }
+        """
+        let aliasProg = try FluxCompiler.compile(source: aliasSrc, entryName: "drawTheme")
+        XCTAssertTrue(
+            aliasProg.bytecode.usesDynamicClockOrMutableState,
+            "Pass-through helper + wrapper struct/array mutation of global box must mark program as stateful"
+        )
+
+        // 2. Struct computed property receives a value copy of `self` (no mutation leak to caller).
+        let valueSemSrc = """
+        struct Pair {
+            var a: Int = 10
+            var bumped: Int {
+                self.a = 999
+                return self.a
+            }
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let p = Pair(a: 42)
+            let b = p.bumped
+            canvas.drawText(text: "A=\\(p.a)_B=\\(b)", x: 10.0, y: 10.0, size: 14.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+        }
+        """
+        let valProg = try FluxCompiler.compile(source: valueSemSrc, entryName: "drawTheme")
+        let valInst = try FluxRuntime.instantiate(program: valProg)
+        let canvas = RecordingDashCanvas()
+        let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 0.0), nowUptime: 1.0))
+        let err = FluxRuntime.renderTheme(
+            instance: valInst,
+            installId: "hot.test.valsem",
+            canvas: canvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNil(err)
+        XCTAssertTrue(canvas.drawnTexts.contains("A=42_B=999"), "Struct computed property leaked mutation: \(canvas.drawnTexts)")
+
+        // 3. Corrupted `.fluxbc` with out-of-bounds constant index / jump target must be rejected safely.
+        let badFn = FluxBytecodeFunction(
+            name: "drawTheme",
+            paramCount: 4,
+            localCount: 4,
+            code: [.loadConst(9999), .ret],
+            lines: [1, 1]
+        )
+        let badProg = FluxProgram(
+            sourceSha256: valProg.sourceSha256,
+            structs: [],
+            enums: [],
+            globalCount: 0,
+            bytecode: FluxBytecodeModule(
+                constants: [],
+                names: [],
+                literalSpriteNames: [],
+                initGlobals: FluxBytecodeFunction(name: "$initGlobals", paramCount: 0, localCount: 0, code: [.loadNull, .ret], lines: [0, 0]),
+                functions: [badFn],
+                usesDynamicClockOrMutableState: false
+            ),
+            entryFunctionId: 0
+        )
+        let badCache = try badProg.encodeCacheData()
+        XCTAssertNil(FluxProgram.decodeCacheData(badCache, expectedSha256: valProg.sourceSha256))
+    }
 }

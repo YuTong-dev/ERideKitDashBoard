@@ -920,4 +920,296 @@ final class RendererSnapshotTests: XCTestCase {
         }
         XCTAssertEqual(vectorCache.totalEntryCount, 3)
     }
+
+    func testCockpitFullFrameAndClippedTranslatedNonIntegerScalePixelParity() throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+        func maxChannelDiff(_ a: [UInt8], _ b: [UInt8], width w: Int) -> (diff: Int, x: Int, y: Int, ch: Int, av: UInt8, bv: UInt8) {
+            var best = (diff: 0, x: 0, y: 0, ch: 0, av: UInt8(0), bv: UInt8(0))
+            for i in 0..<min(a.count, b.count) {
+                let d = abs(Int(a[i]) - Int(b[i]))
+                if d > best.diff {
+                    let px = i / 4
+                    best = (d, px % w, px / w, i % 4, a[i], b[i])
+                }
+            }
+            return best
+        }
+
+        // 1. Full CockpitThemeRenderer frame parity (exercises drawCachedTransparentSprite +
+        //    drawGradientText + drawMachinedChromeBezel + drawPowerBar together).
+        let snap = CanvasTelemetrySnapshot(
+            signals: RenderSignals(
+                snapshot: UnifiedRideSnapshot(speedKmh: 62.0, powerWatts: 1350.0, batteryPercent: 82),
+                nowUptime: 25.0
+            )
+        )
+        for scale in [CGFloat(1.0), CGFloat(2.0)] {
+            let lw = 848
+            let lh = 480
+            let pw = Int(CGFloat(lw) * scale)
+            let ph = Int(CGFloat(lh) * scale)
+            func renderCockpit(cache: DashVectorRenderCache?) -> [UInt8] {
+                var pixels = [UInt8](repeating: 0, count: pw * ph * 4)
+                let ok = pixels.withUnsafeMutableBytes { buf -> Bool in
+                    guard let base = buf.baseAddress,
+                          let ctx = CGContext(
+                              data: base,
+                              width: pw,
+                              height: ph,
+                              bitsPerComponent: 8,
+                              bytesPerRow: pw * 4,
+                              space: colorSpace,
+                              bitmapInfo: bitmapInfo
+                          ) else { return false }
+                    ctx.translateBy(x: 0, y: CGFloat(ph))
+                    ctx.scaleBy(x: scale, y: -scale)
+                    ctx.setAllowsAntialiasing(true)
+                    ctx.setShouldAntialias(true)
+                    ctx.setAllowsFontSmoothing(true)
+                    ctx.setShouldSmoothFonts(true)
+                    let canvas = CoreGraphicsDashCanvas(
+                        ctx: ctx,
+                        screen: .standard5Inch,
+                        colorSpace: colorSpace,
+                        vectorCache: cache,
+                        shadowScale: scale
+                    )
+                    let pfx = CanvasPowerFXState()
+                    let rfx = ReactiveThemeState()
+                    CockpitThemeRenderer.render(canvas: canvas, powerFX: pfx, reactiveFX: rfx, snapshot: snap)
+                    return true
+                }
+                XCTAssertTrue(ok)
+                return pixels
+            }
+
+            let localCache = DashVectorRenderCache()
+            let direct = renderCockpit(cache: nil)
+            let miss = renderCockpit(cache: localCache)
+            let hit = renderCockpit(cache: localCache)
+            XCTAssertGreaterThan(localCache.totalEntryCount, 0)
+            XCTAssertEqual(miss, hit, "Cockpit cache hit must be bit-identical to miss at scale=\(scale)")
+            let delta = maxChannelDiff(direct, hit, width: pw)
+            XCTAssertLessThanOrEqual(
+                delta.diff,
+                3,
+                "Cockpit full-frame parity mismatch at scale=\(scale) (\(delta.x),\(delta.y)) ch=\(delta.ch): direct=\(delta.av) cached=\(delta.bv)"
+            )
+        }
+
+        // 2. Active translate + clipOutKeepouts() + non-integer scale (1280 / 848) parity.
+        let nonIntScale = CGFloat(1280.0 / 848.0)
+        let pw = 1280
+        let ph = 720
+        let keepoutProfile = CanvasScreenProfile(
+            id: "test_keepout",
+            displayName: "Keepout Test",
+            width: 848,
+            height: 480,
+            physicalInches: 5.0,
+            topInset: 24,
+            bottomInset: 16,
+            leftInset: 12,
+            rightInset: 12,
+            floatingAnchor: .topRight,
+            floatingKeepout: DashRect(x: 340, y: 120, width: 120, height: 90),
+            extraKeepouts: [],
+            backingScale: Double(nonIntScale)
+        )
+        func renderClipped(cache: DashVectorRenderCache?) -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: pw * ph * 4)
+            let ok = pixels.withUnsafeMutableBytes { buf -> Bool in
+                guard let base = buf.baseAddress,
+                      let ctx = CGContext(
+                          data: base,
+                          width: pw,
+                          height: ph,
+                          bitsPerComponent: 8,
+                          bytesPerRow: pw * 4,
+                          space: colorSpace,
+                          bitmapInfo: bitmapInfo
+                      ) else { return false }
+                ctx.translateBy(x: 0, y: CGFloat(ph))
+                ctx.scaleBy(x: nonIntScale, y: -nonIntScale)
+                ctx.setAllowsAntialiasing(true)
+                ctx.setShouldAntialias(true)
+                ctx.setAllowsFontSmoothing(true)
+                ctx.setShouldSmoothFonts(true)
+                let canvas = CoreGraphicsDashCanvas(
+                    ctx: ctx,
+                    screen: keepoutProfile,
+                    colorSpace: colorSpace,
+                    vectorCache: cache,
+                    shadowScale: nonIntScale
+                )
+                canvas.fillRect(rect: DashRect(x: 0, y: 0, width: 848, height: 480), color: rgba(4, 8, 16, 1))
+                canvas.save()
+                canvas.clipOutKeepouts()
+                canvas.translate(dx: 17.35, dy: 9.65)
+                canvas.drawGradientText(
+                    text: "98",
+                    x: 360.2,
+                    y: 155.4,
+                    size: 64,
+                    colors: [rgba(255, 255, 255, 1), rgba(246, 28, 48, 1)],
+                    glowColor: rgba(246, 28, 48, 0.55),
+                    skew: 0.08,
+                    align: .center,
+                    kern: -1.0,
+                    horizontal: false
+                )
+                canvas.drawCachedTransparentSprite(cacheKey: "clipped_dial", cx: 360.2, cy: 155.4, halfExtent: 85.0) { c, cx, cy in
+                    c.drawArc(cx: cx, cy: cy, radius: 72, startDeg: 0, endDeg: 360, color: rgba(120, 210, 255, 0.9), lineWidth: 2.5, cap: .round)
+                    c.drawText(text: "80", x: cx, y: cy - 45, size: 16, weight: .bold, color: rgba(240, 245, 255, 1), align: .center)
+                }
+                canvas.restore()
+                return true
+            }
+            XCTAssertTrue(ok)
+            return pixels
+        }
+        let clipCache = DashVectorRenderCache()
+        let clipDirect = renderClipped(cache: nil)
+        let clipMiss = renderClipped(cache: clipCache)
+        let clipHit = renderClipped(cache: clipCache)
+        XCTAssertGreaterThan(clipCache.totalEntryCount, 0)
+        XCTAssertEqual(clipMiss, clipHit)
+        let clipDelta = maxChannelDiff(clipDirect, clipHit, width: pw)
+        XCTAssertLessThanOrEqual(
+            clipDelta.diff,
+            3,
+            "Clipped+translated non-integer scale parity mismatch at (\(clipDelta.x),\(clipDelta.y)) ch=\(clipDelta.ch): direct=\(clipDelta.av) cached=\(clipDelta.bv)"
+        )
+    }
+
+    func testVectorCacheSafelyHandlesNonFiniteAndExtremeCoordinates() throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 128,
+            height: 128,
+            bitsPerComponent: 8,
+            bytesPerRow: 128 * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.translateBy(x: 0, y: 128)
+        ctx.scaleBy(x: 1, y: -1)
+        let cache = DashVectorRenderCache()
+        let canvas = CoreGraphicsDashCanvas(ctx: ctx, screen: .standard5Inch, colorSpace: colorSpace, vectorCache: cache)
+
+        canvas.drawGradientText(
+            text: "88", x: 1e20, y: 1e20, size: 1e18,
+            colors: [rgba(255, 255, 255, 1), rgba(255, 0, 0, 1)],
+            glowColor: rgba(255, 0, 0, 0.5), skew: 1e18, align: .center, kern: 1e18, horizontal: false
+        )
+        let badReading = CanvasPowerReading(
+            watts: 1200, outputFrac: .nan, regenFrac: .infinity, holdFrac: 0.5,
+            level: .sport, flash: .nan, isOutput: true, outputScale: 2000, regenScale: 1000
+        )
+        XCTAssertFalse(canvas.tryDrawCachedPowerBar(
+            rect: DashRect(x: .nan, y: 10, width: 100, height: 24),
+            segments: 10, reading: badReading, dark: true, regenShare: .infinity, skew: 1e20
+        ))
+        XCTAssertFalse(canvas.tryDrawCachedChromeBezel(
+            cx: 1e20, cy: 1e20, radius: 1e18, outerWidth: 1e18, withTopBloom: true, alpha: 1.0
+        ))
+        canvas.drawCachedTransparentSprite(cacheKey: "extreme", cx: 1e20, cy: 1e20, halfExtent: 1e18) { _, _, _ in }
+        canvas.drawImage(
+            name: "missing", cx: 0, cy: 0, width: 1e20, height: 1e20,
+            anchorX: 0.5, anchorY: 0.5, rotationDeg: 0, scaleX: 1e10, scaleY: 1e10, alpha: 1.0, additive: false
+        )
+        XCTAssertEqual(cache.totalEntryCount, 0)
+    }
+
+    func testWholeFrameReuseDoesNotFreezePendingVirtualPowerGearShift() throws {
+        let renderer = DashboardRenderer()
+        let surface = RenderSurfaceContext()
+        let profile = DashScreenProfiles.standard848x480
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Start steady at 500W (virtual gear 1).
+        let ride500 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 500.0)
+        var t = 10.0
+        for _ in 0..<20 {
+            t += 1.0 / 30.0
+            _ = try XCTUnwrap(renderer.renderPixelBuffer(
+                themeID: "cockpit",
+                signals: RenderSignals(snapshot: ride500, nowUptime: t),
+                screenProfile: profile,
+                surface: surface
+            ))
+        }
+
+        // First jump to 1200W to trigger gear 1 -> 2 (resetting `powerDialGearHoldSec` to 0.0).
+        let ride1200 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 1200.0)
+        for _ in 0..<12 {
+            t += 1.0 / 30.0
+            _ = try XCTUnwrap(renderer.renderPixelBuffer(
+                themeID: "cockpit",
+                signals: RenderSignals(snapshot: ride1200, nowUptime: t),
+                screenProfile: profile,
+                surface: surface
+            ))
+        }
+
+        // Immediately hold steady at 2500W: `powerDialWattsSmooth` converges while `powerDialGearHoldSec < 0.50s`
+        // (waiting to shift gear 2 -> 3). Whole-frame reuse MUST NOT freeze `powerDialGearHoldSec` before shift.
+        let ride2500 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 2500.0)
+        let hitsAtHoldStart = surface.cachedFrameHitCount
+        for _ in 0..<12 {
+            t += 1.0 / 30.0
+            _ = try XCTUnwrap(renderer.renderPixelBuffer(
+                themeID: "cockpit",
+                signals: RenderSignals(snapshot: ride2500, nowUptime: t),
+                screenProfile: profile,
+                surface: surface
+            ))
+        }
+        XCTAssertEqual(
+            surface.cachedFrameHitCount,
+            hitsAtHoldStart,
+            "Whole-frame reuse must not engage while virtual power gear upshift is still pending"
+        )
+
+        // Continue stepping until gear 2 -> 3 + spring-drop needle reset + rheo peak hold settle.
+        for _ in 0..<90 {
+            t += 1.0 / 30.0
+            _ = try XCTUnwrap(renderer.renderPixelBuffer(
+                themeID: "cockpit",
+                signals: RenderSignals(snapshot: ride2500, nowUptime: t),
+                screenProfile: profile,
+                surface: surface
+            ))
+        }
+        // Now drop back to steady 1500W (below 2200W peak burst threshold) and verify reuse resumes after settle.
+        let ride1500 = UnifiedRideSnapshot(timestamp: fixedDate, speedKmh: 20.0, powerWatts: 1500.0)
+        for _ in 0..<90 {
+            t += 1.0 / 30.0
+            _ = try XCTUnwrap(renderer.renderPixelBuffer(
+                themeID: "cockpit",
+                signals: RenderSignals(snapshot: ride1500, nowUptime: t),
+                screenProfile: profile,
+                surface: surface
+            ))
+        }
+        let hitsAfterSettle = surface.cachedFrameHitCount
+        for _ in 0..<10 {
+            t += 1.0 / 30.0
+            _ = try XCTUnwrap(renderer.renderPixelBuffer(
+                themeID: "cockpit",
+                signals: RenderSignals(snapshot: ride1500, nowUptime: t),
+                screenProfile: profile,
+                surface: surface
+            ))
+        }
+        XCTAssertGreaterThan(
+            surface.cachedFrameHitCount,
+            hitsAfterSettle,
+            "Steady 1500W should engage whole-frame reuse once virtual gear shift & needle fully settle"
+        )
+    }
 }

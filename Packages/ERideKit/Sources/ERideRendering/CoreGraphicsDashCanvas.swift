@@ -86,6 +86,7 @@ public final class DashVectorRenderCache: @unchecked Sendable {
         let design: DashFontDesign
         let halfExtentInt: Int
         let pxScaleMilli: Int
+        let shadowScaleTenths: Int
         let subPxX64: Int
         let subPxY64: Int
     }
@@ -774,8 +775,10 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         // Lossless bitmap cache fast path for repeating gradient numerals/labels (100% identical glow + gradient)
         if let cache = vectorCache,
            text.count <= 32,
-           let pxScale = alignedUniformPixelScale() {
-            let phase = pixelAnchorPhase(logicalX: CGFloat(x), logicalY: CGFloat(y), pxScale: pxScale)
+           abs(x) <= 100_000.0, abs(y) <= 100_000.0,
+           size <= 1000.0, abs(safeSkew) <= 10.0, abs(safeKern) <= 1000.0,
+           let pxScale = alignedUniformPixelScale(),
+           let phase = pixelAnchorPhase(logicalX: CGFloat(x), logicalY: CGFloat(y), pxScale: pxScale) {
             let key = DashVectorRenderCache.GradientTextKey(
                 text: text,
                 sizeTenths: Int((size * 10.0).rounded()),
@@ -859,9 +862,11 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             if ctmAxisAligned {
                 let effScaleX = Double(abs(ctm.a))
                 let effScaleY = Double(abs(ctm.d))
-                let targetPxW = Int((abs(width * sx) * effScaleX).rounded())
-                let targetPxH = Int((abs(height * sy) * effScaleY).rounded())
-                if targetPxW >= 4 && targetPxH >= 4 {
+                let scaledW = abs(width * sx) * effScaleX
+                let scaledH = abs(height * sy) * effScaleY
+                if scaledW.isFinite && scaledH.isFinite && scaledW >= 4.0 && scaledH >= 4.0 && scaledW <= 8192.0 && scaledH <= 8192.0 {
+                    let targetPxW = Int(scaledW.rounded())
+                    let targetPxH = Int(scaledH.rounded())
                     img = spriteCache.loadScaledImage(named: name, pixelWidth: targetPxW, pixelHeight: targetPxH)
                 } else {
                     img = spriteCache.loadImage(named: name)
@@ -908,10 +913,18 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         skew: Double
     ) -> Bool {
         guard let cache = vectorCache,
+              rect.x.isFinite, rect.y.isFinite,
+              abs(rect.x) <= 100_000.0, abs(rect.y) <= 100_000.0,
               rect.width.isFinite, rect.height.isFinite,
               rect.width > 4.0, rect.height > 4.0,
               rect.width <= 1200.0, rect.height <= 260.0,
-              let pxScale = alignedUniformPixelScale() else {
+              regenShare.isFinite, abs(regenShare) <= 10.0,
+              skew.isFinite, abs(skew) <= 200.0,
+              reading.outputFrac.isFinite, reading.regenFrac.isFinite,
+              reading.holdFrac.isFinite, reading.flash.isFinite,
+              abs(reading.outputFrac) <= 10.0, abs(reading.regenFrac) <= 10.0, abs(reading.flash) <= 10.0,
+              let pxScale = alignedUniformPixelScale(),
+              let phase = pixelAnchorPhase(logicalX: CGFloat(rect.x), logicalY: CGFloat(rect.y), pxScale: pxScale) else {
             return false
         }
 
@@ -927,7 +940,6 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         let lit = reading.isOutput ? iMin(safeSegments, iMax(1, ceilInt(reading.outputFrac * toDouble(safeSegments)))) : 0
         let holdIdx = reading.holdFrac > 0.01 ? iMin(safeSegments - 1, ceilInt(reading.holdFrac * toDouble(safeSegments)) - 1) : -1
 
-        let phase = pixelAnchorPhase(logicalX: CGFloat(rect.x), logicalY: CGFloat(rect.y), pxScale: pxScale)
         let key = DashVectorRenderCache.PowerBarKey(
             wTenths: Int((rect.width * 10.0).rounded()),
             hTenths: Int((rect.height * 10.0).rounded()),
@@ -1023,15 +1035,17 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         alpha: Double
     ) -> Bool {
         guard let cache = vectorCache,
-              cx.isFinite, cy.isFinite, radius.isFinite, radius > 4.0,
-              outerWidth.isFinite, alpha.isFinite, alpha > 0.004,
-              let pxScale = alignedUniformPixelScale() else {
+              cx.isFinite, cy.isFinite, abs(cx) <= 100_000.0, abs(cy) <= 100_000.0,
+              radius.isFinite, radius > 4.0, radius <= 2000.0,
+              outerWidth.isFinite, outerWidth >= 0.0, outerWidth <= 200.0,
+              alpha.isFinite, alpha > 0.004,
+              let pxScale = alignedUniformPixelScale(),
+              let phase = pixelAnchorPhase(logicalX: CGFloat(cx), logicalY: CGFloat(cy), pxScale: pxScale) else {
             return false
         }
 
         let lw = dMax(1.4, outerWidth)
         let halfExtent = ceil(radius + lw * (withTopBloom ? 4.4 : 1.3) + 2.0)
-        let phase = pixelAnchorPhase(logicalX: CGFloat(cx), logicalY: CGFloat(cy), pxScale: pxScale)
         let originPxX = Int(floor(phase.subPxX - CGFloat(halfExtent) * pxScale))
         let endPxX = Int(ceil(phase.subPxX + CGFloat(halfExtent) * pxScale))
         let originPxY = Int(floor(phase.subPxY - CGFloat(halfExtent) * pxScale))
@@ -1110,14 +1124,15 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         draw: (DashCanvas, Double, Double) -> Void
     ) {
         guard let cache = vectorCache,
-              cx.isFinite, cy.isFinite, halfExtent.isFinite, halfExtent > 4.0,
-              let pxScale = alignedUniformPixelScale() else {
+              cx.isFinite, cy.isFinite, abs(cx) <= 100_000.0, abs(cy) <= 100_000.0,
+              halfExtent.isFinite, halfExtent > 4.0, halfExtent <= 2000.0,
+              let pxScale = alignedUniformPixelScale(),
+              let phase = pixelAnchorPhase(logicalX: CGFloat(cx), logicalY: CGFloat(cy), pxScale: pxScale) else {
             draw(self, cx, cy)
             return
         }
 
         let safeExtent = ceil(halfExtent)
-        let phase = pixelAnchorPhase(logicalX: CGFloat(cx), logicalY: CGFloat(cy), pxScale: pxScale)
         let originPxX = Int(floor(phase.subPxX - CGFloat(safeExtent) * pxScale))
         let endPxX = Int(ceil(phase.subPxX + CGFloat(safeExtent) * pxScale))
         let originPxY = Int(floor(phase.subPxY - CGFloat(safeExtent) * pxScale))
@@ -1134,6 +1149,7 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             design: currentFontDesign,
             halfExtentInt: Int(safeExtent),
             pxScaleMilli: Int((pxScale * 1000.0).rounded()),
+            shadowScaleTenths: Int((shadowScale * 10.0).rounded()),
             subPxX64: phase.subKeyX,
             subPxY64: phase.subKeyY
         )
@@ -1205,9 +1221,13 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         return sx
     }
 
-    private func pixelAnchorPhase(logicalX: CGFloat, logicalY: CGFloat, pxScale: CGFloat) -> PixelAnchorPhase {
+    private func pixelAnchorPhase(logicalX: CGFloat, logicalY: CGFloat, pxScale: CGFloat) -> PixelAnchorPhase? {
         let ctm = ctx.ctm
         let devX = pxScale * logicalX + ctm.tx
+        let devYUp = ctm.ty - pxScale * logicalY
+        guard devX.isFinite, devYUp.isFinite, abs(devX) <= 1_000_000.0, abs(devYUp) <= 1_000_000.0 else {
+            return nil
+        }
         var intDevX = floor(devX)
         var subPxX = devX - intDevX
         var subKeyX = Int((subPxX * 64.0).rounded())
@@ -1217,7 +1237,6 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             subKeyX = 0
         }
 
-        let devYUp = ctm.ty - pxScale * logicalY
         var intDevYUp = ceil(devYUp)
         var subPxY = intDevYUp - devYUp
         var subKeyY = Int((subPxY * 64.0).rounded())
@@ -1479,11 +1498,8 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
     ) {
         let matrix = CGAffineTransform(a: 1, b: 0, c: safeSkew, d: -1, tx: 0, ty: 0)
 
-        // Pass 1: Exact glow halo (disable macOS opaque-only LCD font smoothing so transparent offscreen cache
-        // and direct opaque canvas render identical grayscale glyph coverage; iOS already ignores font smoothing).
+        // Pass 1: Exact glow halo (preserves destination font smoothing state for 100% visual fidelity with direct rendering)
         targetCtx.saveGState()
-        targetCtx.setAllowsFontSmoothing(false)
-        targetCtx.setShouldSmoothFonts(false)
         if glowColor.a > 0.001 {
             targetCtx.setShadow(offset: .zero, blur: blurPx, color: cgColor(glowColor))
         }

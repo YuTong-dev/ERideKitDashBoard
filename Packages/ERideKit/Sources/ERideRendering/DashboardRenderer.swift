@@ -925,16 +925,28 @@ public final class DashboardRenderer: @unchecked Sendable {
         if abs(rfx.powerDialGSmooth - s.longitudinalG) > 0.005 { return false }
         if let liveWatts = s.vehiclePowerWatts {
             if abs(rfx.powerDialWattsSmooth - liveWatts) > 2.0 { return false }
+            if rfx.powerDialRegenActive {
+                if liveWatts > -20.0 && rfx.powerDialWattsSmooth > -20.0 { return false }
+            } else if liveWatts < -60.0 && rfx.powerDialWattsSmooth < -45.0 {
+                return false
+            }
             let targetNeedle: Double
             if liveWatts <= 25.0 || rfx.powerDialWattsSmooth <= 15.0 {
+                if rfx.virtualPowerGear != 1 { return false }
                 targetNeedle = 0.0
             } else {
+                let smoothDriveW = dMax(0.0, rfx.powerDialWattsSmooth)
                 let activeGear = iMax(1, rfx.virtualPowerGear)
+                let rawGear = iMax(1, floorInt(smoothDriveW / 1000.0) + 1)
+                if rfx.powerDialNeedleFrac <= 0.04 && activeGear == 1 && rawGear > 1 { return false }
+                if rawGear > activeGear && smoothDriveW >= toDouble(activeGear) * 1000.0 + 65.0 { return false }
+                if rawGear < activeGear && smoothDriveW < toDouble(activeGear - 1) * 1000.0 - 65.0 { return false }
                 let gearFloor = toDouble(activeGear - 1) * 1000.0
-                targetNeedle = dClamp((dMax(0.0, rfx.powerDialWattsSmooth) - gearFloor) / 1000.0, 0.0, 1.0)
+                targetNeedle = dClamp((smoothDriveW - gearFloor) / 1000.0, 0.0, 1.0)
             }
             if abs(rfx.powerDialNeedleFrac - targetNeedle) > 0.005 { return false }
         } else {
+            if rfx.powerDialRegenActive { return false }
             let targetGNeedle = dClamp(dAbs(rfx.powerDialGSmooth), 0.0, 1.0)
             if abs(rfx.powerDialNeedleFrac - targetGNeedle) > 0.005 { return false }
         }

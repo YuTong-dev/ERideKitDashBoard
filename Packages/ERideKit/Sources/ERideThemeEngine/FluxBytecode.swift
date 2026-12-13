@@ -206,6 +206,7 @@ public enum FluxBytecodeCompiler {
         guard fnCount > 0 else { return false }
 
         var funcReturnsGlobal = [Bool](repeating: false, count: fnCount)
+        var funcReturnsParams = [Set<Int>](repeating: [], count: fnCount)
         var mutatedParams = [Set<Int>](repeating: [], count: fnCount)
         var paramFlowEdges: [(caller: Int, callerParam: Int, callee: Int, calleeParam: Int)] = []
         var globalPassedToCallee: [(callee: Int, calleeParam: Int)] = []
@@ -233,15 +234,24 @@ public enum FluxBytecodeCompiler {
                     work.append(recv)
                 case .getIndex(let recv, _, _):
                     work.append(recv)
+                case .arrayLit(let items):
+                    for it in items { work.append(it) }
+                case .constructStruct(_, let fieldArgs, _):
+                    for a in fieldArgs { work.append(a) }
                 case .ternary(_, let t, let e):
                     work.append(t)
                     work.append(e)
                 case .binary(.nilCoalesce, let lhs, let rhs, _):
                     work.append(lhs)
                     work.append(rhs)
-                case .callUserFunc(let calleeId, _, _):
-                    if calleeId >= 0 && calleeId < fnCount && funcReturnsGlobal[calleeId] {
-                        isGlobal = true
+                case .callUserFunc(let calleeId, let args, _):
+                    if calleeId >= 0 && calleeId < fnCount {
+                        if funcReturnsGlobal[calleeId] {
+                            isGlobal = true
+                        }
+                        for retParamIdx in funcReturnsParams[calleeId] where retParamIdx >= 0 && retParamIdx < args.count {
+                            work.append(args[retParamIdx])
+                        }
                     }
                 default:
                     break
@@ -250,10 +260,11 @@ public enum FluxBytecodeCompiler {
             return (isGlobal, params)
         }
 
-        // Fixed-point over function return taint (converges in 1 pass when no function returns a global box).
+        // Fixed-point over function return taint (converges in 1 pass when no function returns a global box or alias param).
         let maxOuterPasses = min(fnCount + 1, 8)
         for _ in 0..<maxOuterPasses {
             let prevReturnsGlobal = funcReturnsGlobal
+            let prevReturnsParams = funcReturnsParams
             paramFlowEdges.removeAll(keepingCapacity: true)
             globalPassedToCallee.removeAll(keepingCapacity: true)
 
@@ -367,6 +378,7 @@ public enum FluxBytecodeCompiler {
                             if let expr {
                                 let o = exprOrigins(expr, globalTainted: globalTainted, paramOrigins: paramOrigins)
                                 if o.isGlobal { funcReturnsGlobal[fIdx] = true }
+                                if !o.params.isEmpty { funcReturnsParams[fIdx].formUnion(o.params) }
                                 exprStack.append(expr)
                             }
                         }
@@ -448,7 +460,7 @@ public enum FluxBytecodeCompiler {
                 }
             }
 
-            if funcReturnsGlobal == prevReturnsGlobal {
+            if funcReturnsGlobal == prevReturnsGlobal && funcReturnsParams == prevReturnsParams {
                 break
             }
         }

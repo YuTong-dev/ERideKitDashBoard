@@ -171,7 +171,7 @@ enum CockpitThemeRenderer {
         let majorLineW = mLine(m, 2.4)
         let minorLineW = mLine(m, 1.4)
         if let cgCanvas = canvas as? CoreGraphicsDashCanvas {
-            let tickKey = "cockpit_ticks_\(Int((faceR * 10.0).rounded()))_\(maxScale)_\(Int((majorLineW * 10.0).rounded()))_\(Int((minorLineW * 10.0).rounded()))"
+            let tickKey = "cockpit_ticks_\(Int((faceR * 100.0).rounded()))_\(maxScale)_\(Int((majorLineW * 100.0).rounded()))_\(Int((minorLineW * 100.0).rounded()))"
             cgCanvas.drawCachedTransparentSprite(
                 cacheKey: tickKey,
                 cx: cx,

@@ -198,7 +198,7 @@ internal final class FluxBytecodeVM {
         lp = localsEnd
         if lp > maxLP { maxLP = lp }
 
-        buffers.locals[localsBase] = arg0
+        buffers.locals[localsBase] = arg0.copyForValueSemantics()
         for i in 1..<frameLocals {
             buffers.locals[localsBase + i] = .null
         }
@@ -560,9 +560,9 @@ internal final class FluxBytecodeVM {
                     else if memberName == "isEmpty" { push(.bool(s.isEmpty)) }
                     else { throw FluxVMError.runtimeError(line: line, message: "字符串不支持属性 `.\(memberName)`") }
                 case .instance(let box):
-                    if let fIdx = fieldIndex {
+                    if let fIdx = fieldIndex, fIdx >= 0, fIdx < box.fields.count {
                         push(box.fields[fIdx])
-                    } else if let found = structFieldLookup[box.typeId][memberName] {
+                    } else if let found = structFieldLookup[box.typeId][memberName], found >= 0, found < box.fields.count {
                         push(box.fields[found])
                     } else if let compFn = program.structs[box.typeId].computedPropFuncs[memberName] {
                         buffers.callStack[frameIdx].ip = ip
@@ -748,9 +748,9 @@ internal final class FluxBytecodeVM {
         switch recv {
         case .instance(let box):
             let idx: Int
-            if let f = fieldIndex {
+            if let f = fieldIndex, f >= 0, f < box.fields.count {
                 idx = f
-            } else if let found = structFieldLookup[box.typeId][memberName] {
+            } else if let found = structFieldLookup[box.typeId][memberName], found >= 0, found < box.fields.count {
                 idx = found
             } else {
                 throw FluxVMError.runtimeError(line: line, message: "结构体不包含属性 `.\(memberName)`")
