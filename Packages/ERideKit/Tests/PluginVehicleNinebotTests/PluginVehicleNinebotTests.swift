@@ -1164,7 +1164,7 @@ final class PluginVehicleNinebotTests: XCTestCase {
             key1: btName,
             newPwd: newPwd,
             userConfirmed: true,
-            pollIntervalSeconds: 0.08,
+            pollIntervalSeconds: 0.35,
             overallTimeoutSeconds: 5.0,
             onReadyForPButton: {
                 readyFlag.value = true

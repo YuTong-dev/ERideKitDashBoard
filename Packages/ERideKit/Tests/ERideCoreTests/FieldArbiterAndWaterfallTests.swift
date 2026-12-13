@@ -1129,8 +1129,8 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
             driver: ctrlDriver,
             broker: ctrlBroker,
             watchdogTimeoutSeconds: 2.0,
-            backoffBaseSeconds: 0.06,
-            maxBackoffSeconds: 0.30
+            backoffBaseSeconds: 0.20,
+            maxBackoffSeconds: 0.80
         )
         ctrlClient.onObservation = { _ in
             flags.withLock { state in
@@ -1145,15 +1145,15 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         ], notify: false)
         ctrlClient.start()
 
-        await fulfillment(of: [session4Exp], timeout: 3.0)
+        await fulfillment(of: [session4Exp], timeout: 5.0)
         let uptimes = ctrlBroker.openSessionUptimes
         XCTAssertGreaterThanOrEqual(uptimes.count, 4)
         let d1 = uptimes[1] - uptimes[0]
         let d2 = uptimes[2] - uptimes[1]
         let d3 = uptimes[3] - uptimes[2]
-        XCTAssertGreaterThanOrEqual(d1, 0.045)
-        XCTAssertGreaterThanOrEqual(d2, 0.07)
-        XCTAssertGreaterThanOrEqual(d3, 0.11)
+        XCTAssertGreaterThanOrEqual(d1, 0.15)
+        XCTAssertGreaterThanOrEqual(d2, 0.24)
+        XCTAssertGreaterThanOrEqual(d3, 0.38)
         XCTAssertGreaterThan(d3, d1)
 
         // Ensure session 4 receives valid frame cleanly
