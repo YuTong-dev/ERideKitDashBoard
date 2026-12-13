@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreImage
 import ERideDomain
 import Foundation
 import ImageIO
@@ -43,8 +42,6 @@ public final class AmapWebServiceClient: @unchecked Sendable {
     private let secretStore: (any SecretStoreProtocol)?
     public let credentialScope: String
     public let credentialKey: String
-    private let ciContext = CIContext(options: nil)
-    private let ciLock = NSLock()
 
     public init(
         session: URLSession? = nil,
@@ -213,9 +210,15 @@ public final class AmapWebServiceClient: @unchecked Sendable {
         let originStr = String(format: "%.6f,%.6f", originGCJ.longitude, originGCJ.latitude)
         let destStr = String(format: "%.6f,%.6f", destination.location.longitude, destination.location.latitude)
 
-        let endpoint = mode == .ebike
-            ? "https://restapi.amap.com/v5/direction/electrobike"
-            : "https://restapi.amap.com/v5/direction/bicycling"
+        let endpoint: String
+        switch mode {
+        case .ebike:
+            endpoint = "https://restapi.amap.com/v5/direction/electrobike"
+        case .bike:
+            endpoint = "https://restapi.amap.com/v5/direction/bicycling"
+        case .motorcycle:
+            endpoint = "https://restapi.amap.com/v5/direction/driving"
+        }
         guard var comps = URLComponents(string: endpoint) else {
             throw AmapError.invalidURL
         }
@@ -234,6 +237,39 @@ public final class AmapWebServiceClient: @unchecked Sendable {
         return try Self.parseRouteV5JSON(data, destination: destination, mode: mode)
     }
 
+    /// Fetches a raw PNG/JPEG static map tile of size `sizePx*sizePx` at `zoom` for quantized Mercator backdrops.
+    public func fetchStaticMapPNG(
+        centerGCJ02: NavigationGeoPoint,
+        zoom: Int = 16,
+        sizePx: Int = 512,
+        key: String? = nil
+    ) async throws -> Data {
+        guard let trimmedKey = resolveKey(key) else { throw AmapError.missingKey }
+        guard centerGCJ02.latitude.isFinite, centerGCJ02.longitude.isFinite else {
+            throw AmapError.invalidURL
+        }
+        let clampedPx = min(1024, max(128, sizePx))
+        guard var comps = URLComponents(string: "https://restapi.amap.com/v3/staticmap") else {
+            throw AmapError.invalidURL
+        }
+        comps.queryItems = [
+            URLQueryItem(name: "key", value: trimmedKey),
+            URLQueryItem(name: "location", value: String(format: "%.6f,%.6f", centerGCJ02.longitude, centerGCJ02.latitude)),
+            URLQueryItem(name: "zoom", value: "\(min(17, max(10, zoom)))"),
+            URLQueryItem(name: "size", value: "\(clampedPx)*\(clampedPx)"),
+            URLQueryItem(name: "scale", value: "1")
+        ]
+        guard let url = comps.url else { throw AmapError.invalidURL }
+        let (data, resp) = try await transport(url)
+        if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+            throw AmapError.apiError(info: "HTTP \(http.statusCode)", infocode: "\(http.statusCode)")
+        }
+        guard data.count > 256 else {
+            throw AmapError.decodeFailed
+        }
+        return data
+    }
+
     public func fetchDarkStaticMap(centerGCJ02: NavigationGeoPoint, zoom: Int = 16, key: String? = nil) async -> Data? {
         guard let trimmedKey = resolveKey(key),
               centerGCJ02.latitude.isFinite,
@@ -248,7 +284,7 @@ public final class AmapWebServiceClient: @unchecked Sendable {
             URLQueryItem(name: "key", value: trimmedKey),
             URLQueryItem(name: "location", value: String(format: "%.6f,%.6f", centerGCJ02.longitude, centerGCJ02.latitude)),
             URLQueryItem(name: "zoom", value: "\(zoom)"),
-            URLQueryItem(name: "size", value: "260*220"),
+            URLQueryItem(name: "size", value: "512*512"),
             URLQueryItem(name: "scale", value: "1")
         ]
         guard let url = comps.url else { return nil }
@@ -261,28 +297,11 @@ public final class AmapWebServiceClient: @unchecked Sendable {
         }
     }
 
-    /// Converts a light map tile into a dark-mode low-saturation blue-tinted JPEG using local CoreImage + ImageIO.
+    /// Converts a light map tile into a dark-mode cockpit JPEG using pure CPU CoreGraphics (zero Metal/CIContext).
     public func processDarkMapTile(_ rawImageData: Data) -> Data? {
-        guard let input = CIImage(data: rawImageData),
-              !input.extent.isEmpty,
-              !input.extent.isInfinite else {
+        guard let cgImg = DarkMapTileProcessor.decodeAndDarkStyle(pngData: rawImageData) else {
             return nil
         }
-        let inverted = input.applyingFilter("CIColorInvert")
-        let adjusted = inverted.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 0.35,
-            kCIInputBrightnessKey: -0.18,
-            kCIInputContrastKey: 1.28
-        ])
-        let tinted = adjusted.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: 0.45, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 0.72, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 1.05, w: 0)
-        ])
-        let cgImg: CGImage? = ciLock.withLock {
-            ciContext.createCGImage(tinted, from: input.extent)
-        }
-        guard let cgImg else { return nil }
         return Self.encodeJPEG(cgImg, quality: 0.72)
     }
 
