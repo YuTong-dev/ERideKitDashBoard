@@ -48,6 +48,7 @@ NO_UI_MODULES = [
     "PluginBatteryYanyangBMS",
     "PluginControllerAPT",
     "PluginControllerAUSI",
+    "PluginControllerBST",
     "PluginControllerFarDriver",
     "PluginControllerLingbo",
     "PluginControllerSPD",
