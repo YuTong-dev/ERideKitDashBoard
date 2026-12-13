@@ -1,0 +1,94 @@
+name: macOS CI Verification (Apple Silicon)
+
+on:
+  push:
+    branches:
+      - main
+      - feat/dashboard-upgrade
+      - 'feat/**'
+      - 'batch/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-macos:
+    name: Apple Silicon SwiftPM + E2E + Xcode + PreviewCLI
+    runs-on: macos-15
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Apple Silicon runner & toolchain
+        run: |
+          echo "Arch: $(uname -m)"
+          echo "CPU:  $(sysctl -n machdep.cpu.brand_string)"
+          xcodebuild -version
+          swift --version
+          python3 --version
+
+      - name: Static Architecture Guard & Xcode Project Sync
+        run: |
+          python3 Tools/arch_guard.py
+          python3 Tools/generate_project.py --check
+
+      - name: Channel A CI-compatible Infra Checks (SwiftPM Topology, pbxproj plutil, App Shell)
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          sys.path.insert(0, str(pathlib.Path("Tests/ERideKitE2ETests").resolve()))
+          import run_e2e
+
+          root = pathlib.Path(".").resolve()
+          e2e = (root / "Tests/ERideKitE2ETests").resolve()
+          checks = [
+              run_e2e.check_f1_swiftpm_topology(root),
+              run_e2e.check_f2_xcode_project(root),
+              run_e2e.check_f3_static_arch_guard(root, e2e),
+              run_e2e.check_f5_legacy_cleanup(root),
+              run_e2e.check_f34_to_f38_app_shell(root),
+              run_e2e.check_a9_phase2_host_shell(root),
+          ]
+          failed = 0
+          for r in checks:
+              status = "PASS" if r.passed else "FAIL"
+              print(f"[{status}] {r.check_id}: {r.details}")
+              if not r.passed:
+                  failed += 1
+                  for v in r.violations:
+                      print(f"  ! {v}")
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: SwiftPM Unit & Fuzz Tests (Packages/ERideKit — 20 test targets)
+        run: swift test --package-path Packages/ERideKit
+
+      - name: E2E Channel B (SwiftPM Standalone Suite)
+        run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift
+
+      - name: E2E Channel C (iOS Simulator Debug + Release Build & Symbol Gate)
+        run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode xcode
+
+      - name: ERidePreviewCLI Self-Test & Render Visual Snapshots
+        run: |
+          swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --self-test
+          mkdir -p /tmp/eride_previews/all_themes /tmp/eride_previews/screens /tmp/eride_previews/states
+          swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --dump-all /tmp/eride_previews/all_themes --screen 5inch --keepout-overlay
+          swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --dump-screens /tmp/eride_previews/screens --theme cockpit --keepout-overlay
+          swift run --package-path Tools/ERidePreviewCLI ERidePreviewCLI --dump-states /tmp/eride_previews/states --theme cockpit --screen 5inch
+
+      - name: Upload Dashboard Visual Preview Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eride-dashboard-previews-${{ github.run_number }}
+          path: /tmp/eride_previews
+          if-no-files-found: ignore
+          retention-days: 14
