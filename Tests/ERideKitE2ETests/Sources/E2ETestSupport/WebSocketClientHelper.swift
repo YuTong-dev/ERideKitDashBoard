@@ -403,9 +403,9 @@ public final class WebSocketClientHelper: @unchecked Sendable {
         if len <= 125 {
             out.append(0x80 | UInt8(len))
         } else if len <= 65_535 {
-            out.append(contentsOf: [0x80 | 126, UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
+            out.append(contentsOf: [UInt8(0x80 | 126), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
         } else {
-            out.append(0x80 | 127)
+            out.append(UInt8(0x80 | 127))
             let len64 = UInt64(len)
             for shift in stride(from: 56, through: 0, by: -8) {
                 out.append(UInt8((len64 >> shift) & 0xFF))
