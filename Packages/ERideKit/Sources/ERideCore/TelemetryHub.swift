@@ -274,7 +274,8 @@ public final class TelemetryHub: @unchecked Sendable {
             tirePressure: arb.tirePressure,
             navigation: navigation,
             weather: weather,
-            bmsSummary: arb.bmsSummary
+            bmsSummary: arb.bmsSummary,
+            controllerSummary: arb.controllerSummary
         )
 
         let ownershipChanged: Bool = lock.withLock {

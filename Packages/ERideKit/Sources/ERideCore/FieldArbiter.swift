@@ -47,6 +47,7 @@ public enum FieldArbiter {
 
         public var powerEvidences: [PowerEvidence]
         public var bmsSummary: BMSTelemetrySummary?
+        public var controllerSummary: ControllerTelemetrySummary?
 
         public init(
             ownership: FieldOwnershipMap = FieldOwnershipMap(),
@@ -83,7 +84,8 @@ public enum FieldArbiter {
             controllerConnected: Bool = false,
             batteryBMSConnected: Bool = false,
             powerEvidences: [PowerEvidence] = [],
-            bmsSummary: BMSTelemetrySummary? = nil
+            bmsSummary: BMSTelemetrySummary? = nil,
+            controllerSummary: ControllerTelemetrySummary? = nil
         ) {
             self.ownership = ownership
             self.primaryOrigin = primaryOrigin
@@ -120,6 +122,7 @@ public enum FieldArbiter {
             self.batteryBMSConnected = batteryBMSConnected
             self.powerEvidences = powerEvidences
             self.bmsSummary = bmsSummary
+            self.controllerSummary = controllerSummary
         }
     }
 
@@ -271,10 +274,11 @@ public enum FieldArbiter {
         }
 
         // Controller supplemental metadata (from fresh controller observation)
-        let latestController = fresh
+        let latestControllerList = fresh
             .filter { $0.origin.domain == .controller }
             .sorted { $0.observedUptime > $1.observedUptime }
-            .first
+        let latestController = latestControllerList.first
+        let latestControllerSummary = latestControllerList.compactMap(\.controllerSummary).first
         let latestVehicleHead = fresh
             .filter { $0.origin.domain == .vehicleHead }
             .sorted { $0.observedUptime > $1.observedUptime }
@@ -337,7 +341,8 @@ public enum FieldArbiter {
             controllerConnected: latestController != nil,
             batteryBMSConnected: latestBMS != nil,
             powerEvidences: freshEvidences,
-            bmsSummary: latestBMSSummary
+            bmsSummary: latestBMSSummary,
+            controllerSummary: latestControllerSummary
         )
     }
 

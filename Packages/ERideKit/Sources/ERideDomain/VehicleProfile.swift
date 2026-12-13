@@ -160,22 +160,51 @@ public struct BatteryPackSpec: Codable, Equatable, Sendable {
     }
 }
 
-/// Wheel circumference calibration parameters owned by a vehicle profile.
+/// Wheel circumference, geometry, and speed calibration parameters owned by a vehicle profile.
 public struct CalibrationSpec: Codable, Equatable, Sendable {
     public static let defaultCircumferenceMeters: Double = 0.8286
+    public static let defaultSpeedCalibrationFactor: Double = 1.0
+    public static let minSpeedCalibrationFactor: Double = 0.70
+    public static let maxSpeedCalibrationFactor: Double = 1.30
+    public static let defaultPolePairs: Int = 20
+    public static let defaultGearRatio: Double = 1.0
 
     public var circumferenceMeters: Double
     public var previousCircumferenceMeters: Double
     public var lastCalibrationSummary: String
+    public var speedCalibrationFactor: Double
+    public var autoSyncParamsEnabled: Bool
+    public var manualOverrideCircumference: Bool
+    public var manualOverridePolePairs: Bool
+    public var manualOverrideGearRatio: Bool
+    public var polePairs: Int
+    public var gearRatio: Double
+    public var lastAutoSyncedSummary: String?
 
     public init(
         circumferenceMeters: Double = CalibrationSpec.defaultCircumferenceMeters,
         previousCircumferenceMeters: Double = CalibrationSpec.defaultCircumferenceMeters,
-        lastCalibrationSummary: String = "默认等效周长 (0.8286 m)"
+        lastCalibrationSummary: String = "默认等效周长 (0.8286 m)",
+        speedCalibrationFactor: Double = CalibrationSpec.defaultSpeedCalibrationFactor,
+        autoSyncParamsEnabled: Bool = true,
+        manualOverrideCircumference: Bool = false,
+        manualOverridePolePairs: Bool = false,
+        manualOverrideGearRatio: Bool = false,
+        polePairs: Int = CalibrationSpec.defaultPolePairs,
+        gearRatio: Double = CalibrationSpec.defaultGearRatio,
+        lastAutoSyncedSummary: String? = nil
     ) {
         self.circumferenceMeters = Self.clampCircumference(circumferenceMeters)
         self.previousCircumferenceMeters = Self.clampCircumference(previousCircumferenceMeters)
         self.lastCalibrationSummary = lastCalibrationSummary
+        self.speedCalibrationFactor = Self.clampSpeedFactor(speedCalibrationFactor)
+        self.autoSyncParamsEnabled = autoSyncParamsEnabled
+        self.manualOverrideCircumference = manualOverrideCircumference
+        self.manualOverridePolePairs = manualOverridePolePairs
+        self.manualOverrideGearRatio = manualOverrideGearRatio
+        self.polePairs = Self.clampPolePairs(polePairs)
+        self.gearRatio = Self.clampGearRatio(gearRatio)
+        self.lastAutoSyncedSummary = Self.sanitizeSummary(lastAutoSyncedSummary)
     }
 
     public init(from decoder: Decoder) throws {
@@ -184,10 +213,88 @@ public struct CalibrationSpec: Codable, Equatable, Sendable {
             ?? Self.defaultCircumferenceMeters
         let previous = container.lossyDecodeFiniteDouble(forKey: .previousCircumferenceMeters)
             ?? Self.defaultCircumferenceMeters
+        let speedFactor = container.lossyDecodeFiniteDouble(forKey: .speedCalibrationFactor)
+            ?? Self.defaultSpeedCalibrationFactor
+        let rawPolePairs = container.lossyDecode(Int.self, forKey: .polePairs)
+            ?? Self.defaultPolePairs
+        let rawGearRatio = container.lossyDecodeFiniteDouble(forKey: .gearRatio)
+            ?? Self.defaultGearRatio
+
         self.circumferenceMeters = Self.clampCircumference(current)
         self.previousCircumferenceMeters = Self.clampCircumference(previous)
         self.lastCalibrationSummary = container.lossyDecode(String.self, forKey: .lastCalibrationSummary)
             ?? "默认等效周长 (0.8286 m)"
+        self.speedCalibrationFactor = Self.clampSpeedFactor(speedFactor)
+        self.autoSyncParamsEnabled = container.lossyDecode(Bool.self, forKey: .autoSyncParamsEnabled) ?? true
+        self.manualOverrideCircumference = container.lossyDecode(Bool.self, forKey: .manualOverrideCircumference) ?? false
+        self.manualOverridePolePairs = container.lossyDecode(Bool.self, forKey: .manualOverridePolePairs) ?? false
+        self.manualOverrideGearRatio = container.lossyDecode(Bool.self, forKey: .manualOverrideGearRatio) ?? false
+        self.polePairs = Self.clampPolePairs(rawPolePairs)
+        self.gearRatio = Self.clampGearRatio(rawGearRatio)
+        self.lastAutoSyncedSummary = Self.sanitizeSummary(
+            container.lossyDecode(String.self, forKey: .lastAutoSyncedSummary)
+        )
+    }
+
+    /// Applies auto-discovered controller parameters while honoring user manual-override locks
+    /// and strict physical range guards. Extreme out-of-range inputs are ignored without mutating fields.
+    public func applyingAutoParams(
+        _ params: AutoSyncedVehicleParams,
+        forceOverwriteManual: Bool = false
+    ) -> CalibrationSpec {
+        guard forceOverwriteManual || autoSyncParamsEnabled else {
+            return self
+        }
+        var next = self
+
+        let candidateCircumference: Double? = {
+            if let circ = params.suggestedCircumferenceMeters,
+               circ.isFinite, circ >= 0.20, circ <= 3.50 {
+                return circ
+            }
+            if let inches = params.wheelDiameterInches,
+               inches.isFinite, inches >= 4.0, inches <= 40.0 {
+                let computed = inches * 0.0254 * Double.pi
+                if computed.isFinite, computed >= 0.20, computed <= 3.50 {
+                    return computed
+                }
+            }
+            return nil
+        }()
+
+        if let circ = candidateCircumference, (forceOverwriteManual || !next.manualOverrideCircumference) {
+            if abs(next.circumferenceMeters - circ) > 0.0005 {
+                next.previousCircumferenceMeters = next.circumferenceMeters
+                next.circumferenceMeters = circ
+                next.lastCalibrationSummary = String(format: "控制器自动同步 (%.4f m)", circ)
+            }
+            if forceOverwriteManual {
+                next.manualOverrideCircumference = false
+            }
+        }
+
+        if let p = params.polePairs, (1...64).contains(p), (forceOverwriteManual || !next.manualOverridePolePairs) {
+            next.polePairs = p
+            if forceOverwriteManual {
+                next.manualOverridePolePairs = false
+            }
+        }
+
+        if let ratio = params.gearRatio,
+           ratio.isFinite, ratio >= 0.2, ratio <= 20.0,
+           (forceOverwriteManual || !next.manualOverrideGearRatio) {
+            next.gearRatio = ratio
+            if forceOverwriteManual {
+                next.manualOverrideGearRatio = false
+            }
+        }
+
+        let summary = params.userSummaryText
+        if !summary.isEmpty {
+            next.lastAutoSyncedSummary = summary
+        }
+
+        return next
     }
 
     private static func clampCircumference(_ value: Double) -> Double {
@@ -195,6 +302,28 @@ public struct CalibrationSpec: Codable, Equatable, Sendable {
             return defaultCircumferenceMeters
         }
         return value
+    }
+
+    private static func clampSpeedFactor(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultSpeedCalibrationFactor }
+        return max(minSpeedCalibrationFactor, min(maxSpeedCalibrationFactor, value))
+    }
+
+    private static func clampPolePairs(_ value: Int) -> Int {
+        max(1, min(64, value))
+    }
+
+    private static func clampGearRatio(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultGearRatio }
+        return max(0.2, min(20.0, value))
+    }
+
+    private static func sanitizeSummary(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }
 

@@ -2111,6 +2111,7 @@ def check_f34_to_f38_app_shell(repo_root: pathlib.Path) -> CheckResult:
         "UI/Garage/DataSourceWaterfallView.swift",
         "UI/Garage/AdvancedRoutingSheetView.swift",
         "UI/Garage/BatterySlotSheetView.swift",
+        "UI/Garage/ControllerSlotSheetView.swift",
         "UI/PluginSheets/NinebotVehicleSheetView.swift",
         "UI/PluginSheets/LingboControllerSheetView.swift",
         "UI/PluginSheets/NinebotDisplaySheetView.swift",
@@ -2511,6 +2512,7 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
     builder_path = app_dir / "UI" / "Garage" / "VehicleBuilderSheetView.swift"
     garage_view_path = app_dir / "UI" / "Garage" / "GarageView.swift"
     battery_sheet_path = app_dir / "UI" / "Garage" / "BatterySlotSheetView.swift"
+    controller_sheet_path = app_dir / "UI" / "Garage" / "ControllerSlotSheetView.swift"
 
     for p in (
         slot_bindings_path,
@@ -2521,6 +2523,7 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
         builder_path,
         garage_view_path,
         battery_sheet_path,
+        controller_sheet_path,
     ):
         if not p.is_file():
             violations.append(f"Missing Phase 2A host file: {p.relative_to(repo_root)}")
@@ -2645,9 +2648,23 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
         else:
             if "logger.log" not in auto_param_block:
                 violations.append("AppContainer.swift onAutoParamsDiscovered must log discovered parameters")
-            for forbidden_mut in ("saveProfile", "updateActiveVehicleCircumference", ".calibration"):
+            for forbidden_mut in ("saveProfile", "updateActiveVehicleCircumference"):
                 if forbidden_mut in auto_param_block:
-                    violations.append(f"AppContainer.swift onAutoParamsDiscovered must stay logging-only (found '{forbidden_mut}')")
+                    violations.append(
+                        f"AppContainer.swift onAutoParamsDiscovered must not perform unguarded mutation ('{forbidden_mut}')"
+                    )
+            uses_helper = "applyDiscoveredAutoParams(" in auto_param_block
+            uses_guarded_inline = "applyingAutoParams(" in auto_param_block
+            if not (uses_helper or uses_guarded_inline):
+                violations.append(
+                    "AppContainer.swift onAutoParamsDiscovered must route through guarded applyingAutoParams closed loop"
+                )
+            elif uses_helper:
+                apply_block = _extract_balanced_brace_block(ac_txt, r"func\s+applyDiscoveredAutoParams\s*\(")
+                if not apply_block or "applyingAutoParams(" not in apply_block:
+                    violations.append(
+                        "AppContainer.swift applyDiscoveredAutoParams must guard calibration updates with applyingAutoParams("
+                    )
 
     # 4. GarageViewModel.swift
     if garage_vm_path.is_file():
@@ -2684,6 +2701,8 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
             violations.append("GarageView.swift missing telemetryVM.displayStats.portConflictDetected indicator")
         if ".bleScanner(slot: .batteryBMS)" not in gv_txt or "slotKind: .batteryAndRange" not in gv_txt:
             violations.append("GarageView.swift missing Slot 4 BMS scan/bind or BMS config action")
+        if "ControllerSlotSheetView(" not in gv_txt or ".motorController" not in gv_txt:
+            violations.append("GarageView.swift must route all .motorController plugins to ControllerSlotSheetView")
 
     if battery_sheet_path.is_file():
         bs_txt = strip_swift_comments(battery_sheet_path.read_text(encoding="utf-8", errors="replace"), strip_strings=False)
@@ -4519,7 +4538,8 @@ let package = Package(
                 "    func needsHighFrequencyUITick() -> Bool { renderBox.isDisplayDemandActive() }\n"
                 "    func buildCfg() { PluginRegistry.resolveDisplaySettings(for: p); PluginRegistry.makeDisplayStartConfig(settings: s) }\n"
                 "    func refreshCredentialSummary() { _ = SlotPeripheralBindings.decode(); _ = PluginRegistry.descriptor }\n"
-                "    func wire() { capabilityRouter.onAutoParamsDiscovered = { params in logger.log(params) } }\n"
+                "    func wire() { capabilityRouter.onAutoParamsDiscovered = { params in logger.log(params); self.applyDiscoveredAutoParams(params) } }\n"
+                "    func applyDiscoveredAutoParams(_ params: AutoSyncedVehicleParams) { _ = cal.applyingAutoParams(params) }\n"
                 "}\n"
             )
             container.write_text(container_ok, encoding="utf-8")
@@ -4544,13 +4564,21 @@ let package = Package(
 
             (garage / "GarageView.swift").write_text(
                 "struct GarageView {\n"
-                "    func routeForPlugin(pluginID: String, slotKind: Int) -> Route { .genericPlugin(pluginID: pluginID, slotKind: slotKind) }\n"
-                "    func body() { _ = GenericPluginConfigSheetView(); _ = telemetryVM.displayStats.portConflictDetected; _ = .bleScanner(slot: .batteryBMS); _ = (slotKind: .batteryAndRange) }\n"
+                "    func routeForPlugin(pluginID: String, slotKind: Int) -> Route {\n"
+                "        if slotKind == .motorController { return .controllerSlot }\n"
+                "        return .genericPlugin(pluginID: pluginID, slotKind: slotKind)\n"
+                "    }\n"
+                "    func body() { _ = ControllerSlotSheetView(); _ = GenericPluginConfigSheetView(); _ = telemetryVM.displayStats.portConflictDetected; _ = .bleScanner(slot: .batteryBMS); _ = (slotKind: .batteryAndRange) }\n"
                 "}\n",
                 encoding="utf-8",
             )
             (garage / "BatterySlotSheetView.swift").write_text(
                 "struct BatterySlotSheetView { func body() { BLEScannerSheetView(); _ = .batteryBMS; GenericPluginConfigSheetView() } }\n",
+                encoding="utf-8",
+            )
+            controller_sheet = garage / "ControllerSlotSheetView.swift"
+            controller_sheet.write_text(
+                "struct ControllerSlotSheetView { func body() {} }\n",
                 encoding="utf-8",
             )
             generic_sheet = sheets / "GenericPluginConfigSheetView.swift"
@@ -4570,8 +4598,10 @@ let package = Package(
             container.write_text(container_ok.replace("onPullFrameRequested", "onFrameCleared", 1), encoding="utf-8")
             self.assertFalse(check_a9_phase2_host_shell(root).passed)
 
-            # Mutation (c): saveProfile inside onAutoParamsDiscovered
+            # Mutation (c): unguarded saveProfile inside onAutoParamsDiscovered or missing applyingAutoParams guard
             container.write_text(container_ok.replace("logger.log(params)", "logger.log(params); saveProfile()"), encoding="utf-8")
+            self.assertFalse(check_a9_phase2_host_shell(root).passed)
+            container.write_text(container_ok.replace("applyingAutoParams(params)", "mutateDirectly(params)"), encoding="utf-8")
             self.assertFalse(check_a9_phase2_host_shell(root).passed)
             container.write_text(container_ok, encoding="utf-8")
 

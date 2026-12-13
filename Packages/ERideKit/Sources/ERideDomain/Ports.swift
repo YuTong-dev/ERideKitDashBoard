@@ -55,17 +55,25 @@ public struct BLEPreSubscribeWrite: Equatable, Sendable {
     public var characteristicUUID: String
     public var payload: Data
     public var writeWithResponse: Bool
+    public var postWriteDelaySeconds: TimeInterval
+    public var requirePinnedPeripheralID: Bool
 
     public init(
         serviceUUID: String,
         characteristicUUID: String,
         payload: Data,
-        writeWithResponse: Bool = true
+        writeWithResponse: Bool = true,
+        postWriteDelaySeconds: TimeInterval = 0,
+        requirePinnedPeripheralID: Bool = true
     ) {
         self.serviceUUID = serviceUUID
         self.characteristicUUID = characteristicUUID
         self.payload = payload
         self.writeWithResponse = writeWithResponse
+        self.postWriteDelaySeconds = (postWriteDelaySeconds.isFinite && postWriteDelaySeconds > 0)
+            ? postWriteDelaySeconds
+            : 0
+        self.requirePinnedPeripheralID = requirePinnedPeripheralID
     }
 }
 
@@ -115,6 +123,9 @@ public struct BLELinkProfile: Equatable, Sendable {
     public var requiresUnfilteredForegroundScan: Bool
     public var silentWriteFlipTimeoutSeconds: TimeInterval
     public var additionalChannels: [BLEGATTChannel]
+    public var allowGenericEndpointFallback: Bool
+    public var usesRandomAddressPerBoot: Bool
+    public var pinnedPeripheralID: UUID?
 
     /// Deduplicated union of primary `serviceUUIDs` and `additionalChannels.map(\.serviceUUID)`.
     public var allCandidateServiceUUIDs: [String] {
@@ -151,7 +162,10 @@ public struct BLELinkProfile: Equatable, Sendable {
         gattSettleDelaySeconds: TimeInterval = 0,
         requiresUnfilteredForegroundScan: Bool = false,
         silentWriteFlipTimeoutSeconds: TimeInterval = 2.5,
-        additionalChannels: [BLEGATTChannel] = []
+        additionalChannels: [BLEGATTChannel] = [],
+        allowGenericEndpointFallback: Bool = true,
+        usesRandomAddressPerBoot: Bool = false,
+        pinnedPeripheralID: UUID? = nil
     ) {
         self.slotID = slotID
         self.pluginID = pluginID
@@ -167,6 +181,9 @@ public struct BLELinkProfile: Equatable, Sendable {
         self.requiresUnfilteredForegroundScan = requiresUnfilteredForegroundScan
         self.silentWriteFlipTimeoutSeconds = silentWriteFlipTimeoutSeconds
         self.additionalChannels = additionalChannels
+        self.allowGenericEndpointFallback = allowGenericEndpointFallback
+        self.usesRandomAddressPerBoot = usesRandomAddressPerBoot
+        self.pinnedPeripheralID = pinnedPeripheralID
     }
 }
 
@@ -387,6 +404,116 @@ public extension VehicleHeadPlugin {
     func nudgeReconnectIfNeeded() {}
 }
 
+/// Standard secret storage keys shared across motor-controller plugins.
+public enum ControllerSecretKeys {
+    public static let password = "controller_password"
+}
+
+/// Single outbound motor-controller command frame with an optional post-transmit pacing delay.
+public struct ControllerOutboundFrame: Equatable, Sendable {
+    public var data: Data
+    public var delayAfterMs: Int
+
+    public init(data: Data, delayAfterMs: Int = 0) {
+        self.data = data.startIndex == 0 ? data : Data(data)
+        self.delayAfterMs = max(0, delayAfterMs)
+    }
+}
+
+/// Scheduled outbound burst and optional next poll interval returned by a motor-controller driver tick.
+public struct ControllerTickPlan: Equatable, Sendable {
+    public var frames: [ControllerOutboundFrame]
+    public var nextPollIntervalMs: Int?
+    public var diagnosticMessage: String?
+
+    public static let none = ControllerTickPlan(frames: [])
+
+    public init(
+        frames: [ControllerOutboundFrame] = [],
+        nextPollIntervalMs: Int? = nil,
+        diagnosticMessage: String? = nil
+    ) {
+        self.frames = frames
+        self.nextPollIntervalMs = nextPollIntervalMs
+        self.diagnosticMessage = diagnosticMessage
+    }
+}
+
+/// Validation policy for optional per-controller connection passcodes stored in `SecretStoreProtocol`.
+public enum ControllerPasswordPolicy: String, Codable, Equatable, Sendable {
+    case none
+    case numeric6Digits
+    case printableASCII4
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = ControllerPasswordPolicy(rawValue: raw) ?? .none
+    }
+
+    public var maxLength: Int {
+        switch self {
+        case .none: return 0
+        case .numeric6Digits: return 6
+        case .printableASCII4: return 4
+        }
+    }
+
+    public var inputHint: String {
+        switch self {
+        case .none: return ""
+        case .numeric6Digits: return "6 位数字，无密码留空即可"
+        case .printableASCII4: return "4 位字母/数字/符号，无密码留空即可"
+        }
+    }
+
+    /// Validates a raw user password string (empty string is always valid and means no password).
+    public func isValid(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        switch self {
+        case .none:
+            return false
+        case .numeric6Digits:
+            return trimmed.count == 6 && trimmed.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+        case .printableASCII4:
+            return trimmed.count == 4 && trimmed.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7E }
+        }
+    }
+}
+
+/// Declarative UI and runtime capability profile advertised by a `MotorControllerDriver`.
+public struct ControllerCapabilityProfile: Equatable, Sendable {
+    public var supportsAutoParamSync: Bool
+    public var usesPolePairsForSpeed: Bool
+    public var usesWheelGeometryForSpeed: Bool
+    public var supportsSpeedCalibrationFactor: Bool
+    public var passwordPolicy: ControllerPasswordPolicy
+    public var usesRandomAddressPerBoot: Bool
+    public var supportsAdaptivePolling: Bool
+    public var supportsProtocolModeSelection: Bool
+
+    public init(
+        supportsAutoParamSync: Bool = false,
+        usesPolePairsForSpeed: Bool = false,
+        usesWheelGeometryForSpeed: Bool = true,
+        supportsSpeedCalibrationFactor: Bool = true,
+        passwordPolicy: ControllerPasswordPolicy = .none,
+        usesRandomAddressPerBoot: Bool = true,
+        supportsAdaptivePolling: Bool = false,
+        supportsProtocolModeSelection: Bool = false
+    ) {
+        self.supportsAutoParamSync = supportsAutoParamSync
+        self.usesPolePairsForSpeed = usesPolePairsForSpeed
+        self.usesWheelGeometryForSpeed = usesWheelGeometryForSpeed
+        self.supportsSpeedCalibrationFactor = supportsSpeedCalibrationFactor
+        self.passwordPolicy = passwordPolicy
+        self.usesRandomAddressPerBoot = usesRandomAddressPerBoot
+        self.supportsAdaptivePolling = supportsAdaptivePolling
+        self.supportsProtocolModeSelection = supportsProtocolModeSelection
+    }
+}
+
 /// Slot 3 port: motor controller driver.
 public protocol MotorControllerDriver: Sendable {
     var pluginID: String { get }
@@ -395,26 +522,131 @@ public protocol MotorControllerDriver: Sendable {
     var commandGuard: any CommandGuardPolicy { get }
     var defaultPollIntervalMs: Int { get }
     var autoConnectEnabled: Bool { get }
+    var capabilities: ControllerCapabilityProfile { get }
+    var extraHandshakeGraceSeconds: TimeInterval { get }
+    var minimumWriteModeProbeSeconds: TimeInterval { get }
+    var supportsWriteModeAutoFlip: Bool { get }
 
     func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int
     func configure(profile: VehicleProfile)
+    func configure(profile: VehicleProfile, secret: String?)
+    func linkProfile(forDeviceNameHint nameHint: String, secret: String?) -> BLELinkProfile
+    func onSessionConnected(deviceName: String, activeServiceUUID: String?)
+    func onWriteModeFlipped(uptime: TimeInterval) -> [ControllerOutboundFrame]
     func initialHandshakeCommands() -> [Data]
+    func initialHandshakeFrames() -> [ControllerOutboundFrame]
     func pollCommand(
         speedKmh: Double?,
         powerWatts: Double?,
         nowUptime: TimeInterval
     ) -> (command: Data, suggestedIntervalMs: Int)?
+    func nextPollPlan(
+        speedKmh: Double?,
+        powerWatts: Double?,
+        nowUptime: TimeInterval,
+        connectedAtUptime: TimeInterval,
+        lastRealtimeUptime: TimeInterval?,
+        lastWriteUptime: TimeInterval?
+    ) -> ControllerTickPlan
     func ingestNotification(
         data: Data,
         characteristicUUID: String,
         timestamp: Date,
         uptime: TimeInterval
     ) -> [TelemetryObservation]
+    func recomputeDerivedObservationIfPossible(
+        timestamp: Date,
+        uptime: TimeInterval
+    ) -> TelemetryObservation?
+    func requestReSyncAutoParams()
+    func requiresSessionReconnect(
+        from oldProfile: VehicleProfile,
+        oldSecret: String?,
+        to newProfile: VehicleProfile,
+        newSecret: String?
+    ) -> Bool
     func resetSession()
 }
 
 public extension MotorControllerDriver {
     var autoConnectEnabled: Bool { true }
+    var capabilities: ControllerCapabilityProfile { ControllerCapabilityProfile() }
+    var extraHandshakeGraceSeconds: TimeInterval { 0 }
+    var minimumWriteModeProbeSeconds: TimeInterval { 0 }
+    var supportsWriteModeAutoFlip: Bool { true }
+
+    func configure(profile: VehicleProfile, secret: String?) {
+        _ = secret
+        configure(profile: profile)
+    }
+
+    func linkProfile(forDeviceNameHint nameHint: String, secret: String?) -> BLELinkProfile {
+        _ = nameHint
+        _ = secret
+        return linkProfile
+    }
+
+    func onSessionConnected(deviceName: String, activeServiceUUID: String?) {
+        _ = deviceName
+        _ = activeServiceUUID
+    }
+
+    func onWriteModeFlipped(uptime: TimeInterval) -> [ControllerOutboundFrame] {
+        _ = uptime
+        return []
+    }
+
+    func initialHandshakeFrames() -> [ControllerOutboundFrame] {
+        let commands = initialHandshakeCommands()
+        return commands.enumerated().map { idx, cmd in
+            ControllerOutboundFrame(
+                data: cmd,
+                delayAfterMs: idx + 1 < commands.count ? 70 : 0
+            )
+        }
+    }
+
+    func nextPollPlan(
+        speedKmh: Double?,
+        powerWatts: Double?,
+        nowUptime: TimeInterval,
+        connectedAtUptime: TimeInterval,
+        lastRealtimeUptime: TimeInterval?,
+        lastWriteUptime: TimeInterval?
+    ) -> ControllerTickPlan {
+        _ = connectedAtUptime
+        _ = lastRealtimeUptime
+        _ = lastWriteUptime
+        guard let poll = pollCommand(speedKmh: speedKmh, powerWatts: powerWatts, nowUptime: nowUptime) else {
+            return .none
+        }
+        return ControllerTickPlan(
+            frames: [ControllerOutboundFrame(data: poll.command)],
+            nextPollIntervalMs: poll.suggestedIntervalMs
+        )
+    }
+
+    func recomputeDerivedObservationIfPossible(
+        timestamp: Date,
+        uptime: TimeInterval
+    ) -> TelemetryObservation? {
+        _ = timestamp
+        _ = uptime
+        return nil
+    }
+
+    func requestReSyncAutoParams() {}
+
+    func requiresSessionReconnect(
+        from oldProfile: VehicleProfile,
+        oldSecret: String?,
+        to newProfile: VehicleProfile,
+        newSecret: String?
+    ) -> Bool {
+        if oldSecret != newSecret { return true }
+        if oldProfile.controllerPluginID != newProfile.controllerPluginID { return true }
+        return false
+    }
 }
 
 /// Slot 4 port: battery / energy observation plugin.
@@ -639,6 +871,24 @@ public protocol SecretStoreProtocol: AnyObject, Sendable {
 }
 
 public extension SecretStoreProtocol {
+    func loadProfileString(profileID: UUID, pluginID: String, key: String) -> CredentialLoadResult<String> {
+        switch loadProfileSecret(profileID: profileID, pluginID: pluginID, key: key) {
+        case .notConfigured:
+            return .notConfigured
+        case .corrupted(let reason):
+            return .corrupted(reason: reason)
+        case .loaded(let data):
+            guard let string = String(data: data, encoding: .utf8) else {
+                return .corrupted(reason: "Secret payload is not valid UTF-8")
+            }
+            return .loaded(string)
+        }
+    }
+
+    func saveProfileString(_ value: String, profileID: UUID, pluginID: String, key: String) throws {
+        try saveProfileSecret(Data(value.utf8), profileID: profileID, pluginID: pluginID, key: key)
+    }
+
     func loadGlobalString(scope: String, key: String) -> CredentialLoadResult<String> {
         switch loadGlobalSecret(scope: scope, key: key) {
         case .notConfigured:

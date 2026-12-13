@@ -351,6 +351,9 @@ final class AppContainer: ObservableObject {
     private var lastStreamRecoveryUptime: TimeInterval = 0
     private var lastTripMetrics: TripMetricsInput = .zero
     private var lastControllerRPM: Int?
+    private var latestControllerChecksumErrors: Int = 0
+    private var lastDiscoveredAutoParams: AutoSyncedVehicleParams?
+    private var forceNextAutoParamOverwrite: Bool = false
     private var lastDisplayWakeState: DisplayWakeState = .disabled
     private var pendingAutoArchiveGraceActive = false
     private var cachedAmapKey: String?
@@ -460,16 +463,146 @@ final class AppContainer: ObservableObject {
                 logger.log("已从旧版 Keychain 迁移高德 Web 服务密钥", category: "MIGRATE")
             }
         }
+
+        // One-time silent migration: move legacy plaintext Lingbo FFC0 password out of pluginConfigs into SecretStoreProtocol
+        for profile in profileStore.profiles {
+            _ = migrateLegacyControllerPasswordIfNeeded(for: profile)
+        }
     }
 
     private func registerKnownSecretsForRedaction() {
         if case .loaded(let amapKey) = amapClient.loadSavedKeyResult() {
             logger.registerSecret(amapKey)
         }
-        if let profile = profileStore.activeProfile,
-           case .loaded(let cred) = NinebotPairingSession.loadCredential(profileID: profile.id, secretStore: secretStore) {
-            registerCredentialSecrets(cred)
+        if let profile = profileStore.activeProfile {
+            if case .loaded(let cred) = NinebotPairingSession.loadCredential(profileID: profile.id, secretStore: secretStore) {
+                registerCredentialSecrets(cred)
+            }
+            _ = loadControllerPassword(for: profile)
         }
+    }
+
+    @discardableResult
+    private func migrateLegacyControllerPasswordIfNeeded(for profile: VehicleProfile) -> VehicleProfile {
+        guard profile.controllerPluginID == LingboControllerDriver.pluginID else {
+            return profile
+        }
+        var cfg = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
+        guard let legacyPassword = cfg.ffc0Password?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !legacyPassword.isEmpty else {
+            return profile
+        }
+        if case .notConfigured = secretStore.loadProfileString(
+            profileID: profile.id,
+            pluginID: LingboControllerDriver.pluginID,
+            key: ControllerSecretKeys.password
+        ) {
+            try? secretStore.saveProfileString(
+                legacyPassword,
+                profileID: profile.id,
+                pluginID: LingboControllerDriver.pluginID,
+                key: ControllerSecretKeys.password
+            )
+        }
+        logger.registerSecret(legacyPassword)
+        cfg.ffc0Password = nil
+        var migrated = profile
+        if let data = cfg.encodedData() {
+            migrated.pluginConfigs[LingboControllerDriver.pluginID] = data
+        }
+        if profileStore.profile(for: migrated.id) != nil {
+            profileStore.update(migrated)
+        }
+        logger.log("已将控制器连接密码安全迁移至加密钥匙串", category: "MIGRATE")
+        return migrated
+    }
+
+    func loadControllerPassword(for profile: VehicleProfile) -> String? {
+        guard let pluginID = profile.controllerPluginID else { return nil }
+        switch secretStore.loadProfileString(
+            profileID: profile.id,
+            pluginID: pluginID,
+            key: ControllerSecretKeys.password
+        ) {
+        case .loaded(let raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            logger.registerSecret(trimmed)
+            return trimmed
+        case .notConfigured, .corrupted:
+            return nil
+        }
+    }
+
+    func hasSavedControllerPassword(for profile: VehicleProfile?) -> Bool {
+        guard let profile else { return false }
+        return loadControllerPassword(for: profile) != nil
+    }
+
+    func saveControllerPassword(_ rawPassword: String) throws {
+        guard var profile = profileStore.activeProfile,
+              let pluginID = profile.controllerPluginID else {
+            return
+        }
+        let trimmed = rawPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let policy = activeControllerCapabilities.passwordPolicy
+        guard policy.isValid(trimmed) else {
+            throw NSError(
+                domain: "ERideKitDashBoard.ControllerPassword",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: policy.inputHint]
+            )
+        }
+        if trimmed.isEmpty {
+            try secretStore.deleteProfileSecret(
+                profileID: profile.id,
+                pluginID: pluginID,
+                key: ControllerSecretKeys.password
+            )
+            logger.log("已清除控制器连接密码", category: "CTRL")
+        } else {
+            try secretStore.saveProfileString(
+                trimmed,
+                profileID: profile.id,
+                pluginID: pluginID,
+                key: ControllerSecretKeys.password
+            )
+            logger.registerSecret(trimmed)
+            logger.log("已将控制器连接密码安全保存至钥匙串", category: "CTRL")
+        }
+
+        // Ensure no legacy plaintext password remains in pluginConfigs
+        if pluginID == LingboControllerDriver.pluginID {
+            var cfg = LingboVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if cfg.ffc0Password != nil {
+                cfg.ffc0Password = nil
+                if let data = cfg.encodedData() {
+                    profile.pluginConfigs[pluginID] = data
+                    profileStore.update(profile)
+                }
+            }
+        }
+
+        let effectiveSecret = trimmed.isEmpty ? nil : trimmed
+        let runtimeProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: effectiveSecret)
+        controllerClient?.reloadConfiguration(profile: runtimeProfile, secret: effectiveSecret)
+    }
+
+    private func resolvedControllerNameHint(
+        for profile: VehicleProfile,
+        bindings: SlotPeripheralBindings
+    ) -> String? {
+        if let name = bindings.controllerPeripheralName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return name
+        }
+        if profile.controllerPluginID == LingboControllerDriver.pluginID,
+           let legacyName = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
+            .boundPeripheralName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !legacyName.isEmpty {
+            return legacyName
+        }
+        return nil
     }
 
     private func registerCredentialSecrets(_ cred: NinebotCredential) {
@@ -611,9 +744,11 @@ final class AppContainer: ObservableObject {
         capabilityRouter.onAutoParamsDiscovered = { [weak self] params in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let name = params.controllerModelName, !name.isEmpty {
-                    self.logger.log("控制器自动参数同步：\(name)", category: "CTRL")
-                }
+                let summary = params.userSummaryText.isEmpty
+                    ? (params.controllerModelName ?? params.pluginID)
+                    : params.userSummaryText
+                self.logger.log("控制器自动参数同步：\(summary)", category: "CTRL")
+                self.applyDiscoveredAutoParams(params, forceOverwriteManual: self.forceNextAutoParamOverwrite)
             }
         }
 
@@ -705,7 +840,7 @@ final class AppContainer: ObservableObject {
         autoRideController = AutoRideSessionController()
         syncAutoRideViewModel()
 
-        guard let profile else {
+        guard let rawProfile = profile else {
             cachedDisplaySettings = nil
             renderBox.clearDisplayState()
             sessionVM.syncProfileCapabilities(hasDisplay: false, hasWake: false, hasPowerSource: false)
@@ -726,6 +861,8 @@ final class AppContainer: ObservableObject {
             updateTickLoopCadence()
             return
         }
+
+        let profile = migrateLegacyControllerPasswordIfNeeded(for: rawProfile)
 
         // 1. Slot 1: Vehicle Head
         var registeredCapabilities: [Any] = []
@@ -825,8 +962,8 @@ final class AppContainer: ObservableObject {
                             self.manualCalibrator.recordControllerSample(rpm: rpm, uptime: obs.observedUptime)
                         }
                     }
-                    if let lb = driver as? LingboControllerDriver {
-                        self.telemetryVM.updateLingboTelemetry(lb.lastTelemetry, basicInfo: lb.lastBasicInfo)
+                    if let summary = obs.controllerSummary {
+                        self.latestControllerChecksumErrors = summary.checksumErrors
                     }
                     if self.isInBackground && self.autoRideController.phase == .idle {
                         self.evaluateAutoRide(now: ProcessInfo.processInfo.systemUptime)
@@ -836,21 +973,34 @@ final class AppContainer: ObservableObject {
             client.onStatsChanged = { [weak self, weak client] hz, valid in
                 Task { @MainActor [weak self, weak client] in
                     guard let self, let client, self.controllerClient === client else { return }
-                    let badCRC = (driver as? LingboControllerDriver)?.frameStats.checksumErrors ?? 0
-                    self.telemetryVM.updateControllerStats(hz: hz, valid: valid, badCRC: badCRC)
+                    self.telemetryVM.updateControllerStats(
+                        hz: hz,
+                        valid: valid,
+                        badCRC: self.latestControllerChecksumErrors
+                    )
+                }
+            }
+            client.onResolvedPeripheralIDChanged = { [weak self, weak client] newID, newName in
+                Task { @MainActor [weak self, weak client] in
+                    guard let self, let client, self.controllerClient === client else { return }
+                    self.persistResolvedControllerPeripheral(id: newID, name: newName)
                 }
             }
             client.onLog = { [weak self] msg in
                 self?.logger.log(msg, category: "CTRL")
             }
+            let controllerSecret = loadControllerPassword(for: profile)
+            let runtimeCtrlProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: controllerSecret)
             client.boundPeripheralID = slotBindings.controllerPeripheralID
-            client.configure(profile: profile)
+            client.boundPeripheralNameHint = resolvedControllerNameHint(for: profile, bindings: slotBindings)
+            client.configure(profile: runtimeCtrlProfile, secret: controllerSecret)
             controllerClient = client
             if driver.autoConnectEnabled {
                 client.start()
             } else {
                 garageVM.updateControllerState(.idle, connectedID: nil)
             }
+            syncControllerBackgroundStandby()
             registeredCapabilities.append(driver)
         } else {
             garageVM.updateControllerState(.idle, connectedID: nil)
@@ -972,11 +1122,15 @@ final class AppContainer: ObservableObject {
         }
     }
 
-    private func reloadActiveProfileInPlace(_ profile: VehicleProfile) {
+    private func reloadActiveProfileInPlace(_ rawProfile: VehicleProfile) {
+        let profile = migrateLegacyControllerPasswordIfNeeded(for: rawProfile)
         let slotBindings = SlotPeripheralBindings.decode(from: profile)
         vehicleHead?.reloadConfiguration(profile: profile)
+        let controllerSecret = loadControllerPassword(for: profile)
+        let runtimeCtrlProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: controllerSecret)
         controllerClient?.boundPeripheralID = slotBindings.controllerPeripheralID
-        controllerClient?.configure(profile: profile)
+        controllerClient?.boundPeripheralNameHint = resolvedControllerNameHint(for: profile, bindings: slotBindings)
+        controllerClient?.reloadConfiguration(profile: runtimeCtrlProfile, secret: controllerSecret)
         if let client = controllerClient {
             if !client.driver.autoConnectEnabled && !client.state.isConnected && client.state != .idle {
                 client.stop()
@@ -984,6 +1138,7 @@ final class AppContainer: ObservableObject {
                 client.start()
             }
         }
+        syncControllerBackgroundStandby()
         batteryClient?.boundPeripheralID = slotBindings.batteryBMSPeripheralID
         batteryClient?.configure(profile: profile)
         if let bClient = batteryClient {
@@ -1082,8 +1237,12 @@ final class AppContainer: ObservableObject {
         controllerClient?.onStateChanged = nil
         controllerClient?.onObservation = nil
         controllerClient?.onStatsChanged = nil
+        controllerClient?.onResolvedPeripheralIDChanged = nil
         controllerClient?.onLog = nil
         controllerClient = nil
+        latestControllerChecksumErrors = 0
+        lastDiscoveredAutoParams = nil
+        forceNextAutoParamOverwrite = false
         batteryClient?.stop()
         batteryClient?.onStateChanged = nil
         batteryClient?.onObservation = nil
@@ -1747,6 +1906,7 @@ final class AppContainer: ObservableObject {
         }
 
         refreshEffectiveScreenProfile(startCfg.screenProfile)
+        controllerClient?.setBackgroundStandbyMode(false)
         batteryClient?.setBackgroundStandbyMode(false)
         display.start(config: startCfg)
         renderBox.wakeFrameGate(at: now)
@@ -1769,6 +1929,7 @@ final class AppContainer: ObservableObject {
             keepAlive.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        syncControllerBackgroundStandby()
         syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         logger.log(userInitiated ? "已手动停止投屏（本趟不再自动拉起）" : "已停止仪表投屏", category: "STREAM")
@@ -1885,6 +2046,82 @@ final class AppContainer: ObservableObject {
     private func syncBatteryBackgroundStandby() {
         let shouldStandby = isInBackground && !needsBackgroundKeepAlive
         batteryClient?.setBackgroundStandbyMode(shouldStandby)
+    }
+
+    private func syncControllerBackgroundStandby() {
+        let shouldStandby = isInBackground && !needsBackgroundKeepAlive
+        controllerClient?.setBackgroundStandbyMode(shouldStandby)
+    }
+
+    var activeControllerCapabilities: ControllerCapabilityProfile {
+        if let driver = controllerClient?.driver {
+            return PluginRegistry.effectiveControllerCapabilities(for: driver)
+        }
+        return PluginRegistry.effectiveControllerCapabilities(for: profileStore.activeProfile)
+    }
+
+    private func persistResolvedControllerPeripheral(id: UUID, name: String) {
+        guard var profile = profileStore.activeProfile else { return }
+        var bindings = SlotPeripheralBindings.decode(from: profile)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextName = trimmedName.isEmpty ? bindings.controllerPeripheralName : trimmedName
+        guard bindings.controllerPeripheralID != id || bindings.controllerPeripheralName != nextName else {
+            return
+        }
+        bindings.controllerPeripheralID = id
+        bindings.controllerPeripheralName = nextName
+        bindings.encode(into: &profile)
+        profileStore.update(profile)
+        garageVM.syncProfiles(
+            profileStore.profiles,
+            activeID: profileStore.activeProfileID,
+            warning: profileStore.lastLoadWarning
+        )
+        logger.log("已自动更新控制器随机地址绑定：\(nextName ?? id.uuidString)", category: "BLE")
+    }
+
+    private func applyDiscoveredAutoParams(_ params: AutoSyncedVehicleParams, forceOverwriteManual: Bool) {
+        lastDiscoveredAutoParams = params
+        self.forceNextAutoParamOverwrite = false
+        guard var profile = profileStore.activeProfile,
+              profile.controllerPluginID == params.pluginID else {
+            return
+        }
+        let updatedCalibration = profile.calibration.applyingAutoParams(
+            params,
+            forceOverwriteManual: forceOverwriteManual
+        )
+        guard updatedCalibration != profile.calibration else {
+            return
+        }
+        profile.calibration = updatedCalibration
+        PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
+        profileStore.update(profile)
+        garageVM.syncProfiles(
+            profileStore.profiles,
+            activeID: profileStore.activeProfileID,
+            warning: profileStore.lastLoadWarning
+        )
+        let secret = loadControllerPassword(for: profile)
+        let runtimeProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: secret)
+        controllerClient?.reloadConfiguration(profile: runtimeProfile, secret: secret)
+    }
+
+    func requestReSyncControllerAutoParams() {
+        forceNextAutoParamOverwrite = true
+        if let cached = lastDiscoveredAutoParams,
+           cached.pluginID == profileStore.activeProfile?.controllerPluginID {
+            applyDiscoveredAutoParams(cached, forceOverwriteManual: true)
+            forceNextAutoParamOverwrite = true
+        }
+        controllerClient?.requestReSyncAutoParams()
+    }
+
+    func updateControllerCalibration(_ transform: (inout CalibrationSpec) -> Void) {
+        guard var profile = profileStore.activeProfile else { return }
+        transform(&profile.calibration)
+        PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
+        saveProfile(profile, activate: false)
     }
 
     // MARK: - Theme & Global Preferences
@@ -2161,6 +2398,7 @@ final class AppContainer: ObservableObject {
         switch phase {
         case .active:
             isInBackground = false
+            syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
             renderBox.setPreviewVisible(isDashboardTabSelected || isFullscreenPreviewVisible)
             networkMonitor.refreshNow()
@@ -2176,6 +2414,7 @@ final class AppContainer: ObservableObject {
             }
         case .background:
             isInBackground = true
+            syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
             renderBox.setPreviewVisible(false)
             if needsBackgroundKeepAlive {
@@ -2355,8 +2594,8 @@ final class AppContainer: ObservableObject {
                 ?? PluginRegistry.defaultLinkProfile(for: .vehicleHead, profile: profileStore.activeProfile)?.serviceUUIDs
                 ?? []
         case .controller:
-            uuids = controllerClient?.driver.linkProfile.serviceUUIDs
-                ?? PluginRegistry.defaultLinkProfile(for: .controller, profile: profileStore.activeProfile)?.serviceUUIDs
+            uuids = controllerClient?.driver.linkProfile.allCandidateServiceUUIDs
+                ?? PluginRegistry.defaultLinkProfile(for: .controller, profile: profileStore.activeProfile)?.allCandidateServiceUUIDs
                 ?? []
         case .batteryBMS:
             uuids = batteryClient?.driver.linkProfile.allCandidateServiceUUIDs
@@ -2421,6 +2660,7 @@ final class AppContainer: ObservableObject {
             logger.log("已手动绑定车机蓝牙：\(peripheral.name)", category: "BLE")
         case .controller:
             controllerClient?.boundPeripheralID = peripheral.id
+            controllerClient?.boundPeripheralNameHint = peripheral.name
             if var profile = profileStore.activeProfile {
                 var bindings = SlotPeripheralBindings.decode(from: profile)
                 bindings.controllerPeripheralID = peripheral.id
@@ -2429,6 +2669,7 @@ final class AppContainer: ObservableObject {
                 if profile.controllerPluginID == LingboControllerDriver.pluginID {
                     var cfg = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
                     cfg.boundPeripheralName = peripheral.name
+                    cfg.ffc0Password = nil
                     if let data = cfg.encodedData() {
                         profile.pluginConfigs[LingboControllerDriver.pluginID] = data
                     }
@@ -2470,6 +2711,7 @@ final class AppContainer: ObservableObject {
             logger.log("已清除记住的车机蓝牙设备", category: "BLE")
         case .controller:
             controllerClient?.boundPeripheralID = nil
+            controllerClient?.boundPeripheralNameHint = nil
             if var profile = profileStore.activeProfile {
                 var bindings = SlotPeripheralBindings.decode(from: profile)
                 bindings.controllerPeripheralID = nil
@@ -2478,12 +2720,14 @@ final class AppContainer: ObservableObject {
                 if profile.controllerPluginID == LingboControllerDriver.pluginID {
                     var cfg = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
                     cfg.boundPeripheralName = nil
+                    cfg.ffc0Password = nil
                     if let data = cfg.encodedData() {
                         profile.pluginConfigs[LingboControllerDriver.pluginID] = data
                     }
                 }
                 saveProfile(profile, activate: false)
             }
+            controllerClient?.stop()
             logger.log("已清除记住的控制器蓝牙设备", category: "BLE")
         case .batteryBMS:
             batteryClient?.boundPeripheralID = nil
@@ -2994,6 +3238,7 @@ final class AppContainer: ObservableObject {
 
     func startGPSCalibration() {
         calibrationVM.setLastGPSResult(nil)
+        controllerClient?.setBackgroundStandbyMode(false)
         if controllerClient?.state.isConnected != true {
             controllerClient?.start()
         }
@@ -3019,6 +3264,8 @@ final class AppContainer: ObservableObject {
             keepAlive.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        syncControllerBackgroundStandby()
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         if let r = result {
             logger.log(
@@ -3049,6 +3296,7 @@ final class AppContainer: ObservableObject {
     }
 
     func startManual100mCalibration() {
+        controllerClient?.setBackgroundStandbyMode(false)
         if controllerClient?.state.isConnected != true {
             controllerClient?.start()
         }
@@ -3066,6 +3314,8 @@ final class AppContainer: ObservableObject {
         if !needsBackgroundKeepAlive {
             keepAlive.stop()
         }
+        syncControllerBackgroundStandby()
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         return res
     }
@@ -3086,6 +3336,7 @@ final class AppContainer: ObservableObject {
             profile.calibration.previousCircumferenceMeters = profile.calibration.circumferenceMeters
         }
         profile.calibration.circumferenceMeters = clamped
+        profile.calibration.manualOverrideCircumference = true
         if let summary {
             profile.calibration.lastCalibrationSummary = summary
         } else {

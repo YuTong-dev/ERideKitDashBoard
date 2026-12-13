@@ -44,6 +44,28 @@ private struct MinimalBackwardCompatBMSDriver: SmartBMSDriver {
     func resetSession() {}
 }
 
+private struct MinimalBackwardCompatControllerDriver: MotorControllerDriver {
+    let pluginID = "controller.minimal"
+    let displayName = "Minimal Controller"
+    let linkProfile = BLELinkProfile(
+        slotID: .controller,
+        pluginID: "controller.minimal",
+        serviceUUIDs: ["FFF0"],
+        notifyCharacteristicUUIDs: ["FFF1"],
+        writeCharacteristicUUIDs: ["FFF2"]
+    )
+    let commandGuard: any CommandGuardPolicy = DenyAllCommandGuardPolicy()
+    let defaultPollIntervalMs = 200
+    func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int { 0 }
+    func configure(profile: VehicleProfile) {}
+    func initialHandshakeCommands() -> [Data] { [Data([0x01]), Data([0x02])] }
+    func pollCommand(speedKmh: Double?, powerWatts: Double?, nowUptime: TimeInterval) -> (command: Data, suggestedIntervalMs: Int)? {
+        (Data([0xAA]), 150)
+    }
+    func ingestNotification(data: Data, characteristicUUID: String, timestamp: Date, uptime: TimeInterval) -> [TelemetryObservation] { [] }
+    func resetSession() {}
+}
+
 final class LossyPersistenceTests: XCTestCase {
 
     // MARK: - 1. Legacy lingbo_ride_history.json Record Decoding
@@ -861,5 +883,215 @@ final class LossyPersistenceTests: XCTestCase {
         XCTAssertTrue(driver.notifyCharacteristicMatches("0000FFE1-0000-1000-8000-00805F9B34FB"))
         XCTAssertTrue(driver.notifyCharacteristicMatches("FF01"))
         XCTAssertFalse(driver.notifyCharacteristicMatches("FFF9"))
+    }
+
+    func testControllerDomainContractsAndBackwardCompatibleDefaults() throws {
+        // BLEPreSubscribeWrite defaults & sanitization
+        let preAuth = BLEPreSubscribeWrite(
+            serviceUUID: "FFF0",
+            characteristicUUID: "",
+            payload: Data([0x31, 0x32]),
+            writeWithResponse: true,
+            postWriteDelaySeconds: -1.5,
+            requirePinnedPeripheralID: true
+        )
+        XCTAssertEqual(preAuth.postWriteDelaySeconds, 0)
+        XCTAssertTrue(preAuth.requirePinnedPeripheralID)
+
+        let delayedAuth = BLEPreSubscribeWrite(
+            serviceUUID: "FFF0",
+            characteristicUUID: "FFC0",
+            payload: Data([0x41]),
+            postWriteDelaySeconds: 0.25,
+            requirePinnedPeripheralID: false
+        )
+        XCTAssertEqual(delayedAuth.postWriteDelaySeconds, 0.25, accuracy: 0.0001)
+        XCTAssertFalse(delayedAuth.requirePinnedPeripheralID)
+
+        // BLELinkProfile new flags
+        let pinnedID = UUID()
+        let link = BLELinkProfile(
+            slotID: .controller,
+            pluginID: "controller.test",
+            serviceUUIDs: ["FFE0"],
+            allowGenericEndpointFallback: false,
+            usesRandomAddressPerBoot: true,
+            pinnedPeripheralID: pinnedID
+        )
+        XCTAssertFalse(link.allowGenericEndpointFallback)
+        XCTAssertTrue(link.usesRandomAddressPerBoot)
+        XCTAssertEqual(link.pinnedPeripheralID, pinnedID)
+
+        // ControllerPasswordPolicy validation
+        XCTAssertTrue(ControllerPasswordPolicy.none.isValid(""))
+        XCTAssertTrue(ControllerPasswordPolicy.numeric6Digits.isValid(""))
+        XCTAssertTrue(ControllerPasswordPolicy.numeric6Digits.isValid("123456"))
+        XCTAssertFalse(ControllerPasswordPolicy.numeric6Digits.isValid("12345"))
+        XCTAssertFalse(ControllerPasswordPolicy.numeric6Digits.isValid("12345a"))
+        XCTAssertTrue(ControllerPasswordPolicy.printableASCII4.isValid(""))
+        XCTAssertTrue(ControllerPasswordPolicy.printableASCII4.isValid("Ab1!"))
+        XCTAssertFalse(ControllerPasswordPolicy.printableASCII4.isValid("ABC"))
+        XCTAssertFalse(ControllerPasswordPolicy.printableASCII4.isValid("AB CD"))
+        XCTAssertEqual(ControllerPasswordPolicy.numeric6Digits.maxLength, 6)
+        XCTAssertEqual(ControllerPasswordPolicy.printableASCII4.maxLength, 4)
+
+        // ControllerOutboundFrame & ControllerTickPlan
+        let frame = ControllerOutboundFrame(data: Data([0x55]), delayAfterMs: -10)
+        XCTAssertEqual(frame.delayAfterMs, 0)
+        XCTAssertTrue(ControllerTickPlan.none.frames.isEmpty)
+        XCTAssertNil(ControllerTickPlan.none.nextPollIntervalMs)
+
+        // ControllerTelemetrySummary Codable & lossy decoding
+        let summary = ControllerTelemetrySummary(
+            protocolLabel: "Generic-FOC",
+            controllerModel: "FOC-400A",
+            firmwareVersion: "v3.2",
+            brakeActive: true,
+            throttleDisplayText: "1.25 V",
+            faultSummary: "过温保护",
+            rawFrameHex: "AA 55 01",
+            validFrames: 42,
+            checksumErrors: 2,
+            autoSyncedSummary: "极对数 20 · 传动比 1.0"
+        )
+        XCTAssertTrue(summary.hasFault)
+        let roundTripped = try JSONDecoder().decode(
+            ControllerTelemetrySummary.self,
+            from: JSONEncoder().encode(summary)
+        )
+        XCTAssertEqual(roundTripped, summary)
+
+        let corruptSummaryJSON = """
+        {
+          "protocolLabel": "Fallback-Ctrl",
+          "validFrames": "not-an-int",
+          "checksumErrors": -5,
+          "hasFault": "bad",
+          "faultSummary": "欠压"
+        }
+        """
+        let lossySummary = try JSONDecoder().decode(
+            ControllerTelemetrySummary.self,
+            from: XCTUnwrap(corruptSummaryJSON.data(using: .utf8))
+        )
+        XCTAssertEqual(lossySummary.protocolLabel, "Fallback-Ctrl")
+        XCTAssertEqual(lossySummary.validFrames, 0)
+        XCTAssertEqual(lossySummary.checksumErrors, 0)
+        XCTAssertTrue(lossySummary.hasFault)
+
+        let origin = TelemetryOrigin(domain: .controller, pluginID: "controller.test", displayLabel: "Ctrl")
+        let obs = TelemetryObservation(origin: origin, observedUptime: 5.0, controllerSummary: summary)
+        XCTAssertEqual(obs.controllerSummary, summary)
+        let snap = UnifiedRideSnapshot(controllerSummary: summary)
+        XCTAssertEqual(snap.controllerSummary, summary)
+
+        // Minimal backward-compatible MotorControllerDriver defaults
+        let driver: any MotorControllerDriver = MinimalBackwardCompatControllerDriver()
+        XCTAssertEqual(driver.capabilities, ControllerCapabilityProfile())
+        XCTAssertEqual(driver.extraHandshakeGraceSeconds, 0)
+        XCTAssertEqual(driver.minimumWriteModeProbeSeconds, 0)
+        XCTAssertTrue(driver.supportsWriteModeAutoFlip)
+        XCTAssertEqual(driver.linkProfile(forDeviceNameHint: "Ctrl-1", secret: nil), driver.linkProfile)
+        driver.onSessionConnected(deviceName: "Ctrl-1", activeServiceUUID: "FFF0")
+        XCTAssertTrue(driver.onWriteModeFlipped(uptime: 1.0).isEmpty)
+        let handshakes = driver.initialHandshakeFrames()
+        XCTAssertEqual(handshakes.count, 2)
+        XCTAssertEqual(handshakes[0].delayAfterMs, 70)
+        XCTAssertEqual(handshakes[1].delayAfterMs, 0)
+        let plan = driver.nextPollPlan(
+            speedKmh: 20,
+            powerWatts: 500,
+            nowUptime: 10,
+            connectedAtUptime: 1,
+            lastRealtimeUptime: 9.8,
+            lastWriteUptime: 9.8
+        )
+        XCTAssertEqual(plan.frames.map(\.data), [Data([0xAA])])
+        XCTAssertEqual(plan.nextPollIntervalMs, 150)
+        XCTAssertNil(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 10))
+        driver.requestReSyncAutoParams()
+
+        let p1 = VehicleProfile.phoneOnlyPreset(name: "A")
+        let p2 = VehicleProfile.phoneOnlyPreset(name: "B")
+        XCTAssertFalse(driver.requiresSessionReconnect(from: p1, oldSecret: nil, to: p2, newSecret: nil))
+        XCTAssertTrue(driver.requiresSessionReconnect(from: p1, oldSecret: nil, to: p2, newSecret: "123456"))
+    }
+
+    func testCalibrationSpecLossyDecodingAndGuardedAutoParamSync() throws {
+        // Legacy CalibrationSpec JSON without Stage 0 fields decodes with backward-compatible defaults
+        let legacyCalJSON = """
+        {
+          "circumferenceMeters": 1.35,
+          "previousCircumferenceMeters": 1.31,
+          "lastCalibrationSummary": "旧版记录"
+        }
+        """
+        let decoded = try JSONDecoder().decode(
+            CalibrationSpec.self,
+            from: XCTUnwrap(legacyCalJSON.data(using: .utf8))
+        )
+        XCTAssertEqual(decoded.circumferenceMeters, 1.35, accuracy: 0.0001)
+        XCTAssertEqual(decoded.speedCalibrationFactor, 1.0, accuracy: 0.0001)
+        XCTAssertTrue(decoded.autoSyncParamsEnabled)
+        XCTAssertFalse(decoded.manualOverrideCircumference)
+        XCTAssertFalse(decoded.manualOverridePolePairs)
+        XCTAssertFalse(decoded.manualOverrideGearRatio)
+        XCTAssertEqual(decoded.polePairs, 20)
+        XCTAssertEqual(decoded.gearRatio, 1.0, accuracy: 0.0001)
+        XCTAssertNil(decoded.lastAutoSyncedSummary)
+
+        let autoParams = AutoSyncedVehicleParams(
+            pluginID: "controller.test",
+            polePairs: 24,
+            gearRatio: 4.5,
+            suggestedCircumferenceMeters: 1.52,
+            controllerModelName: "FOC-X",
+            tireSpecText: "110/70-12",
+            ratedVoltageVolts: 72.0,
+            maxLineCurrentAmps: 120.0,
+            ratedBatteryCapacityAh: 40.0,
+            firmwareVersion: "v1.4"
+        )
+        XCTAssertTrue(autoParams.hasAnyValue)
+        XCTAssertTrue(autoParams.userSummaryText.contains("FOC-X"))
+        XCTAssertTrue(autoParams.userSummaryText.contains("24 极对"))
+        XCTAssertTrue(autoParams.userSummaryText.contains("1.52 m"))
+
+        // Auto-sync applies unlocked fields
+        var cal = decoded
+        cal.manualOverrideCircumference = true
+        let afterGuarded = cal.applyingAutoParams(autoParams, forceOverwriteManual: false)
+        XCTAssertEqual(afterGuarded.circumferenceMeters, 1.35, accuracy: 0.0001, "Manual circumference lock must be respected")
+        XCTAssertEqual(afterGuarded.polePairs, 24)
+        XCTAssertEqual(afterGuarded.gearRatio, 4.5, accuracy: 0.0001)
+        XCTAssertNotNil(afterGuarded.lastAutoSyncedSummary)
+
+        // autoSyncParamsEnabled == false blocks passive updates
+        var disabledCal = decoded
+        disabledCal.autoSyncParamsEnabled = false
+        let afterDisabled = disabledCal.applyingAutoParams(autoParams, forceOverwriteManual: false)
+        XCTAssertEqual(afterDisabled.polePairs, 20)
+        XCTAssertEqual(afterDisabled.circumferenceMeters, 1.35, accuracy: 0.0001)
+
+        // forceOverwriteManual == true clears manual locks and applies valid values
+        let afterForced = disabledCal.applyingAutoParams(autoParams, forceOverwriteManual: true)
+        XCTAssertEqual(afterForced.circumferenceMeters, 1.52, accuracy: 0.0001)
+        XCTAssertEqual(afterForced.polePairs, 24)
+        XCTAssertEqual(afterForced.gearRatio, 4.5, accuracy: 0.0001)
+        XCTAssertFalse(afterForced.manualOverrideCircumference)
+        XCTAssertFalse(afterForced.manualOverridePolePairs)
+        XCTAssertFalse(afterForced.manualOverrideGearRatio)
+
+        // Out-of-range / non-finite auto params are safely ignored without mutating calibration
+        let badParams = AutoSyncedVehicleParams(
+            pluginID: "controller.test",
+            polePairs: 999,
+            gearRatio: 0.0,
+            suggestedCircumferenceMeters: 99.0
+        )
+        let afterBad = decoded.applyingAutoParams(badParams, forceOverwriteManual: true)
+        XCTAssertEqual(afterBad.polePairs, decoded.polePairs)
+        XCTAssertEqual(afterBad.gearRatio, decoded.gearRatio, accuracy: 0.0001)
+        XCTAssertEqual(afterBad.circumferenceMeters, decoded.circumferenceMeters, accuracy: 0.0001)
     }
 }

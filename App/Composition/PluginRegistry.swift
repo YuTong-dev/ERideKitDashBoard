@@ -261,6 +261,242 @@ enum PluginRegistry {
         }
     }
 
+    static func effectiveControllerCapabilities(for driver: any MotorControllerDriver) -> ControllerCapabilityProfile {
+        let reported = driver.capabilities
+        if reported != ControllerCapabilityProfile() {
+            return reported
+        }
+        switch driver.pluginID {
+        case LingboControllerDriver.pluginID:
+            return ControllerCapabilityProfile(
+                supportsAutoParamSync: false,
+                usesPolePairsForSpeed: false,
+                usesWheelGeometryForSpeed: true,
+                supportsSpeedCalibrationFactor: true,
+                passwordPolicy: .numeric6Digits,
+                usesRandomAddressPerBoot: true,
+                supportsAdaptivePolling: true,
+                supportsProtocolModeSelection: false
+            )
+        case FarDriverControllerDriver.pluginID:
+            return ControllerCapabilityProfile(
+                supportsAutoParamSync: true,
+                usesPolePairsForSpeed: true,
+                usesWheelGeometryForSpeed: true,
+                supportsSpeedCalibrationFactor: true,
+                passwordPolicy: .none,
+                usesRandomAddressPerBoot: true,
+                supportsAdaptivePolling: false,
+                supportsProtocolModeSelection: false
+            )
+        case APTControllerDriver.pluginID:
+            return ControllerCapabilityProfile(
+                supportsAutoParamSync: false,
+                usesPolePairsForSpeed: false,
+                usesWheelGeometryForSpeed: true,
+                supportsSpeedCalibrationFactor: true,
+                passwordPolicy: .none,
+                usesRandomAddressPerBoot: true,
+                supportsAdaptivePolling: false,
+                supportsProtocolModeSelection: true
+            )
+        default:
+            return reported
+        }
+    }
+
+    static func effectiveControllerCapabilities(for profile: VehicleProfile?) -> ControllerCapabilityProfile {
+        guard let profile, let driver = makeControllerDriver(for: profile) else {
+            return ControllerCapabilityProfile()
+        }
+        return effectiveControllerCapabilities(for: driver)
+    }
+
+    /// Injects an ephemeral in-memory secret copy for legacy controllers that still read password
+    /// from `pluginConfigs` until upgraded to `configure(profile:secret:)`. Never persisted to disk.
+    static func runtimeControllerProfile(from profile: VehicleProfile, secret: String?) -> VehicleProfile {
+        guard profile.controllerPluginID == LingboControllerDriver.pluginID else {
+            return profile
+        }
+        var copy = profile
+        var cfg = LingboVehicleConfig.decode(from: copy, pluginID: LingboControllerDriver.pluginID)
+        let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        cfg.ffc0Password = trimmed.isEmpty ? nil : trimmed
+        if let data = cfg.encodedData() {
+            copy.pluginConfigs[LingboControllerDriver.pluginID] = data
+        }
+        return copy
+    }
+
+    static func isControllerAutoConnectEnabled(for profile: VehicleProfile) -> Bool {
+        guard let pluginID = profile.controllerPluginID else { return true }
+        switch pluginID {
+        case LingboControllerDriver.pluginID:
+            return LingboVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case FarDriverControllerDriver.pluginID:
+            return FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        case APTControllerDriver.pluginID:
+            return APTVehicleConfig.decode(from: profile, pluginID: pluginID).autoConnect
+        default:
+            return readBoolFlag(from: profile, pluginID: pluginID, key: "autoConnect", defaultValue: true)
+        }
+    }
+
+    static func isControllerAlwaysPowered(for profile: VehicleProfile) -> Bool {
+        guard let pluginID = profile.controllerPluginID else { return false }
+        switch pluginID {
+        case LingboControllerDriver.pluginID:
+            return LingboVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case FarDriverControllerDriver.pluginID:
+            return FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        case APTControllerDriver.pluginID:
+            return APTVehicleConfig.decode(from: profile, pluginID: pluginID).isAlwaysPowered
+        default:
+            return readBoolFlag(from: profile, pluginID: pluginID, key: "isAlwaysPowered", defaultValue: false)
+        }
+    }
+
+    static func updateControllerCommonFlag(in profile: inout VehicleProfile, key: String, value: Bool) {
+        guard let pluginID = profile.controllerPluginID else { return }
+        switch pluginID {
+        case LingboControllerDriver.pluginID:
+            var cfg = LingboVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            cfg.ffc0Password = nil
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case FarDriverControllerDriver.pluginID:
+            var cfg = FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        case APTControllerDriver.pluginID:
+            var cfg = APTVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if key == "autoConnect" { cfg.autoConnect = value }
+            if key == "isAlwaysPowered" { cfg.isAlwaysPowered = value }
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        default:
+            writeJSONFlag(in: &profile, pluginID: pluginID, key: key, value: value)
+        }
+    }
+
+    static func controllerAdaptivePollingConfig(for profile: VehicleProfile) -> (enabled: Bool, intervalMs: Int) {
+        guard let pluginID = profile.controllerPluginID else { return (true, 200) }
+        if pluginID == LingboControllerDriver.pluginID {
+            let cfg = LingboVehicleConfig.decode(from: profile, pluginID: pluginID)
+            return (cfg.adaptivePollingEnabled, cfg.manualPollIntervalMs)
+        }
+        let enabled = readBoolFlag(from: profile, pluginID: pluginID, key: "adaptivePollingEnabled", defaultValue: true)
+        let interval = readIntFlag(from: profile, pluginID: pluginID, key: "manualPollIntervalMs", defaultValue: 200)
+        return (enabled, max(100, min(1000, interval)))
+    }
+
+    static func updateControllerAdaptivePolling(in profile: inout VehicleProfile, enabled: Bool, intervalMs: Int) {
+        guard let pluginID = profile.controllerPluginID else { return }
+        let clamped = max(100, min(1000, intervalMs))
+        if pluginID == LingboControllerDriver.pluginID {
+            var cfg = LingboVehicleConfig.decode(from: profile, pluginID: pluginID)
+            cfg.adaptivePollingEnabled = enabled
+            cfg.manualPollIntervalMs = clamped
+            cfg.ffc0Password = nil
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+            return
+        }
+        writeJSONFlag(in: &profile, pluginID: pluginID, key: "adaptivePollingEnabled", value: enabled)
+        writeJSONFlag(in: &profile, pluginID: pluginID, key: "manualPollIntervalMs", value: clamped)
+    }
+
+    static func controllerAPTProtocolMode(for profile: VehicleProfile) -> APTProtocolMode? {
+        guard profile.controllerPluginID == APTControllerDriver.pluginID else { return nil }
+        return APTVehicleConfig.decode(from: profile, pluginID: APTControllerDriver.pluginID).protocolMode
+    }
+
+    static func updateControllerAPTProtocolMode(in profile: inout VehicleProfile, mode: APTProtocolMode) {
+        guard profile.controllerPluginID == APTControllerDriver.pluginID else { return }
+        var cfg = APTVehicleConfig.decode(from: profile, pluginID: APTControllerDriver.pluginID)
+        cfg.protocolMode = mode
+        if let data = cfg.encodedData() {
+            profile.pluginConfigs[APTControllerDriver.pluginID] = data
+        }
+    }
+
+    static func controllerFarDriverKeepalive(for profile: VehicleProfile) -> Bool? {
+        guard profile.controllerPluginID == FarDriverControllerDriver.pluginID else { return nil }
+        return FarDriverVehicleConfig.decode(from: profile, pluginID: FarDriverControllerDriver.pluginID).sendStatusKeepalive
+    }
+
+    static func updateControllerFarDriverKeepalive(in profile: inout VehicleProfile, enabled: Bool) {
+        guard profile.controllerPluginID == FarDriverControllerDriver.pluginID else { return }
+        var cfg = FarDriverVehicleConfig.decode(from: profile, pluginID: FarDriverControllerDriver.pluginID)
+        cfg.sendStatusKeepalive = enabled
+        if let data = cfg.encodedData() {
+            profile.pluginConfigs[FarDriverControllerDriver.pluginID] = data
+        }
+    }
+
+    static func syncCalibrationIntoLegacyControllerConfig(_ profile: inout VehicleProfile) {
+        guard let pluginID = profile.controllerPluginID else { return }
+        if pluginID == FarDriverControllerDriver.pluginID {
+            var cfg = FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID)
+            cfg.polePairsOverride = profile.calibration.manualOverridePolePairs ? profile.calibration.polePairs : nil
+            cfg.gearRatioOverride = profile.calibration.manualOverrideGearRatio ? profile.calibration.gearRatio : nil
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        } else if pluginID == APTControllerDriver.pluginID {
+            var cfg = APTVehicleConfig.decode(from: profile, pluginID: pluginID)
+            cfg.gearRatio = profile.calibration.gearRatio
+            cfg.speedCalibrationFactor = profile.calibration.speedCalibrationFactor
+            if let data = cfg.encodedData() {
+                profile.pluginConfigs[pluginID] = data
+            }
+        }
+    }
+
+    private static func readBoolFlag(from profile: VehicleProfile, pluginID: String, key: String, defaultValue: Bool) -> Bool {
+        let rawData = profile.pluginConfigs[pluginID] ?? defaultConfigData(for: pluginID)
+        guard let rawData,
+              let dict = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+              let num = dict[key] as? NSNumber,
+              CFGetTypeID(num as CFTypeRef) == CFBooleanGetTypeID() else {
+            return defaultValue
+        }
+        return num.boolValue
+    }
+
+    private static func readIntFlag(from profile: VehicleProfile, pluginID: String, key: String, defaultValue: Int) -> Int {
+        let rawData = profile.pluginConfigs[pluginID] ?? defaultConfigData(for: pluginID)
+        guard let rawData,
+              let dict = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+              let num = dict[key] as? NSNumber,
+              CFGetTypeID(num as CFTypeRef) != CFBooleanGetTypeID() else {
+            return defaultValue
+        }
+        return num.intValue
+    }
+
+    private static func writeJSONFlag(in profile: inout VehicleProfile, pluginID: String, key: String, value: Any) {
+        let rawData = profile.pluginConfigs[pluginID] ?? defaultConfigData(for: pluginID)
+        var dict: [String: Any] = {
+            if let rawData, let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] {
+                return obj
+            }
+            return [:]
+        }()
+        dict[key] = value
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) {
+            profile.pluginConfigs[pluginID] = data
+        }
+    }
+
     static func makeBatteryDriver(for profile: VehicleProfile) -> (any SmartBMSDriver)? {
         switch profile.batteryPluginID {
         case JKBMSDriver.pluginID:

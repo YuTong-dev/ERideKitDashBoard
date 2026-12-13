@@ -1082,4 +1082,259 @@ final class BLERadioBrokerTests: XCTestCase {
         // No further candidate channels remain
         XCTAssertFalse(session.tryNextChannel())
     }
+
+    func testResolveServiceEndpointsRespectsAllowGenericFallbackFalse() {
+        let profile = BLELinkProfile(
+            slotID: .controller,
+            pluginID: "plugin.ctrl.strict",
+            serviceUUIDs: ["FFF0"],
+            notifyCharacteristicUUIDs: ["FFF1"],
+            writeCharacteristicUUIDs: ["FFF2"],
+            allowGenericEndpointFallback: false
+        )
+
+        // Only unknown characteristics exist: strict mode returns empty, fallback mode resolves
+        let unknownChars = [
+            BLEGATTCharacteristicDescriptor(uuid: "2A05", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFAA", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFBB", canWriteWithResponse: true)
+        ]
+        XCTAssertTrue(
+            BLELinkSession.resolveServiceEndpoints(
+                serviceUUID: "FFF0",
+                characteristics: unknownChars,
+                profile: profile,
+                allowGenericFallback: false
+            ).isEmpty
+        )
+        let fallbackPairs = BLELinkSession.resolveServiceEndpoints(
+            serviceUUID: "FFF0",
+            characteristics: unknownChars,
+            profile: profile,
+            allowGenericFallback: true
+        )
+        XCTAssertEqual(fallbackPairs, [BLEGATTChannelEndpointIndices(writeIndex: 2, notifyIndex: 1)])
+
+        // Explicit notify FFF1 exists, but explicit write FFF2 is missing (only non-whitelisted FFF9 writable):
+        // strict mode must NEVER bind FFF9!
+        let partialChars = [
+            BLEGATTCharacteristicDescriptor(uuid: "FFF1", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFF9", canWriteWithResponse: true)
+        ]
+        XCTAssertTrue(
+            BLELinkSession.resolveServiceEndpoints(
+                serviceUUID: "FFF0",
+                characteristics: partialChars,
+                profile: profile,
+                allowGenericFallback: false
+            ).isEmpty
+        )
+
+        // Both whitelisted endpoints present -> strict mode resolves cleanly
+        let exactChars = [
+            BLEGATTCharacteristicDescriptor(uuid: "FFF1", canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFF2", canWriteWithoutResponse: true)
+        ]
+        XCTAssertEqual(
+            BLELinkSession.resolveServiceEndpoints(
+                serviceUUID: "FFF0",
+                characteristics: exactChars,
+                profile: profile,
+                allowGenericFallback: false
+            ),
+            [BLEGATTChannelEndpointIndices(writeIndex: 1, notifyIndex: 0)]
+        )
+    }
+
+    func testResolvePreSubscribeAuthCharacteristicIndexEmptyUUIDSelectsFirstWritableNonInfrastructure() {
+        let chars = [
+            BLEGATTCharacteristicDescriptor(uuid: "2A05", canWriteWithResponse: true, canNotify: true),
+            BLEGATTCharacteristicDescriptor(uuid: "2B29", canWriteWithResponse: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFC1", canRead: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFC2", canWriteWithoutResponse: true),
+            BLEGATTCharacteristicDescriptor(uuid: "FFC3", canWriteWithResponse: true)
+        ]
+        let wildcardPreAuth = BLEPreSubscribeWrite(
+            serviceUUID: "FFC0",
+            characteristicUUID: "",
+            payload: Data("123456".utf8),
+            writeWithResponse: true
+        )
+        XCTAssertEqual(
+            BLELinkSession.resolvePreSubscribeAuthCharacteristicIndex(
+                serviceUUID: "FFC0",
+                characteristics: chars,
+                preAuth: wildcardPreAuth
+            ),
+            3
+        )
+        XCTAssertNil(
+            BLELinkSession.resolvePreSubscribeAuthCharacteristicIndex(
+                serviceUUID: "FFF0",
+                characteristics: chars,
+                preAuth: wildcardPreAuth
+            )
+        )
+    }
+
+    func testMockSessionPreSubscribeAuthEmptyCharUUIDPostDelayAndPinnedGuard() async throws {
+        let broker = MockBLERadioBroker()
+        let boundID = UUID()
+        let imposterID = UUID()
+
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: boundID,
+            name: "Ctrl-Protected",
+            rssi: -45,
+            advertisedServiceUUIDs: ["FFF0"]
+        ))
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: imposterID,
+            name: "Ctrl-Protected",
+            rssi: -44,
+            advertisedServiceUUIDs: ["FFF0"]
+        ))
+        broker.setSimulatedCharacteristics(
+            [
+                "FFC0": ["2A05", "FFC1"],
+                "FFF0": ["FFF1", "FFF2"]
+            ],
+            supportsBothWriteModes: true,
+            for: boundID
+        )
+        broker.setSimulatedCharacteristics(
+            [
+                "FFC0": ["FFC1"],
+                "FFF0": ["FFF1", "FFF2"]
+            ],
+            supportsBothWriteModes: true,
+            for: imposterID
+        )
+
+        let preAuth = BLEPreSubscribeWrite(
+            serviceUUID: "FFC0",
+            characteristicUUID: "",
+            payload: Data("PIN123".utf8),
+            writeWithResponse: true,
+            postWriteDelaySeconds: 0.02,
+            requirePinnedPeripheralID: true
+        )
+        let strictProfile = BLELinkProfile(
+            slotID: .controller,
+            pluginID: "plugin.ctrl.pinned",
+            serviceUUIDs: ["FFF0"],
+            notifyCharacteristicUUIDs: ["FFF1"],
+            writeCharacteristicUUIDs: ["FFF2"],
+            preSubscribeAuthWrite: preAuth,
+            gattSettleDelaySeconds: 0.01,
+            pinnedPeripheralID: boundID
+        )
+
+        // 1. Mismatched peripheral ID MUST be blocked BEFORE any PIN is sent, and lease released
+        let blockedSession = try XCTUnwrap(
+            try broker.openSession(
+                slot: .controller,
+                profile: strictProfile,
+                permission: .readOnlyTelemetry,
+                guardPolicy: DenyAllCommandGuardPolicy()
+            ) as? MockBLELinkSession
+        )
+        do {
+            try await blockedSession.connect(peripheralID: imposterID)
+            XCTFail("Expected pinned peripheral guard to block PIN transmission")
+        } catch let err as BLERadioError {
+            if case .excludedPeripheral = err {
+                // Expected
+            } else {
+                XCTFail("Unexpected BLERadioError: \(err)")
+            }
+        }
+        XCTAssertTrue(blockedSession.sentWriteRequests.isEmpty, "PIN must never be written to an unpinned peripheral")
+        XCTAssertTrue(blockedSession.lifecycleEvents.contains("preSubscribeAuthBlocked:\(imposterID.uuidString)"))
+        XCTAssertNil(broker.leaseHolder(for: imposterID))
+
+        // 2. Matching pinned peripheral ID executes empty-char wildcard write -> postWriteDelay -> setNotify -> settle -> connected
+        let okSession = try XCTUnwrap(
+            try broker.openSession(
+                slot: .controller,
+                profile: strictProfile,
+                permission: .readOnlyTelemetry,
+                guardPolicy: DenyAllCommandGuardPolicy()
+            ) as? MockBLELinkSession
+        )
+        try await okSession.connect(peripheralID: boundID)
+        let events = okSession.lifecycleEvents
+        let writeIdx = try XCTUnwrap(events.firstIndex(of: "preSubscribeWrite:FFC1"))
+        let delayIdx = try XCTUnwrap(events.firstIndex(of: "preSubscribeDelay:0.02"))
+        let notifyIdx = try XCTUnwrap(events.firstIndex(of: "setNotify:FFF1:true"))
+        let settleIdx = try XCTUnwrap(events.firstIndex(of: "settleDelay:0.01"))
+        let connIdx = try XCTUnwrap(events.firstIndex(of: "connected"))
+        XCTAssertTrue(writeIdx < delayIdx && delayIdx < notifyIdx && notifyIdx < settleIdx && settleIdx < connIdx)
+        XCTAssertEqual(okSession.sentWriteRequests.first?.characteristicUUID, "FFC1")
+        XCTAssertEqual(okSession.sentWriteRequests.first?.data, Data("PIN123".utf8))
+        okSession.disconnect()
+
+        // 3. When requirePinnedPeripheralID == false, mismatched peripheral is allowed
+        let unpinnedPreAuth = BLEPreSubscribeWrite(
+            serviceUUID: "FFC0",
+            characteristicUUID: "FFC1",
+            payload: Data("OPEN".utf8),
+            requirePinnedPeripheralID: false
+        )
+        var unpinnedProfile = strictProfile
+        unpinnedProfile.preSubscribeAuthWrite = unpinnedPreAuth
+        let unpinnedSession = try XCTUnwrap(
+            try broker.openSession(
+                slot: .controller,
+                profile: unpinnedProfile,
+                permission: .readOnlyTelemetry,
+                guardPolicy: DenyAllCommandGuardPolicy()
+            ) as? MockBLELinkSession
+        )
+        try await unpinnedSession.connect(peripheralID: imposterID)
+        XCTAssertEqual(unpinnedSession.sentWriteRequests.first?.data, Data("OPEN".utf8))
+        unpinnedSession.disconnect()
+    }
+
+    func testMockSessionSimulateWriteModeFlippedDropsStaleAttemptToken() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "Ctrl-Flip",
+            rssi: -46,
+            advertisedServiceUUIDs: ["FFF0"]
+        ))
+
+        let session = try XCTUnwrap(
+            try broker.openSession(
+                slot: .controller,
+                profile: makeControllerProfile(),
+                permission: .readOnlyTelemetry,
+                guardPolicy: DenyAllCommandGuardPolicy()
+            ) as? MockBLELinkSession
+        )
+
+        let flips = TestCollector<String>()
+        session.onWriteModeFlipped = { charUUID, desc in
+            flips.append("\(charUUID):\(desc)")
+        }
+
+        try await session.connect(peripheralID: pid)
+        let activeToken = session.activeAttemptToken
+        XCTAssertFalse(session.simulateWriteModeFlipped(
+            characteristicUUID: "FFF2",
+            newModeDescription: "withResponse",
+            attemptToken: activeToken &+ 1
+        ))
+        XCTAssertTrue(flips.values.isEmpty)
+
+        XCTAssertTrue(session.simulateWriteModeFlipped(
+            characteristicUUID: "FFF2",
+            newModeDescription: "withResponse",
+            attemptToken: activeToken
+        ))
+        XCTAssertEqual(flips.values, ["FFF2:withResponse"])
+        session.disconnect()
+    }
 }
