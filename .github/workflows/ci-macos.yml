@@ -78,7 +78,17 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run E2E Channel B
-        run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift
+        run: |
+          if ! python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift; then
+            echo "=== Capturing recent macOS crash reports (if any) ==="
+            ls -lt ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -n 10 || true
+            LATEST_CRASH=$(ls -t ~/Library/Logs/DiagnosticReports/*xctest* ~/Library/Logs/DiagnosticReports/*ERideKit* 2>/dev/null | head -n 1 || true)
+            if [ -n "$LATEST_CRASH" ]; then
+              echo "=== Crash report: $LATEST_CRASH ==="
+              head -n 120 "$LATEST_CRASH" || true
+            fi
+            exit 1
+          fi
 
   e2e-channel-c-xcode:
     name: 3. E2E Channel C (iOS Simulator Debug + Release & Symbol Gate)

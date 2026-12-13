@@ -1542,12 +1542,29 @@ def validate_feature_matrix(matrix: Dict[str, Any]) -> List[str]:
 # Channel A: Infra & Compliance Checks (F1-F5, F34-F38)
 # ---------------------------------------------------------------------------
 
-def run_cmd(cmd: Sequence[str], cwd: pathlib.Path) -> Tuple[int, str]:
+def run_cmd(
+    cmd: Sequence[str],
+    cwd: pathlib.Path,
+    *,
+    env: Optional[Dict[str, str]] = None,
+    merge_stderr: bool = False,
+) -> Tuple[int, str]:
+    if merge_stderr:
+        proc = subprocess.run(
+            list(cmd),
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+        return proc.returncode, (proc.stdout or "").strip()
     proc = subprocess.run(
         list(cmd),
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        env=env,
     )
     combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
     return proc.returncode, combined.strip()
@@ -2887,28 +2904,60 @@ def swift_features_for_tier(tier: str, matrix: Optional[Dict[str, Any]] = None) 
 SWIFT_FAILURE_LINE_PATTERNS = [
     re.compile(r"Test Case .* failed"),
     re.compile(r"Test Suite .* failed"),
-    re.compile(r":\s*error:\s*"),
+    re.compile(r"(?:^|:\s*)error:\s*"),
     re.compile(r"Executed \d+ tests?, with [1-9]\d* failure"),
     re.compile(r"✘ Test "),
+    re.compile(r"Exited with unexpected signal"),
+    re.compile(r"Fatal error:|Precondition failed:|Assertion failed:|SWIFT TASK CONTINUATION MISUSE|Simultaneous accesses to|Thread \d+ Crashed"),
 ]
 
+SWIFT_TEST_CASE_STARTED_RE = re.compile(r"Test Case '([^']+)' started\.")
+SWIFT_TEST_CASE_FINISHED_RE = re.compile(r"Test Case '([^']+)' (?:passed|failed|skipped)")
+SWIFT_TEST_ACTIVITY_RE = re.compile(r"Test (?:Case|Suite) '")
 
-def extract_swift_test_failure_details(out: str, tail_chars: int = 1200, max_lines: int = 50) -> str:
+
+def extract_swift_test_failure_details(out: str, tail_chars: int = 2400, max_lines: int = 50) -> str:
     seen: set[str] = set()
     failure_lines: List[str] = []
+    started_cases: List[str] = []
+    recent_activity: List[str] = []
+    saw_signal_or_fatal = False
+
     for raw_line in out.splitlines():
         line = raw_line.strip()
         if not line:
             continue
+        if SWIFT_TEST_ACTIVITY_RE.search(line):
+            recent_activity.append(line)
+            if len(recent_activity) > 10:
+                recent_activity.pop(0)
+        m_start = SWIFT_TEST_CASE_STARTED_RE.search(line)
+        if m_start:
+            started_cases.append(m_start.group(1))
+        else:
+            m_fin = SWIFT_TEST_CASE_FINISHED_RE.search(line)
+            if m_fin:
+                name = m_fin.group(1)
+                if name in started_cases:
+                    started_cases.remove(name)
+        if re.search(r"Exited with unexpected signal|Fatal error:|Precondition failed:|Assertion failed:|SWIFT TASK CONTINUATION MISUSE|Simultaneous accesses to|Thread \d+ Crashed", line):
+            saw_signal_or_fatal = True
         if any(pat.search(line) for pat in SWIFT_FAILURE_LINE_PATTERNS):
             if line not in seen:
                 seen.add(line)
-                failure_lines.append(line)
-                if len(failure_lines) >= max_lines:
-                    break
+                if len(failure_lines) < max_lines:
+                    failure_lines.append(line)
+
     tail = out[-tail_chars:]
+    sections: List[str] = []
+    if started_cases:
+        sections.append("Unfinished (possibly crashing) test case(s):\n" + "\n".join(started_cases[-5:]))
     if failure_lines:
-        return "Failures:\n" + "\n".join(failure_lines) + f"\n--- Tail ({tail_chars} chars) ---\n" + tail
+        sections.append("Failures:\n" + "\n".join(failure_lines))
+    if (saw_signal_or_fatal or started_cases) and recent_activity:
+        sections.append("Recent test activity:\n" + "\n".join(recent_activity))
+    if sections:
+        return "\n".join(sections) + f"\n--- Tail ({tail_chars} chars) ---\n" + tail
     return tail
 
 
@@ -2953,7 +3002,9 @@ def run_swift_mode(repo_root: pathlib.Path, e2e_root: pathlib.Path, tier: str) -
     if tier in tier_map:
         cmd.extend(["--filter", tier_map[tier]])
 
-    rc, out = run_cmd(cmd, repo_root)
+    swift_env = dict(os.environ)
+    swift_env["NSUnbufferedIO"] = "YES"
+    rc, out = run_cmd(cmd, repo_root, env=swift_env, merge_stderr=True)
     warnings = check_xcodebuild_zero_warnings(out)
     passed = rc == 0 and len(warnings) == 0
     violations: List[str] = []
@@ -4724,6 +4775,47 @@ let package = Package(
         self.assertIn("Test Case '-[Tier2BoundaryAndErrorTests.AreaA9Phase2HostBoundaryTests test_E2E_T2_F40_03]' failed", extracted)
         self.assertIn("Executed 18 tests, with 1 failure (0 unexpected)", extracted)
         self.assertIn("0 tests in 0 suites", extracted)
+
+    def test_extract_swift_test_failure_details_surfaces_signal_crash_and_unfinished_test_case(self) -> None:
+        sample_out = (
+            "[282/283] Linking ERideKitE2ETestsPackageTests\n"
+            "Build complete! (97.11s)\n"
+            "Test Suite 'Tier3PairwiseCoreTests' started at 2026-12-13 20:00:00.000.\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03]' started.\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03]' passed (0.120 seconds).\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03b]' started.\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03b]' skipped (0.001 seconds).\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_04]' started.\n"
+            "Fatal error: Unexpectedly found nil while unwrapping an Optional value\n"
+            "error: Exited with unexpected signal code 5\n"
+        )
+        extracted = extract_swift_test_failure_details(sample_out, tail_chars=300)
+        self.assertIn("Unfinished (possibly crashing) test case(s):", extracted)
+        unfinished_block = extracted.split("Failures:", 1)[0]
+        self.assertIn("-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_04]", unfinished_block)
+        self.assertNotIn("test_E2E_T3_03", unfinished_block)
+        self.assertNotIn("test_E2E_T3_03b", unfinished_block)
+        self.assertIn("Fatal error: Unexpectedly found nil", extracted)
+        self.assertIn("error: Exited with unexpected signal code 5", extracted)
+        self.assertIn("Recent test activity:", extracted)
+
+    def test_run_cmd_merge_stderr_and_env(self) -> None:
+        env = dict(os.environ)
+        env["ERIDE_E2E_ENV_CHECK"] = "ok_value"
+        rc, out = run_cmd(
+            [
+                sys.executable,
+                "-c",
+                "import os, sys; print('OUT:' + os.environ.get('ERIDE_E2E_ENV_CHECK', ''), flush=True); "
+                "print('ERR:merged', file=sys.stderr, flush=True)",
+            ],
+            REPO_ROOT,
+            env=env,
+            merge_stderr=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("OUT:ok_value", out)
+        self.assertIn("ERR:merged", out)
 
 
 def run_self_tests() -> int:

@@ -430,6 +430,12 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         lock.unlock()
     }
 
+    private func appendLifecycleEvent(_ event: String) {
+        lock.lock()
+        _lifecycleEvents.append(event)
+        lock.unlock()
+    }
+
     public var lastConnectMode: BLELinkConnectMode? {
         lock.lock()
         defer { lock.unlock() }
@@ -700,9 +706,7 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
                 ? BLERadioUUID.normalize(preAuth.serviceUUID)
                 : BLERadioUUID.normalize(preAuth.characteristicUUID)
             let reason = "Pre-subscribe auth blocked: peripheral \(peripheralID.uuidString) does not match pinned peripheral \(pinnedID.uuidString)"
-            lock.lock()
-            _lifecycleEvents.append("preSubscribeAuthBlocked:\(peripheralID.uuidString)")
-            lock.unlock()
+            appendLifecycleEvent("preSubscribeAuthBlocked:\(peripheralID.uuidString)")
             emitLog("安全保护拦截：\(reason)")
             emitWriteFailure(characteristicUUID: targetLabel, message: reason)
             failMockAttemptIfMatching(
