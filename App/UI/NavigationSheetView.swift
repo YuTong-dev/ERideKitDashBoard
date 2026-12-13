@@ -118,8 +118,8 @@ struct NavigationSheetView: View {
                                     Text(poi.address).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer()
-                                if let d = poi.distanceMeters {
-                                    Text(d >= 1000 ? String(format: "%.1fkm", d / 1000) : "\(Int(d))m")
+                                if let d = poi.distanceMeters, d.isFinite, d >= 0 {
+                                    Text(d >= 1000 ? String(format: "%.1fkm", d / 1000) : "\(Int(d.rounded()))m")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.accentColor)
                                 }

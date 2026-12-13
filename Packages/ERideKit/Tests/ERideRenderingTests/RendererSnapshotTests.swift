@@ -399,5 +399,14 @@ final class RendererSnapshotTests: XCTestCase {
         let img = try XCTUnwrap(ctx.makeImage())
         XCTAssertEqual(img.width, 400)
         XCTAssertEqual(img.height, 200)
+
+        // Non-finite headingDegrees must not trap compassLabel.
+        var nonFiniteSnap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: richSnap, nowUptime: 205.0))
+        nonFiniteSnap.headingDegrees = .nan
+        XCTAssertEqual(nonFiniteSnap.compassLabel, "N")
+        nonFiniteSnap.headingDegrees = .infinity
+        XCTAssertEqual(nonFiniteSnap.compassLabel, "N")
+        nonFiniteSnap.headingDegrees = -45.0
+        XCTAssertEqual(nonFiniteSnap.compassLabel, "NW")
     }
 }

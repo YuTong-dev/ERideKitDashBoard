@@ -106,6 +106,28 @@ public final class OpenCastJPEGEncoder: @unchecked Sendable {
 
         return encodeLock.withLock {
             autoreleasepool { () -> Data? in
+                func encodeCGImage(_ image: CGImage) -> Data? {
+                    let outData = NSMutableData()
+                    guard let dest = CGImageDestinationCreateWithData(
+                        outData as CFMutableData,
+                        UTType.jpeg.identifier as CFString,
+                        1,
+                        nil
+                    ) else {
+                        return nil
+                    }
+                    let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: CGFloat(safeQuality)]
+                    CGImageDestinationAddImage(dest, image, opts as CFDictionary)
+                    guard CGImageDestinationFinalize(dest) else { return nil }
+                    return outData as Data
+                }
+
+                if CVPixelBufferGetWidth(pixelBuffer) == safeW && CVPixelBufferGetHeight(pixelBuffer) == safeH {
+                    return Self.withLockedCGImage(from: pixelBuffer, colorSpace: colorSpace, alphaInfo: .noneSkipFirst) { directImage -> Data? in
+                        encodeCGImage(directImage)
+                    }
+                }
+
                 let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
                 guard let ctx = CGContext(
                     data: nil,
@@ -120,8 +142,7 @@ public final class OpenCastJPEGEncoder: @unchecked Sendable {
                 }
                 ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
                 ctx.fill(CGRect(x: 0, y: 0, width: safeW, height: safeH))
-                if let srcImage = Self.makeCGImage(from: pixelBuffer, colorSpace: colorSpace),
-                   srcImage.width > 0, srcImage.height > 0 {
+                let drew = Self.withLockedCGImage(from: pixelBuffer, colorSpace: colorSpace) { srcImage -> Bool? in
                     let srcW = CGFloat(srcImage.width)
                     let srcH = CGFloat(srcImage.height)
                     let dstW = CGFloat(safeW)
@@ -133,34 +154,39 @@ public final class OpenCastJPEGEncoder: @unchecked Sendable {
                     let dy = (dstH - drawH) * 0.5
                     ctx.interpolationQuality = .medium
                     ctx.draw(srcImage, in: CGRect(x: dx, y: dy, width: drawW, height: drawH))
+                    return true
                 }
-                guard let outputImage = ctx.makeImage() else { return nil }
-                let outData = NSMutableData()
-                guard let dest = CGImageDestinationCreateWithData(
-                    outData as CFMutableData,
-                    UTType.jpeg.identifier as CFString,
-                    1,
-                    nil
-                ) else {
-                    return nil
-                }
-                let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: CGFloat(safeQuality)]
-                CGImageDestinationAddImage(dest, outputImage, opts as CFDictionary)
-                guard CGImageDestinationFinalize(dest) else { return nil }
-                return outData as Data
+                guard drew == true, let outputImage = ctx.makeImage() else { return nil }
+                return encodeCGImage(outputImage)
             }
         }
     }
 
-    private static func makeCGImage(from pixelBuffer: CVPixelBuffer, colorSpace: CGColorSpace) -> CGImage? {
+    private static func withLockedCGImage<T>(
+        from pixelBuffer: CVPixelBuffer,
+        colorSpace: CGColorSpace,
+        alphaInfo: CGImageAlphaInfo = .premultipliedFirst,
+        _ body: (CGImage) -> T?
+    ) -> T? {
+        guard CVPixelBufferGetPlaneCount(pixelBuffer) == 0,
+              CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
+        }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
-        guard width > 0, height > 0 else { return nil }
-        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
+        guard width > 0, height > 0, width <= maxDimension, height <= maxDimension else {
+            return nil
+        }
+        let (minRowBytes, rowOverflow) = width.multipliedReportingOverflow(by: 4)
+        guard !rowOverflow else { return nil }
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard bytesPerRow >= minRowBytes else { return nil }
+        let bitmapInfo = alphaInfo.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let ctx = CGContext(
             data: baseAddress,
             width: width,
@@ -169,9 +195,12 @@ public final class OpenCastJPEGEncoder: @unchecked Sendable {
             bytesPerRow: bytesPerRow,
             space: colorSpace,
             bitmapInfo: bitmapInfo
-        ) else {
+        ),
+        let image = ctx.makeImage(),
+        image.width > 0,
+        image.height > 0 else {
             return nil
         }
-        return ctx.makeImage()
+        return body(image)
     }
 }

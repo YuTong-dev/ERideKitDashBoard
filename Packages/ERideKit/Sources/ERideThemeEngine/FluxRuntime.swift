@@ -617,6 +617,9 @@ public enum FluxRuntime {
             case .forRange(let varSlot, let startExpr, let endExpr, let inclusive, let body, let line):
                 let sVal = try evalExpr(startExpr, base: base).asInt(line: line)
                 let eVal = try evalExpr(endExpr, base: base).asInt(line: line)
+                if !inclusive && eVal == Int.min {
+                    return .none
+                }
                 let upper = inclusive ? eVal : (eVal - 1)
                 if sVal <= upper {
                     var i = sVal
@@ -729,7 +732,7 @@ public enum FluxRuntime {
                 switch op {
                 case .neg:
                     switch v {
-                    case .int(let i): return .int(-i)
+                    case .int(let i): return .int(0 &- i)
                     case .double(let d): return .double(-d)
                     default: throw FluxVMError.runtimeError(line: line, message: "一元负号仅支持数值")
                     }

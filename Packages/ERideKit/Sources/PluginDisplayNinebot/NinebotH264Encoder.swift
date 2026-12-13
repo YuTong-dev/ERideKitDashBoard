@@ -131,6 +131,9 @@ public final class NinebotH264Encoder: @unchecked Sendable {
         profileLevel: CFString = kVTProfileLevel_H264_Baseline_AutoLevel,
         output: @escaping @Sendable (Result<H264EncodedFrame, Error>) -> Void
     ) throws {
+        guard width >= 2, height >= 2, width <= 4096, height <= 4096 else {
+            throw H264EncoderError.create(kVTParameterErr)
+        }
         self.fps = max(1, fps)
         callbackBox.handler = output
 
@@ -163,6 +166,7 @@ public final class NinebotH264Encoder: @unchecked Sendable {
         } catch {
             callbackBox.handler = nil
             withExtendedLifetime(callbackBox) {
+                VTCompressionSessionCompleteFrames(created, untilPresentationTimeStamp: .invalid)
                 VTCompressionSessionInvalidate(created)
             }
             session = nil
@@ -221,6 +225,7 @@ public final class NinebotH264Encoder: @unchecked Sendable {
             guard let active = session else { return }
             session = nil
             withExtendedLifetime(callbackBox) {
+                VTCompressionSessionCompleteFrames(active, untilPresentationTimeStamp: .invalid)
                 VTCompressionSessionInvalidate(active)
             }
         }

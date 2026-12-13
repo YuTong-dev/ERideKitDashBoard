@@ -286,77 +286,88 @@ public final class DarkMapTileProcessor: @unchecked Sendable {
         }
     }
 
+    private static let maxTileDimension = 4096
+
     /// Eagerly decodes a daylight static map PNG into an uncompressed opaque RGB `CGImage`.
     public static func decodeOriginalDaylight(pngData: Data) -> CGImage? {
-        guard let src = CGImageSourceCreateWithData(pngData as CFData, nil),
-              let raw = CGImageSourceCreateImageAtIndex(src, 0, nil),
-              raw.width > 0, raw.height > 0 else {
-            return nil
+        return autoreleasepool { () -> CGImage? in
+            guard let src = CGImageSourceCreateWithData(pngData as CFData, nil),
+                  let raw = CGImageSourceCreateImageAtIndex(src, 0, nil),
+                  raw.width > 0, raw.height > 0,
+                  raw.width <= Self.maxTileDimension, raw.height <= Self.maxTileDimension else {
+                return nil
+            }
+            let w = raw.width
+            let h = raw.height
+            let bytesPerRow = w * 4
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+            guard let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: cs,
+                bitmapInfo: bitmapInfo
+            ) else {
+                return raw
+            }
+            ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return ctx.makeImage() ?? raw
         }
-        let w = raw.width
-        let h = raw.height
-        let bytesPerRow = w * 4
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
-        guard let ctx = CGContext(
-            data: nil,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: cs,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return raw
-        }
-        ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return ctx.makeImage() ?? raw
     }
 
     /// Converts a daylight static map image into a high-contrast dark cockpit street map.
     /// Pure CoreGraphics CPU pass (~4 ms for 512x512, zero GPU/Metal dependency).
     public static func decodeAndDarkStyle(pngData: Data) -> CGImage? {
-        guard let src = CGImageSourceCreateWithData(pngData as CFData, nil),
-              let raw = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-            return nil
+        return autoreleasepool { () -> CGImage? in
+            guard let src = CGImageSourceCreateWithData(pngData as CFData, nil),
+                  let raw = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+                return nil
+            }
+            let w = raw.width
+            let h = raw.height
+            guard w > 0, h > 0, w <= Self.maxTileDimension, h <= Self.maxTileDimension else { return nil }
+
+            let bytesPerRow = w * 4
+            var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+
+            return pixels.withUnsafeMutableBytes { rawBuf -> CGImage? in
+                guard let baseAddress = rawBuf.baseAddress,
+                      let ctx = CGContext(
+                          data: baseAddress,
+                          width: w,
+                          height: h,
+                          bitsPerComponent: 8,
+                          bytesPerRow: bytesPerRow,
+                          space: cs,
+                          bitmapInfo: bitmapInfo
+                      ) else {
+                    return nil
+                }
+                ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+                let bytePtr = baseAddress.assumingMemoryBound(to: UInt8.self)
+                let count = w * h
+                for i in 0..<count {
+                    let off = i * 4
+                    let r = Int(bytePtr[off])
+                    let g = Int(bytePtr[off + 1])
+                    let b = Int(bytePtr[off + 2])
+
+                    let (nr, ng, nb) = transformDaylightMapPixel(r: r, g: g, b: b)
+                    bytePtr[off] = nr
+                    bytePtr[off + 1] = ng
+                    bytePtr[off + 2] = nb
+                    bytePtr[off + 3] = 255
+                }
+
+                return ctx.makeImage()
+            }
         }
-        let w = raw.width
-        let h = raw.height
-        guard w > 0, h > 0 else { return nil }
-
-        let bytesPerRow = w * 4
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: cs,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return nil
-        }
-        ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        let count = w * h
-        for i in 0..<count {
-            let off = i * 4
-            let r = Int(pixels[off])
-            let g = Int(pixels[off + 1])
-            let b = Int(pixels[off + 2])
-
-            let (nr, ng, nb) = transformDaylightMapPixel(r: r, g: g, b: b)
-            pixels[off] = nr
-            pixels[off + 1] = ng
-            pixels[off + 2] = nb
-            pixels[off + 3] = 255
-        }
-
-        return ctx.makeImage()
     }
 
     /// Deterministic daylight-to-dark-cockpit pixel shader (water -> navy, parks -> dark teal,

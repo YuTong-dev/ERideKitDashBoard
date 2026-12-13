@@ -675,5 +675,33 @@ final class FluxVMAndSecurityTests: XCTestCase {
         )
         XCTAssertNil(modErr)
         XCTAssertTrue(modCanvas.drawnTexts.contains("MOD_ZERO_OK"))
+
+        // 4. Unary -Int.min and half-open range 0..<Int.min must not trap.
+        let intMinNegAndRangeSrc = """
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let minVal = (0 - 9223372036854775807) - 1
+            let wrapped = -minVal
+            var count = 0
+            for i in 0..<minVal {
+                count = count + 1
+            }
+            if wrapped == minVal && count == 0 {
+                canvas.drawText(text: "NEG_RANGE_OK", x: 10.0, y: 10.0, size: 12.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+            }
+        }
+        """
+        let negProg = try FluxCompiler.compile(source: intMinNegAndRangeSrc, entryName: "drawTheme")
+        let negInst = try FluxRuntime.instantiate(program: negProg)
+        let negCanvas = RecordingDashCanvas()
+        let negErr = FluxRuntime.renderTheme(
+            instance: negInst,
+            installId: "hot.test.intminneg",
+            canvas: negCanvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNil(negErr)
+        XCTAssertTrue(negCanvas.drawnTexts.contains("NEG_RANGE_OK"))
     }
 }

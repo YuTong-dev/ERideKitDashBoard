@@ -49,16 +49,21 @@ struct RideDetailView: View {
 
             let finiteSpeeds = chart.map(\.speedKmh).filter(\.isFinite)
             let recMaxSpd = record.maxSpeedKmh.isFinite ? record.maxSpeedKmh : 0.0
-            let maxSpd = max(10.0, (finiteSpeeds.max() ?? recMaxSpd) * 1.12)
+            let rawMaxSpd = max(0.0, min(500.0, finiteSpeeds.max() ?? recMaxSpd)) * 1.12
+            let maxSpd = max(10.0, rawMaxSpd.isFinite ? rawMaxSpd : 10.0)
 
             let finitePowers = chart.map(\.powerWatts).filter(\.isFinite)
             let recPeakP = record.peakPowerWatts.isFinite ? record.peakPowerWatts : 0.0
             let recPeakRegen = record.peakRegenWatts.isFinite ? record.peakRegenWatts : 0.0
-            let maxP = max(300.0, (finitePowers.max() ?? recPeakP) * 1.12)
-            let minP = min(0.0, (finitePowers.min() ?? -recPeakRegen) * 1.15)
+            let rawMaxP = max(0.0, min(200_000.0, finitePowers.max() ?? recPeakP)) * 1.12
+            let rawMinP = min(0.0, max(-200_000.0, finitePowers.min() ?? -recPeakRegen)) * 1.15
+            let maxP = max(300.0, rawMaxP.isFinite ? rawMaxP : 300.0)
+            let minP = min(0.0, rawMinP.isFinite ? rawMinP : 0.0)
 
-            let minV = voltages.map(\.voltageV).min() ?? 40.0
-            let maxV = max(minV, voltages.map(\.voltageV).max() ?? 56.0)
+            let rawMinV = min(1000.0, max(0.0, voltages.map(\.voltageV).min() ?? 40.0))
+            let rawMaxV = min(1000.0, max(rawMinV, voltages.map(\.voltageV).max() ?? 56.0))
+            let minV = rawMinV.isFinite ? rawMinV : 40.0
+            let maxV = max(minV, rawMaxV.isFinite ? rawMaxV : 56.0)
             let vPad = max(1.0, (maxV - minV) * 0.18)
 
             let rawStartB = bats.first?.batteryPercent ?? record.startBatteryPercent ?? 0
@@ -69,9 +74,10 @@ struct RideDetailView: View {
             let maxB = min(100, (bats.map(\.batteryPercent).max() ?? 100) + 5)
             let batDomainHi = max(minB + 10, maxB)
 
-            let minE = max(0, (whs.map(\.whPerKm).min() ?? 10) - 4)
-            let rawMaxE = (whs.map(\.whPerKm).max() ?? 40) + 4
-            let maxE = max(minE + 4, rawMaxE)
+            let rawMinE = max(0.0, min(5000.0, (whs.map(\.whPerKm).min() ?? 10) - 4))
+            let rawMaxE = max(rawMinE + 4.0, min(5000.0, (whs.map(\.whPerKm).max() ?? 40) + 4))
+            let minE = rawMinE.isFinite ? rawMinE : 10.0
+            let maxE = max(minE + 4.0, rawMaxE.isFinite ? rawMaxE : 40.0)
 
             return PreparedChartData(
                 chartSamples: chart,
@@ -117,7 +123,9 @@ struct RideDetailView: View {
     }
 
     private var maxElapsedSec: Double {
-        max(1.0, allSamples.last?.elapsedSec ?? record.durationSec)
+        let candidate = allSamples.last?.elapsedSec ?? record.durationSec
+        guard candidate.isFinite else { return 1.0 }
+        return max(1.0, min(candidate, 86_400.0 * 30.0))
     }
 
     var body: some View {
@@ -705,7 +713,9 @@ struct RideDetailView: View {
     }
 
     private func formatDuration(_ sec: TimeInterval) -> String {
-        let total = max(0, Int(sec.rounded()))
+        guard sec.isFinite else { return "00:00" }
+        let clamped = max(0.0, min(sec, Double(Int.max / 2)))
+        let total = Int(clamped.rounded())
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60

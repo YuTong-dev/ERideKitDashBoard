@@ -99,6 +99,42 @@ final class MercatorAndDarkMapTests: XCTestCase {
         XCTAssertTrue(demo.hasNextTurnPoint)
     }
 
+    func testDarkMapTileProcessorScopedPointerSafetyAndRepeatedDecode() throws {
+        let pngData = try makeSyntheticTilePNG(width: 128, height: 128)
+        for _ in 0..<24 {
+            let darkImg = try XCTUnwrap(DarkMapTileProcessor.decodeAndDarkStyle(pngData: pngData))
+            XCTAssertEqual(darkImg.width, 128)
+            XCTAssertEqual(darkImg.height, 128)
+        }
+        let darkImg = try XCTUnwrap(DarkMapTileProcessor.decodeAndDarkStyle(pngData: pngData))
+        var rgba = [UInt8](repeating: 0, count: 128 * 128 * 4)
+        let rendered = rgba.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: 128,
+                      height: 128,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 128 * 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  ) else { return false }
+            ctx.draw(darkImg, in: CGRect(x: 0, y: 0, width: 128, height: 128))
+            return true
+        }
+        XCTAssertTrue(rendered)
+        // Bottom-left quadrant (in CG origin, so y=96 in top-down memory) had water blue -> dark navy (7, 24, 48).
+        let waterOff = (96 * 128 + 32) * 4
+        XCTAssertLessThan(rgba[waterOff], 20)
+        XCTAssertLessThan(rgba[waterOff + 1], 40)
+        XCTAssertGreaterThan(rgba[waterOff + 2], 30)
+        XCTAssertEqual(rgba[waterOff + 3], 255)
+
+        // Invalid / truncated PNG must return nil cleanly without crashing.
+        XCTAssertNil(DarkMapTileProcessor.decodeAndDarkStyle(pngData: Data([0x00, 0x01, 0x02])))
+        XCTAssertNil(DarkMapTileProcessor.decodeOriginalDaylight(pngData: Data()))
+    }
+
     private func makeSyntheticTilePNG(width: Int, height: Int) throws -> Data {
         let cs = CGColorSpaceCreateDeviceRGB()
         let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

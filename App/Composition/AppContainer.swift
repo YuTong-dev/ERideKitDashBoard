@@ -811,6 +811,10 @@ final class AppContainer: ObservableObject {
             let (themeID, snap, stats) = box.statusSnapshot()
             let desc = hotStore.descriptor(forInstallID: themeID)
                 ?? ThemeRegistry.resolvedDescriptor(forID: themeID)
+            let safeInt: (Double?) -> Int = { raw in
+                guard let v = raw, v.isFinite else { return 0 }
+                return Int(max(Double(Int.min / 2), min(Double(Int.max / 2), v)).rounded())
+            }
             return HTTPPreviewServer.StatusPayload(
                 theme: desc.id,
                 themeName: desc.displayName,
@@ -821,8 +825,8 @@ final class AppContainer: ObservableObject {
                 voltage: snap.busVoltageVolts ?? snap.batteryVoltageVolts ?? 0,
                 current: snap.lineCurrentAmps ?? 0,
                 batteryPercent: snap.batteryPercent ?? 0,
-                ecuTempC: Int((snap.controllerTempC ?? 0).rounded()),
-                motorTempC: Int((snap.motorTempC ?? 0).rounded()),
+                ecuTempC: safeInt(snap.controllerTempC),
+                motorTempC: safeInt(snap.motorTempC),
                 source: snap.primaryOrigin?.displayLabel ?? "IDLE",
                 bleStatus: snap.controllerConnected ? (snap.controllerDeviceName ?? "已连接") : "未连接",
                 streamStatus: stats.statusMessage,
@@ -3530,7 +3534,10 @@ final class AppContainer: ObservableObject {
                 profileStore.update(profile)
             }
         } else {
-            let defaultSummary = "本车尚无 ≥1 km 实测功率行程，暂用参考 \(Int(profile.batteryPack.baseWhPerKm.rounded())) Wh/km"
+            let safeBaseWh = profile.batteryPack.baseWhPerKm.isFinite
+                ? Int(max(0.0, min(9999.0, profile.batteryPack.baseWhPerKm)).rounded())
+                : 25
+            let defaultSummary = "本车尚无 ≥1 km 实测功率行程，暂用参考 \(safeBaseWh) Wh/km"
             if profile.batteryPack.learnedWhPerKmSummary != defaultSummary {
                 profile.batteryPack.learnedWhPerKmSummary = defaultSummary
                 profileStore.update(profile)
