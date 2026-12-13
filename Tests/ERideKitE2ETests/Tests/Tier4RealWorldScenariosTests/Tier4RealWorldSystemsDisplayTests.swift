@@ -327,7 +327,7 @@ final class Tier4RealWorldSystemsDisplayTests: XCTestCase {
             let r = try await HTTPClientHelper.post(port: port, path: "/api/theme?name=\(desc.id)", token: token)
             XCTAssertEqual(r.statusCode, 200)
         }
-        let lastThemeID = ThemeRegistry.allDescriptors.last!.id
+        let lastThemeID = try XCTUnwrap(ThemeRegistry.allDescriptors.last).id
         let converged = await AsyncPoller.waitUntil(timeout: 5.0) {
             currentTheme.get() == lastThemeID && demoFlag.get() == true
         }
@@ -351,7 +351,9 @@ final class Tier4RealWorldSystemsDisplayTests: XCTestCase {
         defer { mjpegConn.close() }
 
         let rawStreamBytes = LockedBox(Data())
-        let nwConn = NWConnection(host: .ipv4(IPv4Address("127.0.0.1")!), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        let loopbackIP = try XCTUnwrap(IPv4Address("127.0.0.1"))
+        let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let nwConn = NWConnection(host: .ipv4(loopbackIP), port: nwPort, using: .tcp)
         defer { nwConn.cancel() }
         nwConn.stateUpdateHandler = { state in
             if case .ready = state {
@@ -460,14 +462,19 @@ final class Tier4RealWorldSystemsDisplayTests: XCTestCase {
         let hubBox = LockedBox(hub)
         let lastObs = LockedBox<TelemetryObservation?>(nil)
         client.onObservation = { obs in
-            lastObs.set(obs)
             hubBox.value.publish(obs)
+            if obs.powerEvidence != nil || obs.speedKmh != nil {
+                lastObs.set(obs)
+            }
         }
         client.start()
         defer { client.stop() }
 
         // 1. Stationary -> motionDerived .off -> AutoRide remains .idle
-        let gotIdle = await AsyncPoller.waitUntil(timeout: 4.0) { lastObs.get() != nil }
+        let gotIdle = await AsyncPoller.waitUntil(timeout: 4.0) {
+            lastObs.get()?.powerEvidence?.tier == .motionDerived
+                && lastObs.get()?.powerEvidence?.state == .off
+        }
         XCTAssertTrue(gotIdle)
         var autoRide = AutoRideSessionController()
         let t0 = ProcessInfo.processInfo.systemUptime

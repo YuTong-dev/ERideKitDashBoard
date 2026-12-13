@@ -539,17 +539,21 @@ final class Tier3PairwiseCoreTests: XCTestCase {
 
         let latestObs = LockedBox<TelemetryObservation?>(nil)
         client.onObservation = { obs in
-            latestObs.set(obs)
+            if obs.powerEvidence != nil {
+                latestObs.set(obs)
+            }
         }
         client.start()
         defer { client.stop() }
 
         let gotStationary = await AsyncPoller.waitUntil(timeout: 4.0) {
-            latestObs.get() != nil
+            latestObs.get()?.powerEvidence != nil
         }
         XCTAssertTrue(gotStationary)
-        XCTAssertEqual(latestObs.get()?.powerEvidence?.tier, .motionDerived)
-        XCTAssertEqual(latestObs.get()?.powerEvidence?.state, .off)
+        let obsStationary = try XCTUnwrap(latestObs.get())
+        let stationaryEvidence = try XCTUnwrap(obsStationary.powerEvidence)
+        XCTAssertEqual(stationaryEvidence.tier, .motionDerived)
+        XCTAssertEqual(stationaryEvidence.state, .off)
 
         var autoRide = AutoRideSessionController()
         let t0 = ProcessInfo.processInfo.systemUptime
@@ -557,9 +561,9 @@ final class Tier3PairwiseCoreTests: XCTestCase {
             nowUptime: t0,
             policy: profile.autoRide,
             hasEligibleHardwarePowerSource: true,
-            powerEvidences: [latestObs.get()!.powerEvidence!],
-            currentSpeedKmh: latestObs.get()?.speedKmh,
-            currentPowerWatts: latestObs.get()?.powerWatts
+            powerEvidences: [stationaryEvidence],
+            currentSpeedKmh: obsStationary.speedKmh,
+            currentPowerWatts: obsStationary.powerWatts
         ))
         XCTAssertEqual(autoRide.phase, .idle)
 
@@ -572,13 +576,14 @@ final class Tier3PairwiseCoreTests: XCTestCase {
 
         // Tick 1 while in .armed starts the promotion speed/power timer
         let t1 = t0 + 0.5
-        let obsMove = latestObs.get()!
-        XCTAssertEqual(obsMove.powerEvidence?.tier, .motionDerived)
+        let obsMove = try XCTUnwrap(latestObs.get())
+        let moveEvidence = try XCTUnwrap(obsMove.powerEvidence)
+        XCTAssertEqual(moveEvidence.tier, .motionDerived)
         _ = autoRide.evaluate(AutoRideSessionController.Input(
             nowUptime: t1,
             policy: profile.autoRide,
             hasEligibleHardwarePowerSource: true,
-            powerEvidences: [obsMove.powerEvidence!],
+            powerEvidences: [moveEvidence],
             currentSpeedKmh: obsMove.speedKmh,
             currentPowerWatts: obsMove.powerWatts
         ))
@@ -590,7 +595,7 @@ final class Tier3PairwiseCoreTests: XCTestCase {
             nowUptime: t1b,
             policy: profile.autoRide,
             hasEligibleHardwarePowerSource: true,
-            powerEvidences: [obsMove.powerEvidence!],
+            powerEvidences: [moveEvidence],
             currentSpeedKmh: obsMove.speedKmh,
             currentPowerWatts: obsMove.powerWatts
         ))
@@ -601,7 +606,7 @@ final class Tier3PairwiseCoreTests: XCTestCase {
             nowUptime: t2,
             policy: profile.autoRide,
             hasEligibleHardwarePowerSource: true,
-            powerEvidences: [obsMove.powerEvidence!],
+            powerEvidences: [moveEvidence],
             currentSpeedKmh: obsMove.speedKmh,
             currentPowerWatts: obsMove.powerWatts
         ))

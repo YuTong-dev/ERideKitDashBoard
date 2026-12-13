@@ -828,54 +828,56 @@ public final class ZeehoDisplayPlugin: DisplayOutputPort, @unchecked Sendable {
         }
 
         private func handleFramePull(_ payload: [UInt8], on client: ClientContext, now: TimeInterval) {
-            guard let req = ZeehoPXCProtocol.decodeFramePullRequest(payload) else { return }
-            if !demandActive {
-                demandActive = true
-                publishStats(status: "极核 PXC 正在按需推流", portConflict: false, force: true)
-            }
-
-            guard let frame = onPullFrame() else {
-                return
-            }
-
-            let useJPEG = config.preferJPEG || req.preferJPEG
-            let forceIDR = req.requestIDR || !sentFirstKeyframe
-            let encodeStart = ProcessInfo.processInfo.systemUptime
-            guard let encoded = videoEncoder.encode(
-                frame: frame,
-                targetWidth: activeScreenProfile.width,
-                targetHeight: activeScreenProfile.height,
-                fps: config.targetFPS,
-                bitrateBps: config.preferredBitrateBps,
-                preferJPEG: useJPEG,
-                forceKeyframe: forceIDR,
-                nowUptime: now
-            ) else {
-                return
-            }
-
-            let timestampMs = UInt32(truncatingIfNeeded: UInt64(max(0, now) * 1_000.0))
-            let resp = ZeehoFramePullResponse(
-                frameSeq: req.frameSeq,
-                codec: encoded.codec,
-                isKeyframe: encoded.isKeyframe,
-                timestampMs: timestampMs,
-                mediaBytes: [UInt8](encoded.data)
-            )
-            let packet = ZeehoPXCProtocol.encodeFramePullResponse(resp)
-            do {
-                try client.connection.sendAll(packet)
-                if encoded.isKeyframe {
-                    sentFirstKeyframe = true
+            autoreleasepool {
+                guard let req = ZeehoPXCProtocol.decodeFramePullRequest(payload) else { return }
+                if !demandActive {
+                    demandActive = true
+                    publishStats(status: "极核 PXC 正在按需推流", portConflict: false, force: true)
                 }
-                let elapsedMs = (ProcessInfo.processInfo.systemUptime - encodeStart) * 1_000.0
-                lastRTTMs = elapsedMs
-                framesSent &+= 1
-                recentSendTimes.append(now)
-                recentSendTimes.removeAll { now - $0 > 2.0 }
-                publishStats(status: "极核 PXC 正在按需推流", portConflict: false, force: false)
-            } catch {
-                client.connection.close()
+
+                guard let frame = onPullFrame() else {
+                    return
+                }
+
+                let useJPEG = config.preferJPEG || req.preferJPEG
+                let forceIDR = req.requestIDR || !sentFirstKeyframe
+                let encodeStart = ProcessInfo.processInfo.systemUptime
+                guard let encoded = videoEncoder.encode(
+                    frame: frame,
+                    targetWidth: activeScreenProfile.width,
+                    targetHeight: activeScreenProfile.height,
+                    fps: config.targetFPS,
+                    bitrateBps: config.preferredBitrateBps,
+                    preferJPEG: useJPEG,
+                    forceKeyframe: forceIDR,
+                    nowUptime: now
+                ) else {
+                    return
+                }
+
+                let timestampMs = UInt32(truncatingIfNeeded: UInt64(max(0, now) * 1_000.0))
+                let resp = ZeehoFramePullResponse(
+                    frameSeq: req.frameSeq,
+                    codec: encoded.codec,
+                    isKeyframe: encoded.isKeyframe,
+                    timestampMs: timestampMs,
+                    mediaBytes: [UInt8](encoded.data)
+                )
+                let packet = ZeehoPXCProtocol.encodeFramePullResponse(resp)
+                do {
+                    try client.connection.sendAll(packet)
+                    if encoded.isKeyframe {
+                        sentFirstKeyframe = true
+                    }
+                    let elapsedMs = (ProcessInfo.processInfo.systemUptime - encodeStart) * 1_000.0
+                    lastRTTMs = elapsedMs
+                    framesSent &+= 1
+                    recentSendTimes.append(now)
+                    recentSendTimes.removeAll { now - $0 > 2.0 }
+                    publishStats(status: "极核 PXC 正在按需推流", portConflict: false, force: false)
+                } catch {
+                    client.connection.close()
+                }
             }
         }
 

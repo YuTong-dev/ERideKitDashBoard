@@ -216,7 +216,7 @@ public final class LocalNetworkMonitor: @unchecked Sendable {
         while let current = cursor {
             defer { cursor = current.pointee.ifa_next }
 
-            let flags = Int32(current.pointee.ifa_flags)
+            let flags = Int32(truncatingIfNeeded: current.pointee.ifa_flags)
             let isUp = (flags & IFF_UP) != 0
             let isLoopback = (flags & IFF_LOOPBACK) != 0
             guard isUp, !isLoopback, let addr = current.pointee.ifa_addr else {

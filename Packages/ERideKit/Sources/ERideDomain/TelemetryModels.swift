@@ -530,6 +530,73 @@ public struct BMSTelemetrySummary: Codable, Equatable, Sendable {
     }
 }
 
+/// Vendor-neutral structured motor-controller diagnostics summary.
+public struct ControllerTelemetrySummary: Codable, Equatable, Sendable {
+    public var protocolLabel: String?
+    public var controllerModel: String?
+    public var firmwareVersion: String?
+    public var brakeActive: Bool?
+    public var throttleDisplayText: String?
+    public var faultSummary: String?
+    public var rawFrameHex: String?
+    public var validFrames: Int?
+    public var checksumErrors: Int?
+    public var autoSyncedSummary: String?
+    public var hasFault: Bool
+
+    public init(
+        protocolLabel: String? = nil,
+        controllerModel: String? = nil,
+        firmwareVersion: String? = nil,
+        brakeActive: Bool? = nil,
+        throttleDisplayText: String? = nil,
+        faultSummary: String? = nil,
+        rawFrameHex: String? = nil,
+        validFrames: Int? = nil,
+        checksumErrors: Int? = nil,
+        autoSyncedSummary: String? = nil,
+        hasFault: Bool? = nil
+    ) {
+        self.protocolLabel = Self.nonEmpty(protocolLabel)
+        self.controllerModel = Self.nonEmpty(controllerModel)
+        self.firmwareVersion = Self.nonEmpty(firmwareVersion)
+        self.brakeActive = brakeActive
+        self.throttleDisplayText = Self.nonEmpty(throttleDisplayText)
+        self.faultSummary = Self.nonEmpty(faultSummary)
+        self.rawFrameHex = Self.nonEmpty(rawFrameHex)
+        self.validFrames = validFrames.map { max(0, $0) }
+        self.checksumErrors = checksumErrors.map { max(0, $0) }
+        self.autoSyncedSummary = Self.nonEmpty(autoSyncedSummary)
+        let inferredFault = self.faultSummary != nil
+        self.hasFault = hasFault ?? inferredFault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            protocolLabel: container.lossyDecode(String.self, forKey: .protocolLabel),
+            controllerModel: container.lossyDecode(String.self, forKey: .controllerModel),
+            firmwareVersion: container.lossyDecode(String.self, forKey: .firmwareVersion),
+            brakeActive: container.lossyDecode(Bool.self, forKey: .brakeActive),
+            throttleDisplayText: container.lossyDecode(String.self, forKey: .throttleDisplayText),
+            faultSummary: container.lossyDecode(String.self, forKey: .faultSummary),
+            rawFrameHex: container.lossyDecode(String.self, forKey: .rawFrameHex),
+            validFrames: container.lossyDecode(Int.self, forKey: .validFrames),
+            checksumErrors: container.lossyDecode(Int.self, forKey: .checksumErrors),
+            autoSyncedSummary: container.lossyDecode(String.self, forKey: .autoSyncedSummary),
+            hasFault: container.lossyDecode(Bool.self, forKey: .hasFault)
+        )
+    }
+
+    private static func nonEmpty(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
 /// Sanitized telemetry observation produced by a single domain plugin or sensor adapter.
 public struct TelemetryObservation: Equatable, Sendable {
     public var origin: TelemetryOrigin
@@ -575,6 +642,7 @@ public struct TelemetryObservation: Equatable, Sendable {
     public var powerEvidence: PowerEvidence?
     public var diagnostics: [String: String]
     public var bmsSummary: BMSTelemetrySummary?
+    public var controllerSummary: ControllerTelemetrySummary?
 
     public init(
         origin: TelemetryOrigin,
@@ -609,7 +677,8 @@ public struct TelemetryObservation: Equatable, Sendable {
         referenceSpeedKmh: Double? = nil,
         powerEvidence: PowerEvidence? = nil,
         diagnostics: [String: String] = [:],
-        bmsSummary: BMSTelemetrySummary? = nil
+        bmsSummary: BMSTelemetrySummary? = nil,
+        controllerSummary: ControllerTelemetrySummary? = nil
     ) {
         self.origin = origin
         self.observedUptime = observedUptime
@@ -644,6 +713,7 @@ public struct TelemetryObservation: Equatable, Sendable {
         self.powerEvidence = powerEvidence
         self.diagnostics = diagnostics
         self.bmsSummary = bmsSummary
+        self.controllerSummary = controllerSummary
     }
 }
 
@@ -812,6 +882,7 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
     public var navigation: NavigationHUDState?
     public var weather: WeatherReading?
     public var bmsSummary: BMSTelemetrySummary?
+    public var controllerSummary: ControllerTelemetrySummary?
 
     // Extended Dashboard / Multi-Theme Channels (all defaulted for full backward compatibility)
     public var vehicleTripDistanceKm: Double?
@@ -905,7 +976,8 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
         phoneIsCharging: Bool = false,
         vehicleGear: VehicleGearReading = VehicleGearReading(),
         boost: BoostReading = BoostReading(),
-        wallpaper: WallpaperPresentation = WallpaperPresentation()
+        wallpaper: WallpaperPresentation = WallpaperPresentation(),
+        controllerSummary: ControllerTelemetrySummary? = nil
     ) {
         self.timestamp = timestamp
         self.uptime = uptime
@@ -963,6 +1035,7 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
         self.navigation = navigation
         self.weather = weather
         self.bmsSummary = bmsSummary
+        self.controllerSummary = controllerSummary
         self.vehicleTripDistanceKm = vehicleTripDistanceKm
         self.vehicleRunningTimeSec = vehicleRunningTimeSec
         self.maxLeftLeanDeg = maxLeftLeanDeg

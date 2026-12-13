@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Clean-room CVPixelBuffer unwrap, [UInt8] pixelData swizzle, and CoreImage JPEG encoder.
+// Clean-room CVPixelBuffer unwrap, [UInt8] pixelData swizzle, and pure-CPU CoreGraphics/ImageIO JPEG encoder.
 
-import CoreImage
+import CoreGraphics
 import CoreVideo
 import ERideDomain
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 public final class OpenCastJPEGEncoder: @unchecked Sendable {
     public static let minDimension = 16
     public static let maxDimension = 4096
 
     private let encodeLock = NSLock()
-    private let ciContext = CIContext(options: [
-        .useSoftwareRenderer: false,
-        .cacheIntermediates: false,
-    ])
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
     public init() {}
 
@@ -105,32 +103,104 @@ public final class OpenCastJPEGEncoder: @unchecked Sendable {
         let safeW = max(Self.minDimension, min(Self.maxDimension, targetWidth))
         let safeH = max(Self.minDimension, min(Self.maxDimension, targetHeight))
         let safeQuality = OpenCastDisplayConfig.sanitizeQuality(quality)
-        let bounds = CGRect(x: 0, y: 0, width: safeW, height: safeH)
 
         return encodeLock.withLock {
-            let scaled = fittedCanvas(pixelBuffer, in: bounds)
-            return ciContext.jpegRepresentation(
-                of: scaled,
-                colorSpace: CGColorSpaceCreateDeviceRGB(),
-                options: [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: CGFloat(safeQuality)
-                ]
-            )
+            autoreleasepool { () -> Data? in
+                func encodeCGImage(_ image: CGImage) -> Data? {
+                    let outData = NSMutableData()
+                    guard let dest = CGImageDestinationCreateWithData(
+                        outData as CFMutableData,
+                        UTType.jpeg.identifier as CFString,
+                        1,
+                        nil
+                    ) else {
+                        return nil
+                    }
+                    let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: CGFloat(safeQuality)]
+                    CGImageDestinationAddImage(dest, image, opts as CFDictionary)
+                    guard CGImageDestinationFinalize(dest) else { return nil }
+                    return outData as Data
+                }
+
+                if CVPixelBufferGetWidth(pixelBuffer) == safeW && CVPixelBufferGetHeight(pixelBuffer) == safeH {
+                    return Self.withLockedCGImage(from: pixelBuffer, colorSpace: colorSpace, alphaInfo: .noneSkipFirst) { directImage -> Data? in
+                        encodeCGImage(directImage)
+                    }
+                }
+
+                let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: safeW,
+                    height: safeH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: safeW * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                ) else {
+                    return nil
+                }
+                ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: 0, width: safeW, height: safeH))
+                let drew = Self.withLockedCGImage(from: pixelBuffer, colorSpace: colorSpace) { srcImage -> Bool? in
+                    let srcW = CGFloat(srcImage.width)
+                    let srcH = CGFloat(srcImage.height)
+                    let dstW = CGFloat(safeW)
+                    let dstH = CGFloat(safeH)
+                    let scale = min(dstW / srcW, dstH / srcH)
+                    let drawW = srcW * scale
+                    let drawH = srcH * scale
+                    let dx = (dstW - drawW) * 0.5
+                    let dy = (dstH - drawH) * 0.5
+                    ctx.interpolationQuality = .medium
+                    ctx.draw(srcImage, in: CGRect(x: dx, y: dy, width: drawW, height: drawH))
+                    return true
+                }
+                guard drew == true, let outputImage = ctx.makeImage() else { return nil }
+                return encodeCGImage(outputImage)
+            }
         }
     }
 
-    private func fittedCanvas(_ image: CVPixelBuffer, in bounds: CGRect) -> CIImage {
-        let source = CIImage(cvPixelBuffer: image)
-        guard source.extent.width > 0, source.extent.height > 0 else {
-            return CIImage(color: .black).cropped(to: bounds)
+    private static func withLockedCGImage<T>(
+        from pixelBuffer: CVPixelBuffer,
+        colorSpace: CGColorSpace,
+        alphaInfo: CGImageAlphaInfo = .premultipliedFirst,
+        _ body: (CGImage) -> T?
+    ) -> T? {
+        guard CVPixelBufferGetPlaneCount(pixelBuffer) == 0,
+              CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
         }
-        let scale = min(bounds.width / source.extent.width, bounds.height / source.extent.height)
-        let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let dx = (bounds.width - scaled.extent.width) / 2
-        let dy = (bounds.height - scaled.extent.height) / 2
-        return scaled
-            .transformed(by: CGAffineTransform(translationX: dx, y: dy))
-            .composited(over: CIImage(color: .black))
-            .cropped(to: bounds)
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0, width <= maxDimension, height <= maxDimension else {
+            return nil
+        }
+        let (minRowBytes, rowOverflow) = width.multipliedReportingOverflow(by: 4)
+        guard !rowOverflow else { return nil }
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard bytesPerRow >= minRowBytes else { return nil }
+        let bitmapInfo = alphaInfo.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ),
+        let image = ctx.makeImage(),
+        image.width > 0,
+        image.height > 0 else {
+            return nil
+        }
+        return body(image)
     }
 }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
 import CoreVideo
 import Darwin
 import ERideDomain
 import Foundation
+import ImageIO
 import XCTest
 @testable import PluginDisplayOpenCast
 
@@ -1108,5 +1110,140 @@ final class PluginDisplayOpenCastTests: XCTestCase {
             }
         }
         try? await Task.sleep(nanoseconds: 80_000_000)
+    }
+
+    func testPureCPUJPEGEncoderHandlesMismatchedAspectAndSlicedPixelData() throws {
+        let encoder = OpenCastJPEGEncoder()
+        let srcW = 96
+        let srcH = 48
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            for x in 0..<srcW {
+                rgba.append(UInt8((x * 2) & 0xFF))
+                rgba.append(UInt8((y * 4) & 0xFF))
+                rgba.append(0xA0)
+                rgba.append(0xFF)
+            }
+        }
+        let sliced = (Data([0xDE, 0xAD, 0xBE, 0xEF]) + Data(rgba)).dropFirst(4)
+        XCTAssertNotEqual(sliced.startIndex, 0)
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 3.0,
+            pixelData: sliced
+        )
+
+        let jpeg = try XCTUnwrap(encoder.encodeJPEG(frame: frame, targetWidth: 320, targetHeight: 240, quality: 0.75))
+        let bytes = [UInt8](jpeg)
+        XCTAssertGreaterThan(bytes.count, 32)
+        XCTAssertEqual(bytes[0], 0xFF)
+        XCTAssertEqual(bytes[1], 0xD8)
+        XCTAssertEqual(bytes[bytes.count - 2], 0xFF)
+        XCTAssertEqual(bytes[bytes.count - 1], 0xD9)
+
+        let nanQualityJPEG = try XCTUnwrap(encoder.encodeJPEG(frame: frame, targetWidth: 320, targetHeight: 240, quality: .nan))
+        let nanBytes = [UInt8](nanQualityJPEG)
+        XCTAssertGreaterThan(nanBytes.count, 32)
+        XCTAssertEqual(nanBytes[0], 0xFF)
+        XCTAssertEqual(nanBytes[1], 0xD8)
+    }
+
+    func testPureCPUJPEGEncoderUprightOrientationAndLetterboxIntegrity() throws {
+        let encoder = OpenCastJPEGEncoder()
+        let srcW = 96
+        let srcH = 48
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            let isTop = y < (srcH / 2)
+            for _ in 0..<srcW {
+                rgba.append(isTop ? 255 : 0)
+                rgba.append(0)
+                rgba.append(isTop ? 0 : 255)
+                rgba.append(255)
+            }
+        }
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 3.0,
+            pixelData: Data(rgba)
+        )
+
+        // 1:1 same-size JPEG fast path
+        let sameJPEG = try XCTUnwrap(encoder.encodeJPEG(frame: frame, targetWidth: srcW, targetHeight: srcH, quality: 0.92))
+        let sameTop = try XCTUnwrap(sampleJPEG(sameJPEG, x: 48, y: 12))
+        let sameBot = try XCTUnwrap(sampleJPEG(sameJPEG, x: 48, y: 36))
+        XCTAssertGreaterThan(sameTop.r, 180)
+        XCTAssertLessThan(sameTop.b, 60)
+        XCTAssertGreaterThan(sameBot.b, 180)
+        XCTAssertLessThan(sameBot.r, 60)
+
+        // Letterboxed 2:1 -> 4:3 (320x240: image y in 40..<200, black bars y in 0..<40 and 200..<240)
+        let fitJPEG = try XCTUnwrap(encoder.encodeJPEG(frame: frame, targetWidth: 320, targetHeight: 240, quality: 0.92))
+        let fitTop = try XCTUnwrap(sampleJPEG(fitJPEG, x: 160, y: 80))
+        let fitBot = try XCTUnwrap(sampleJPEG(fitJPEG, x: 160, y: 160))
+        let bar = try XCTUnwrap(sampleJPEG(fitJPEG, x: 160, y: 10))
+        XCTAssertGreaterThan(fitTop.r, 180)
+        XCTAssertLessThan(fitTop.b, 60)
+        XCTAssertGreaterThan(fitBot.b, 180)
+        XCTAssertLessThan(fitBot.r, 60)
+        XCTAssertLessThan(bar.r, 30)
+        XCTAssertLessThan(bar.b, 30)
+
+        // Non-BGRA planar nativeBuffer rejected cleanly
+        var planarPB: CVPixelBuffer?
+        let nv12Status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            96,
+            48,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            nil,
+            &planarPB
+        )
+        if nv12Status == kCVReturnSuccess, let planarPB {
+            let badFrame = DisplayFrame(
+                width: 96,
+                height: 48,
+                bytesPerRow: 96 * 4,
+                pixelFormat: .bgra32,
+                timestampUptime: 3.0,
+                nativeBuffer: planarPB as AnyObject,
+                pixelData: nil
+            )
+            XCTAssertNil(encoder.encodeJPEG(frame: badFrame, targetWidth: 96, targetHeight: 48, quality: 0.8))
+        }
+    }
+
+    private func sampleJPEG(_ jpeg: Data, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8)? {
+        guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let w = img.width
+        let h = img.height
+        guard x >= 0, x < w, y >= 0, y < h else { return nil }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = rgba.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: w * 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  ) else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
+        let off = (y * w + x) * 4
+        return (r: rgba[off], g: rgba[off + 1], b: rgba[off + 2])
     }
 }

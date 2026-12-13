@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Clean-room VideoToolbox H.264 Annex-B (Baseline, zero B-frames, AUD + SPS/PPS on IDR)
-// and CoreImage/ImageIO JPEG fallback encoder for Zeeho PXC pull-driven projection.
+// and pure-CPU CoreGraphics/ImageIO JPEG fallback encoder for Zeeho PXC pull-driven projection.
 
-import CoreImage
+import CoreGraphics
 import CoreMedia
 import CoreVideo
 import ERideDomain
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 import VideoToolbox
 
 public struct ZeehoEncodedVideoFrame: Sendable {
@@ -220,6 +221,9 @@ private let zeehoH264CompressionCallback: VTCompressionOutputCallback = { refere
             throw ZeehoVideoEncoderError.missingBlockBuffer
         }
         let length = CMBlockBufferGetDataLength(blockBuffer)
+        guard length > 0 else {
+            throw ZeehoVideoEncoderError.missingBlockBuffer
+        }
         var avccBytes = [UInt8](repeating: 0, count: length)
         let copyStatus = avccBytes.withUnsafeMutableBytes { rawBuf -> OSStatus in
             guard let destination = rawBuf.baseAddress else { return kCMBlockBufferBadCustomBlockSourceErr }
@@ -272,6 +276,7 @@ private let zeehoH264CompressionCallback: VTCompressionOutputCallback = { refere
 }
 
 public final class ZeehoH264Encoder: @unchecked Sendable {
+    private let sessionLock = NSLock()
     private var session: VTCompressionSession?
     private let callbackBox = ZeehoH264CallbackBox()
     public let width: Int
@@ -286,6 +291,9 @@ public final class ZeehoH264Encoder: @unchecked Sendable {
         bitrate: Int,
         output: @escaping @Sendable (Result<ZeehoEncodedVideoFrame, Error>) -> Void
     ) throws {
+        guard width >= 2, height >= 2, width <= 4096, height <= 4096 else {
+            throw ZeehoVideoEncoderError.create(kVTParameterErr)
+        }
         self.width = width
         self.height = height
         self.fps = max(1, min(60, fps))
@@ -312,13 +320,18 @@ public final class ZeehoH264Encoder: @unchecked Sendable {
             compressionSessionOut: &created
         )
         guard status == noErr, let created else {
+            callbackBox.handler = nil
             throw ZeehoVideoEncoderError.create(status)
         }
         self.session = created
         do {
             try configure(created)
         } catch {
-            VTCompressionSessionInvalidate(created)
+            callbackBox.handler = nil
+            withExtendedLifetime(callbackBox) {
+                VTCompressionSessionCompleteFrames(created, untilPresentationTimeStamp: .invalid)
+                VTCompressionSessionInvalidate(created)
+            }
             self.session = nil
             throw error
         }
@@ -345,33 +358,42 @@ public final class ZeehoH264Encoder: @unchecked Sendable {
     }
 
     public func encode(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime, forceKeyframe: Bool) throws {
-        guard let session else { throw ZeehoVideoEncoderError.invalidated }
-        var flags = VTEncodeInfoFlags()
-        let props: CFDictionary? = forceKeyframe
-            ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
-            : nil
-        let status = VTCompressionSessionEncodeFrame(
-            session,
-            imageBuffer: pixelBuffer,
-            presentationTimeStamp: presentationTime,
-            duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
-            frameProperties: props,
-            sourceFrameRefcon: nil,
-            infoFlagsOut: &flags
-        )
-        guard status == noErr else { throw ZeehoVideoEncoderError.encode(status) }
+        try sessionLock.withLock {
+            guard let session else { throw ZeehoVideoEncoderError.invalidated }
+            var flags = VTEncodeInfoFlags()
+            let props: CFDictionary? = forceKeyframe
+                ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+                : nil
+            let status = VTCompressionSessionEncodeFrame(
+                session,
+                imageBuffer: pixelBuffer,
+                presentationTimeStamp: presentationTime,
+                duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+                frameProperties: props,
+                sourceFrameRefcon: nil,
+                infoFlagsOut: &flags
+            )
+            guard status == noErr else { throw ZeehoVideoEncoderError.encode(status) }
+        }
     }
 
     public func complete() {
-        guard let session else { return }
-        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        sessionLock.withLock {
+            guard let session else { return }
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        }
     }
 
     public func invalidate() {
-        guard let session else { return }
-        VTCompressionSessionInvalidate(session)
-        self.session = nil
         callbackBox.handler = nil
+        sessionLock.withLock {
+            guard let active = session else { return }
+            session = nil
+            withExtendedLifetime(callbackBox) {
+                VTCompressionSessionCompleteFrames(active, untilPresentationTimeStamp: .invalid)
+                VTCompressionSessionInvalidate(active)
+            }
+        }
     }
 
     private func set(_ key: CFString, value: CFTypeRef) throws {
@@ -387,7 +409,7 @@ public final class ZeehoH264Encoder: @unchecked Sendable {
 public final class ZeehoVideoEncoder: @unchecked Sendable {
     private let encodeLock = NSLock()
     private let resultLock = NSLock()
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
     private var h264Encoder: ZeehoH264Encoder?
     private var latestH264Result: Result<ZeehoEncodedVideoFrame, Error>?
     private var h264DisabledUntilUptime: TimeInterval = -Double.infinity
@@ -530,14 +552,67 @@ public final class ZeehoVideoEncoder: @unchecked Sendable {
         }
     }
 
+    private static let maxRenderDimension = 4096
+
     private func encodeJPEGUnlocked(pixelBuffer: CVPixelBuffer, width: Int, height: Int, quality: CGFloat) -> Data? {
-        let bounds = CGRect(x: 0, y: 0, width: max(2, width), height: max(2, height))
-        let scaled = fittedCanvas(pixelBuffer, in: bounds)
-        return ciContext.jpegRepresentation(
-            of: scaled,
-            colorSpace: CGColorSpaceCreateDeviceRGB(),
-            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality]
-        )
+        return autoreleasepool { () -> Data? in
+            let safeW = max(2, min(Self.maxRenderDimension, width))
+            let safeH = max(2, min(Self.maxRenderDimension, height))
+            let clampedQuality = max(0.05, min(1.0, quality.isFinite ? quality : 0.78))
+
+            func encodeCGImage(_ image: CGImage) -> Data? {
+                let outData = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(
+                    outData as CFMutableData,
+                    UTType.jpeg.identifier as CFString,
+                    1,
+                    nil
+                ) else {
+                    return nil
+                }
+                let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: clampedQuality]
+                CGImageDestinationAddImage(dest, image, opts as CFDictionary)
+                guard CGImageDestinationFinalize(dest) else { return nil }
+                return outData as Data
+            }
+
+            if CVPixelBufferGetWidth(pixelBuffer) == safeW && CVPixelBufferGetHeight(pixelBuffer) == safeH {
+                return Self.withLockedCGImage(from: pixelBuffer, colorSpace: colorSpace, alphaInfo: .noneSkipFirst) { directImage -> Data? in
+                    encodeCGImage(directImage)
+                }
+            }
+
+            let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            guard let ctx = CGContext(
+                data: nil,
+                width: safeW,
+                height: safeH,
+                bitsPerComponent: 8,
+                bytesPerRow: safeW * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else {
+                return nil
+            }
+            ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: safeW, height: safeH))
+            let drew = Self.withLockedCGImage(from: pixelBuffer, colorSpace: colorSpace) { srcImage -> Bool? in
+                let srcW = CGFloat(srcImage.width)
+                let srcH = CGFloat(srcImage.height)
+                let dstW = CGFloat(safeW)
+                let dstH = CGFloat(safeH)
+                let scale = min(dstW / srcW, dstH / srcH)
+                let drawW = srcW * scale
+                let drawH = srcH * scale
+                let dx = (dstW - drawW) * 0.5
+                let dy = (dstH - drawH) * 0.5
+                ctx.interpolationQuality = .medium
+                ctx.draw(srcImage, in: CGRect(x: dx, y: dy, width: drawW, height: drawH))
+                return true
+            }
+            guard drew == true, let outputImage = ctx.makeImage() else { return nil }
+            return encodeCGImage(outputImage)
+        }
     }
 
     private func encodeH264Unlocked(
@@ -610,39 +685,113 @@ public final class ZeehoVideoEncoder: @unchecked Sendable {
         }
     }
 
-    private func scaleIfNeeded(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
-        if CVPixelBufferGetWidth(image) == width && CVPixelBufferGetHeight(image) == height {
+    internal func scaleIfNeeded(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
+        let safeW = max(2, min(Self.maxRenderDimension, width))
+        let safeH = max(2, min(Self.maxRenderDimension, height))
+        if CVPixelBufferGetWidth(image) == safeW && CVPixelBufferGetHeight(image) == safeH {
             return image
         }
         var buffer: CVPixelBuffer?
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey: safeW,
+            kCVPixelBufferHeightKey: safeH,
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
+        ]
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
-            width,
-            height,
+            safeW,
+            safeH,
             kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary,
+            attrs as CFDictionary,
             &buffer
         )
         guard status == kCVReturnSuccess, let buffer else {
             throw ZeehoVideoEncoderError.pixelBufferCreationFailed
         }
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        ciContext.render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
+            throw ZeehoVideoEncoderError.pixelBufferCreationFailed
+        }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let dstBase = CVPixelBufferGetBaseAddress(buffer) else {
+            throw ZeehoVideoEncoderError.pixelBufferCreationFailed
+        }
+        let dstBytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let dstCtx = CGContext(
+            data: dstBase,
+            width: safeW,
+            height: safeH,
+            bitsPerComponent: 8,
+            bytesPerRow: dstBytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            throw ZeehoVideoEncoderError.pixelBufferCreationFailed
+        }
+        dstCtx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        dstCtx.fill(CGRect(x: 0, y: 0, width: safeW, height: safeH))
+        let drew = Self.withLockedCGImage(from: image, colorSpace: colorSpace) { srcImage -> Bool? in
+            let srcW = CGFloat(srcImage.width)
+            let srcH = CGFloat(srcImage.height)
+            let dstW = CGFloat(safeW)
+            let dstH = CGFloat(safeH)
+            let scale = min(dstW / srcW, dstH / srcH)
+            let drawW = srcW * scale
+            let drawH = srcH * scale
+            let dx = (dstW - drawW) * 0.5
+            let dy = (dstH - drawH) * 0.5
+            dstCtx.interpolationQuality = .medium
+            dstCtx.draw(srcImage, in: CGRect(x: dx, y: dy, width: drawW, height: drawH))
+            return true
+        }
+        guard drew == true else {
+            throw ZeehoVideoEncoderError.pixelBufferCreationFailed
+        }
         return buffer
     }
 
-    private func fittedCanvas(_ image: CVPixelBuffer, in bounds: CGRect) -> CIImage {
-        let source = CIImage(cvPixelBuffer: image)
-        guard source.extent.width > 0, source.extent.height > 0 else {
-            return CIImage(color: .black).cropped(to: bounds)
+    private static func withLockedCGImage<T>(
+        from pixelBuffer: CVPixelBuffer,
+        colorSpace: CGColorSpace,
+        alphaInfo: CGImageAlphaInfo = .premultipliedFirst,
+        _ body: (CGImage) -> T?
+    ) -> T? {
+        guard CVPixelBufferGetPlaneCount(pixelBuffer) == 0,
+              CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
         }
-        let scale = min(bounds.width / source.extent.width, bounds.height / source.extent.height)
-        let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let dx = (bounds.width - scaled.extent.width) / 2
-        let dy = (bounds.height - scaled.extent.height) / 2
-        return scaled
-            .transformed(by: CGAffineTransform(translationX: dx, y: dy))
-            .composited(over: CIImage(color: .black))
-            .cropped(to: bounds)
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0, width <= maxRenderDimension, height <= maxRenderDimension else {
+            return nil
+        }
+        let (minRowBytes, rowOverflow) = width.multipliedReportingOverflow(by: 4)
+        guard !rowOverflow else { return nil }
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard bytesPerRow >= minRowBytes else { return nil }
+        let bitmapInfo = alphaInfo.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ),
+        let image = ctx.makeImage(),
+        image.width > 0,
+        image.height > 0 else {
+            return nil
+        }
+        return body(image)
     }
 }

@@ -1162,4 +1162,19 @@ final class PluginVehicleOpenCANTests: XCTestCase {
             }
         }
     }
+
+    func testExtremeCustomDBCScaleDoesNotTrapIntegerConversion() throws {
+        let extremeMap = OpenCANSignalMap(
+            gear: OpenCANSignalRule(canID: 0x333, isExtendedID: false, byteOffset: 0, byteLength: 2, scale: 1e20, minValue: -1e30, maxValue: 1e30),
+            vehicleStatus: OpenCANSignalRule(canID: 0x333, isExtendedID: false, byteOffset: 2, byteLength: 2, scale: 1e20, minValue: -1e30, maxValue: 1e30),
+            motorRPM: OpenCANSignalRule(canID: 0x333, isExtendedID: false, byteOffset: 4, byteLength: 2, scale: -1e20, minValue: -1e30, maxValue: 1e30)
+        )
+        var state = OpenCANTelemetryState()
+        let frame = try OpenCANSLCANCodec.decode(Data("t3336010002000300\r".utf8))
+        let matched = state.applyFrame(frame, preset: .custom, signalMap: extremeMap, nowUptime: 1.0)
+        XCTAssertFalse(matched)
+        XCTAssertNil(state.controllerGear)
+        XCTAssertNil(state.vehicleStatusRaw)
+        XCTAssertNil(state.motorRPM)
+    }
 }

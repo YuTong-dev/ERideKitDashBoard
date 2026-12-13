@@ -122,8 +122,10 @@ public struct CanvasTelemetrySnapshot: Equatable, Sendable {
 
     public var compassLabel: String {
         let dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        guard headingDegrees.isFinite else { return "N" }
         let norm = dRem(dRem(headingDegrees, 360.0) + 360.0, 360.0)
-        let idx = Int((norm + 22.5) / 45.0) % 8
+        let rawIdx = Int(((norm + 22.5) / 45.0).rounded(.down))
+        let idx = ((rawIdx % 8) + 8) % 8
         return dirs[idx]
     }
 

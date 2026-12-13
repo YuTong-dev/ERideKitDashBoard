@@ -15,8 +15,18 @@ final class HistoryViewModel: ObservableObject {
     @Published var selectedProfileFilterID: UUID? = nil
     @Published private(set) var lastLoadWarning: String?
     @Published private(set) var logEntries: [AppLogger.Entry] = []
+    @Published private(set) var archivedDays: [LogArchiveDay] = []
 
     weak var container: AppContainer?
+    private var archiveRefreshGeneration: UInt64 = 0
+
+    var totalArchiveBytes: UInt64 {
+        archivedDays.reduce(0) { $0 + $1.byteSize }
+    }
+
+    var archiveRetentionDays: Int {
+        AppLogger.shared.archiveRetentionDays
+    }
 
     var filteredRecords: [RideSessionRecord] {
         guard let filterID = selectedProfileFilterID else { return allRecords }
@@ -74,7 +84,17 @@ final class HistoryViewModel: ObservableObject {
     }
 
     func refreshLogs() {
-        logEntries = AppLogger.shared.recentEntries
+        logEntries = AppLogger.shared.allEntries
+        archiveRefreshGeneration &+= 1
+        let gen = archiveRefreshGeneration
+        Task { [weak self] in
+            let days = await Task.detached(priority: .userInitiated) {
+                AppLogger.shared.archivedDays()
+            }.value
+            guard let self, self.archiveRefreshGeneration == gen else { return }
+            self.logEntries = AppLogger.shared.allEntries
+            self.archivedDays = days
+        }
     }
 
     func currentLiveTripPreview() -> (record: RideSessionRecord, detail: RideDetailLog)? {
@@ -120,8 +140,59 @@ final class HistoryViewModel: ObservableObject {
         AppLogger.shared.exportText()
     }
 
+    func exportAllArchivesText() -> String {
+        AppLogger.shared.exportAllArchivesText()
+    }
+
+    func readArchiveText(dateKey: String) -> String {
+        AppLogger.shared.readArchiveText(dateKey: dateKey)
+    }
+
+    func dayDisplayBadge(for dateKey: String, now: Date = Date()) -> String? {
+        let todayKey = AppLogger.shared.archiveDateKey(for: now)
+        if dateKey == todayKey {
+            return "今天"
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .autoupdatingCurrent
+        if let yesterday = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: now)),
+           dateKey == AppLogger.shared.archiveDateKey(for: yesterday) {
+            return "昨天"
+        }
+        return nil
+    }
+
     func clearLogs() {
         AppLogger.shared.clear()
         refreshLogs()
+    }
+
+    func deleteArchive(dateKey: String) {
+        deleteArchives(dateKeys: [dateKey])
+    }
+
+    func deleteArchives(dateKeys: [String]) {
+        guard !dateKeys.isEmpty else { return }
+        let removeSet = Set(dateKeys)
+        archivedDays.removeAll { removeSet.contains($0.dateKey) }
+        archiveRefreshGeneration &+= 1
+        let gen = archiveRefreshGeneration
+        Task { [weak self] in
+            let days = await Task.detached(priority: .userInitiated) {
+                for key in dateKeys {
+                    AppLogger.shared.deleteArchive(dateKey: key)
+                }
+                return AppLogger.shared.archivedDays()
+            }.value
+            guard let self, self.archiveRefreshGeneration == gen else { return }
+            self.archivedDays = days
+        }
+    }
+
+    func clearAllArchivedLogs() {
+        AppLogger.shared.clearAllArchives()
+        archiveRefreshGeneration &+= 1
+        logEntries = []
+        archivedDays = []
     }
 }

@@ -90,6 +90,7 @@ final class AppContainer: ObservableObject {
         var targetFPS: Int = 15
         var idleFrameGateEnabled: Bool = true
         var previewVisible: Bool = true
+        var appInBackground: Bool = false
         var fullscreenVisible: Bool = false
         var fullscreenScreenProfile: DashScreenProfile?
         var httpPreviewActive: Bool = false
@@ -110,6 +111,7 @@ final class AppContainer: ObservableObject {
             let targetFPS: Int
             let idleFrameGateEnabled: Bool
             let previewVisible: Bool
+            let appInBackground: Bool
             let fullscreenVisible: Bool
             let fullscreenScreenProfile: DashScreenProfile?
             let httpPreviewActive: Bool
@@ -210,6 +212,7 @@ final class AppContainer: ObservableObject {
                     targetFPS: targetFPS,
                     idleFrameGateEnabled: idleFrameGateEnabled,
                     previewVisible: previewVisible,
+                    appInBackground: appInBackground,
                     fullscreenVisible: fullscreenVisible,
                     fullscreenScreenProfile: fullscreenScreenProfile,
                     httpPreviewActive: httpPreviewActive,
@@ -231,6 +234,12 @@ final class AppContainer: ObservableObject {
         func setPreviewVisible(_ visible: Bool) {
             lock.withLock {
                 previewVisible = visible
+            }
+        }
+
+        func setAppInBackground(_ inBackground: Bool) {
+            lock.withLock {
+                appInBackground = inBackground
             }
         }
 
@@ -351,6 +360,9 @@ final class AppContainer: ObservableObject {
     private var lastStreamRecoveryUptime: TimeInterval = 0
     private var lastTripMetrics: TripMetricsInput = .zero
     private var lastControllerRPM: Int?
+    private var latestControllerChecksumErrors: Int = 0
+    private var lastDiscoveredAutoParams: AutoSyncedVehicleParams?
+    private var forceNextAutoParamOverwriteDeadlineUptime: TimeInterval = 0
     private var lastDisplayWakeState: DisplayWakeState = .disabled
     private var pendingAutoArchiveGraceActive = false
     private var cachedAmapKey: String?
@@ -360,6 +372,11 @@ final class AppContainer: ObservableObject {
     // MARK: - Init
 
     init() {
+        Self.bootstrapLogging(
+            logger: AppLogger.shared,
+            secretStore: secretStore,
+            profiles: profileStore.profiles
+        )
         self.radioBroker = BLERadioBroker(restoreIdentifier: "com.eridekit.dashboard.ble", logger: AppLogger.shared)
         self.amapClient = AmapWebServiceClient(logger: AppLogger.shared, secretStore: secretStore)
         self.weatherService = AmapWeatherService(client: amapClient, logger: AppLogger.shared, secretStore: secretStore)
@@ -420,6 +437,7 @@ final class AppContainer: ObservableObject {
         locationMotion.start()
         if preferences.httpPreviewEnabled {
             httpServer.start(port: preferences.httpPreviewPort)
+            logger.registerSecret(httpServer.sessionToken)
         }
 
         updateTickLoopCadence()
@@ -460,16 +478,189 @@ final class AppContainer: ObservableObject {
                 logger.log("已从旧版 Keychain 迁移高德 Web 服务密钥", category: "MIGRATE")
             }
         }
+
+        // One-time silent migration: move legacy plaintext Lingbo FFC0 password out of pluginConfigs into SecretStoreProtocol
+        for profile in profileStore.profiles {
+            _ = migrateLegacyControllerPasswordIfNeeded(for: profile)
+        }
+    }
+
+    private static func bootstrapLogging(
+        logger: AppLogger,
+        secretStore: ScopedKeychainStore,
+        profiles: [VehicleProfile]
+    ) {
+        if case .loaded(let amapKey) = secretStore.loadGlobalString(
+            scope: AmapWebServiceClient.defaultCredentialScope,
+            key: AmapWebServiceClient.defaultCredentialKey
+        ) {
+            logger.registerSecret(amapKey)
+        }
+        PluginRegistry.registerKnownPluginSecrets(
+            profiles: profiles,
+            secretStore: secretStore,
+            logger: logger
+        )
+
+        let preloadedCount = logger.enableDiskArchiving(
+            retentionDays: LogArchiveStore.defaultRetentionDays,
+            preloadRecentCount: 300
+        )
+        let shortVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let buildVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        logger.log(
+            "========== App 启动 (ERideDash \(shortVer) build \(buildVer), 已载入上次留档 \(preloadedCount) 条) ==========",
+            category: "SESSION"
+        )
     }
 
     private func registerKnownSecretsForRedaction() {
         if case .loaded(let amapKey) = amapClient.loadSavedKeyResult() {
             logger.registerSecret(amapKey)
         }
-        if let profile = profileStore.activeProfile,
-           case .loaded(let cred) = NinebotPairingSession.loadCredential(profileID: profile.id, secretStore: secretStore) {
-            registerCredentialSecrets(cred)
+        PluginRegistry.registerKnownPluginSecrets(
+            profiles: profileStore.profiles,
+            secretStore: secretStore,
+            logger: logger
+        )
+    }
+
+    @discardableResult
+    private func migrateLegacyControllerPasswordIfNeeded(for profile: VehicleProfile) -> VehicleProfile {
+        guard profile.controllerPluginID == LingboControllerDriver.pluginID else {
+            return profile
         }
+        var cfg = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
+        guard let legacyPassword = cfg.ffc0Password?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !legacyPassword.isEmpty else {
+            return profile
+        }
+        let existingResult = secretStore.loadProfileString(
+            profileID: profile.id,
+            pluginID: LingboControllerDriver.pluginID,
+            key: ControllerSecretKeys.password
+        )
+        let savedInKeychain: Bool
+        switch existingResult {
+        case .loaded:
+            savedInKeychain = true
+        case .notConfigured, .corrupted:
+            do {
+                try secretStore.saveProfileString(
+                    legacyPassword,
+                    profileID: profile.id,
+                    pluginID: LingboControllerDriver.pluginID,
+                    key: ControllerSecretKeys.password
+                )
+                savedInKeychain = true
+            } catch {
+                logger.log("迁移控制器密码至钥匙串失败，已保留原配置避免丢失：\(error.localizedDescription)", category: "MIGRATE")
+                savedInKeychain = false
+            }
+        }
+        logger.registerSecret(legacyPassword)
+        guard savedInKeychain else {
+            return profile
+        }
+        cfg.ffc0Password = nil
+        var migrated = profile
+        if let data = cfg.encodedData() {
+            migrated.pluginConfigs[LingboControllerDriver.pluginID] = data
+        }
+        if profileStore.profile(for: migrated.id) != nil {
+            profileStore.update(migrated)
+        }
+        logger.log("已将控制器连接密码安全迁移至加密钥匙串", category: "MIGRATE")
+        return migrated
+    }
+
+    func loadControllerPassword(for profile: VehicleProfile) -> String? {
+        guard let pluginID = profile.controllerPluginID else { return nil }
+        switch secretStore.loadProfileString(
+            profileID: profile.id,
+            pluginID: pluginID,
+            key: ControllerSecretKeys.password
+        ) {
+        case .loaded(let raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            logger.registerSecret(trimmed)
+            return trimmed
+        case .notConfigured, .corrupted:
+            return nil
+        }
+    }
+
+    func hasSavedControllerPassword(for profile: VehicleProfile?) -> Bool {
+        guard let profile else { return false }
+        return loadControllerPassword(for: profile) != nil
+    }
+
+    func saveControllerPassword(_ rawPassword: String) throws {
+        guard var profile = profileStore.activeProfile,
+              let pluginID = profile.controllerPluginID else {
+            return
+        }
+        let trimmed = rawPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let policy = activeControllerCapabilities.passwordPolicy
+        guard policy.isValid(trimmed) else {
+            throw NSError(
+                domain: "ERideKitDashBoard.ControllerPassword",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: policy.inputHint]
+            )
+        }
+        if trimmed.isEmpty {
+            try secretStore.deleteProfileSecret(
+                profileID: profile.id,
+                pluginID: pluginID,
+                key: ControllerSecretKeys.password
+            )
+            logger.log("已清除控制器连接密码", category: "CTRL")
+        } else {
+            try secretStore.saveProfileString(
+                trimmed,
+                profileID: profile.id,
+                pluginID: pluginID,
+                key: ControllerSecretKeys.password
+            )
+            logger.registerSecret(trimmed)
+            logger.log("已将控制器连接密码安全保存至钥匙串", category: "CTRL")
+        }
+
+        // Ensure no legacy plaintext password remains in pluginConfigs
+        if pluginID == LingboControllerDriver.pluginID {
+            var cfg = LingboVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if cfg.ffc0Password != nil {
+                cfg.ffc0Password = nil
+                if let data = cfg.encodedData() {
+                    profile.pluginConfigs[pluginID] = data
+                    profileStore.update(profile)
+                }
+            }
+        }
+
+        let effectiveSecret = trimmed.isEmpty ? nil : trimmed
+        garageVM.updateControllerPasswordStatus(effectiveSecret != nil)
+        let runtimeProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: effectiveSecret)
+        controllerClient?.reloadConfiguration(profile: runtimeProfile, secret: effectiveSecret)
+    }
+
+    private func resolvedControllerNameHint(
+        for profile: VehicleProfile,
+        bindings: SlotPeripheralBindings
+    ) -> String? {
+        if let name = bindings.controllerPeripheralName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return name
+        }
+        if profile.controllerPluginID == LingboControllerDriver.pluginID,
+           let legacyName = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
+            .boundPeripheralName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !legacyName.isEmpty {
+            return legacyName
+        }
+        return nil
     }
 
     private func registerCredentialSecrets(_ cred: NinebotCredential) {
@@ -611,9 +802,13 @@ final class AppContainer: ObservableObject {
         capabilityRouter.onAutoParamsDiscovered = { [weak self] params in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let name = params.controllerModelName, !name.isEmpty {
-                    self.logger.log("控制器自动参数同步：\(name)", category: "CTRL")
-                }
+                let summary = params.userSummaryText.isEmpty
+                    ? (params.controllerModelName ?? params.pluginID)
+                    : params.userSummaryText
+                self.logger.log("控制器自动参数同步：\(summary)", category: "CTRL")
+                let forceOverwrite = self.forceNextAutoParamOverwriteDeadlineUptime > 0
+                    && ProcessInfo.processInfo.systemUptime <= self.forceNextAutoParamOverwriteDeadlineUptime
+                self.applyDiscoveredAutoParams(params, forceOverwriteManual: forceOverwrite)
             }
         }
 
@@ -621,7 +816,9 @@ final class AppContainer: ObservableObject {
         httpServer.onReadyPort = { [weak self] port in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.sessionVM.updateHTTPServerStatus(boundPort: port, token: self.httpServer.sessionToken)
+                let token = self.httpServer.sessionToken
+                self.logger.registerSecret(token)
+                self.sessionVM.updateHTTPServerStatus(boundPort: port, token: token)
             }
         }
         httpServer.onSelectTheme = { [weak self] rawID in
@@ -641,15 +838,35 @@ final class AppContainer: ObservableObject {
                 }
             }
         }
-        httpServer.logsProvider = { [weak self] in
-            self?.logger.exportText() ?? ""
+        let loggerForHTTP = self.logger
+        httpServer.logsProvider = {
+            loggerForHTTP.exportText()
         }
+        httpServer.archivedLogsProvider = {
+            loggerForHTTP.exportAllArchivesText()
+        }
+        NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
+            .sink { _ in
+                loggerForHTTP.log("App 即将终止，同步落盘诊断日志", category: "SESSION")
+                loggerForHTTP.flushArchive()
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .sink { _ in
+                loggerForHTTP.log("收到系统内存警告，同步落盘诊断日志", category: "SESSION")
+                loggerForHTTP.flushArchive()
+            }
+            .store(in: &cancellables)
         let box = renderBox
         let hotStore = hotThemeStore
         httpServer.statusProvider = {
             let (themeID, snap, stats) = box.statusSnapshot()
             let desc = hotStore.descriptor(forInstallID: themeID)
                 ?? ThemeRegistry.resolvedDescriptor(forID: themeID)
+            let safeInt: (Double?) -> Int = { raw in
+                guard let v = raw, v.isFinite else { return 0 }
+                return Int(max(Double(Int.min / 2), min(Double(Int.max / 2), v)).rounded())
+            }
             return HTTPPreviewServer.StatusPayload(
                 theme: desc.id,
                 themeName: desc.displayName,
@@ -660,8 +877,8 @@ final class AppContainer: ObservableObject {
                 voltage: snap.busVoltageVolts ?? snap.batteryVoltageVolts ?? 0,
                 current: snap.lineCurrentAmps ?? 0,
                 batteryPercent: snap.batteryPercent ?? 0,
-                ecuTempC: Int((snap.controllerTempC ?? 0).rounded()),
-                motorTempC: Int((snap.motorTempC ?? 0).rounded()),
+                ecuTempC: safeInt(snap.controllerTempC),
+                motorTempC: safeInt(snap.motorTempC),
                 source: snap.primaryOrigin?.displayLabel ?? "IDLE",
                 bleStatus: snap.controllerConnected ? (snap.controllerDeviceName ?? "已连接") : "未连接",
                 streamStatus: stats.statusMessage,
@@ -705,11 +922,12 @@ final class AppContainer: ObservableObject {
         autoRideController = AutoRideSessionController()
         syncAutoRideViewModel()
 
-        guard let profile else {
+        guard let rawProfile = profile else {
             cachedDisplaySettings = nil
             renderBox.clearDisplayState()
             sessionVM.syncProfileCapabilities(hasDisplay: false, hasWake: false, hasPowerSource: false)
             garageVM.updateCredentialStatus(configured: false, summary: "未选择车辆")
+            garageVM.updateControllerPasswordStatus(false)
             garageVM.updateVehicleHeadStatus(
                 state: .idle,
                 authenticated: false,
@@ -726,6 +944,8 @@ final class AppContainer: ObservableObject {
             updateTickLoopCadence()
             return
         }
+
+        let profile = migrateLegacyControllerPasswordIfNeeded(for: rawProfile)
 
         // 1. Slot 1: Vehicle Head
         var registeredCapabilities: [Any] = []
@@ -825,8 +1045,8 @@ final class AppContainer: ObservableObject {
                             self.manualCalibrator.recordControllerSample(rpm: rpm, uptime: obs.observedUptime)
                         }
                     }
-                    if let lb = driver as? LingboControllerDriver {
-                        self.telemetryVM.updateLingboTelemetry(lb.lastTelemetry, basicInfo: lb.lastBasicInfo)
+                    if let errors = obs.controllerSummary?.checksumErrors {
+                        self.latestControllerChecksumErrors = errors
                     }
                     if self.isInBackground && self.autoRideController.phase == .idle {
                         self.evaluateAutoRide(now: ProcessInfo.processInfo.systemUptime)
@@ -836,21 +1056,34 @@ final class AppContainer: ObservableObject {
             client.onStatsChanged = { [weak self, weak client] hz, valid in
                 Task { @MainActor [weak self, weak client] in
                     guard let self, let client, self.controllerClient === client else { return }
-                    let badCRC = (driver as? LingboControllerDriver)?.frameStats.checksumErrors ?? 0
-                    self.telemetryVM.updateControllerStats(hz: hz, valid: valid, badCRC: badCRC)
+                    self.telemetryVM.updateControllerStats(
+                        hz: hz,
+                        valid: valid,
+                        badCRC: self.latestControllerChecksumErrors
+                    )
+                }
+            }
+            client.onResolvedPeripheralIDChanged = { [weak self, weak client] newID, newName in
+                Task { @MainActor [weak self, weak client] in
+                    guard let self, let client, self.controllerClient === client else { return }
+                    self.persistResolvedControllerPeripheral(id: newID, name: newName)
                 }
             }
             client.onLog = { [weak self] msg in
                 self?.logger.log(msg, category: "CTRL")
             }
+            let controllerSecret = loadControllerPassword(for: profile)
+            let runtimeCtrlProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: controllerSecret)
             client.boundPeripheralID = slotBindings.controllerPeripheralID
-            client.configure(profile: profile)
+            client.boundPeripheralNameHint = resolvedControllerNameHint(for: profile, bindings: slotBindings)
+            client.configure(profile: runtimeCtrlProfile, secret: controllerSecret)
             controllerClient = client
             if driver.autoConnectEnabled {
                 client.start()
             } else {
                 garageVM.updateControllerState(.idle, connectedID: nil)
             }
+            syncControllerBackgroundStandby()
             registeredCapabilities.append(driver)
         } else {
             garageVM.updateControllerState(.idle, connectedID: nil)
@@ -956,27 +1189,33 @@ final class AppContainer: ObservableObject {
             }
         }
         display.onPullFrameRequested = { [weak display] in
-            guard let display else { return nil }
-            let state = box.snapshotState()
-            guard state.displayOutput === display else { return nil }
-            var signals = state.signals
-            signals.nowUptime = ProcessInfo.processInfo.systemUptime
-            return dashRenderer.renderFrame(
-                themeID: state.themeID,
-                signals: signals,
-                screenProfile: state.screenProfile
-            )
+            autoreleasepool { () -> DisplayFrame? in
+                guard let display else { return nil }
+                let state = box.snapshotState()
+                guard state.displayOutput === display else { return nil }
+                var signals = state.signals
+                signals.nowUptime = ProcessInfo.processInfo.systemUptime
+                return dashRenderer.renderFrame(
+                    themeID: state.themeID,
+                    signals: signals,
+                    screenProfile: state.screenProfile
+                )
+            }
         }
         display.onLog = { [weak self] msg in
             self?.logger.log(msg, category: "STREAM")
         }
     }
 
-    private func reloadActiveProfileInPlace(_ profile: VehicleProfile) {
+    private func reloadActiveProfileInPlace(_ rawProfile: VehicleProfile) {
+        let profile = migrateLegacyControllerPasswordIfNeeded(for: rawProfile)
         let slotBindings = SlotPeripheralBindings.decode(from: profile)
         vehicleHead?.reloadConfiguration(profile: profile)
+        let controllerSecret = loadControllerPassword(for: profile)
+        let runtimeCtrlProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: controllerSecret)
         controllerClient?.boundPeripheralID = slotBindings.controllerPeripheralID
-        controllerClient?.configure(profile: profile)
+        controllerClient?.boundPeripheralNameHint = resolvedControllerNameHint(for: profile, bindings: slotBindings)
+        controllerClient?.reloadConfiguration(profile: runtimeCtrlProfile, secret: controllerSecret)
         if let client = controllerClient {
             if !client.driver.autoConnectEnabled && !client.state.isConnected && client.state != .idle {
                 client.stop()
@@ -984,6 +1223,7 @@ final class AppContainer: ObservableObject {
                 client.start()
             }
         }
+        syncControllerBackgroundStandby()
         batteryClient?.boundPeripheralID = slotBindings.batteryBMSPeripheralID
         batteryClient?.configure(profile: profile)
         if let bClient = batteryClient {
@@ -1082,8 +1322,12 @@ final class AppContainer: ObservableObject {
         controllerClient?.onStateChanged = nil
         controllerClient?.onObservation = nil
         controllerClient?.onStatsChanged = nil
+        controllerClient?.onResolvedPeripheralIDChanged = nil
         controllerClient?.onLog = nil
         controllerClient = nil
+        latestControllerChecksumErrors = 0
+        lastDiscoveredAutoParams = nil
+        forceNextAutoParamOverwriteDeadlineUptime = 0
         batteryClient?.stop()
         batteryClient?.onStateChanged = nil
         batteryClient?.onObservation = nil
@@ -1096,6 +1340,7 @@ final class AppContainer: ObservableObject {
     }
 
     private func refreshCredentialSummary(for profile: VehicleProfile) {
+        garageVM.updateControllerPasswordStatus(hasSavedControllerPassword(for: profile))
         guard let pluginID = profile.vehiclePluginID else {
             garageVM.updateCredentialStatus(configured: false, summary: "未配置车机")
             return
@@ -1368,86 +1613,88 @@ final class AppContainer: ObservableObject {
                 }
             }
 
-            let state = box.snapshotState()
-            let isPushMode: Bool = {
-                if case .pushDriven = state.deliveryMode { return true }
-                return false
-            }()
-            let needStream = isPushMode && state.displayAcceptsFrames && state.displayOutput != nil
-            let needHTTP = state.httpPreviewActive && state.hasHTTPViewers
-            let needFullscreen = state.fullscreenVisible && state.fullscreenScreenProfile != nil
-            let needPreview = state.previewVisible
-            guard needStream || needHTTP || needPreview || needFullscreen else { return }
+            autoreleasepool {
+                let state = box.snapshotState()
+                let isPushMode: Bool = {
+                    if case .pushDriven = state.deliveryMode { return true }
+                    return false
+                }()
+                let needStream = isPushMode && state.displayAcceptsFrames && state.displayOutput != nil
+                let needHTTP = state.httpPreviewActive && state.hasHTTPViewers
+                let needFullscreen = !state.appInBackground && state.fullscreenVisible && state.fullscreenScreenProfile != nil
+                let needPreview = !state.appInBackground && state.previewVisible
+                guard needStream || needHTTP || needPreview || needFullscreen else { return }
 
-            let now = ProcessInfo.processInfo.systemUptime
-            let themeDesc = dashRenderer.hotThemeDelegate?.descriptor(forInstallID: state.themeID)
-                ?? ThemeRegistry.resolvedDescriptor(forID: state.themeID)
+                let now = ProcessInfo.processInfo.systemUptime
+                let themeDesc = dashRenderer.hotThemeDelegate?.descriptor(forInstallID: state.themeID)
+                    ?? ThemeRegistry.resolvedDescriptor(forID: state.themeID)
 
-            let desiredFPS: Int
-            if needStream {
-                desiredFPS = max(1, min(state.screenProfile.maxFps, state.targetFPS))
-            } else if needFullscreen {
-                desiredFPS = ((state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated) ? 30 : 8
-            } else if (state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated {
-                desiredFPS = 15
-            } else {
-                desiredFPS = 4
-            }
+                let desiredFPS: Int
+                if needStream {
+                    desiredFPS = max(1, min(state.screenProfile.maxFps, state.targetFPS))
+                } else if needFullscreen {
+                    desiredFPS = ((state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated) ? 30 : 8
+                } else if (state.signals.snapshot.speedKmh ?? 0) >= 0.3 || themeDesc.hasAmbientAnimation || state.signals.snapshot.isSimulated {
+                    desiredFPS = 15
+                } else {
+                    desiredFPS = 4
+                }
 
-            let effectiveIdleGate = needStream ? state.idleFrameGateEnabled : true
-            guard box.shouldRenderFrame(
-                at: now,
-                effectiveFPS: desiredFPS,
-                idleGateEnabled: effectiveIdleGate,
-                speedKmh: state.signals.snapshot.speedKmh,
-                powerWatts: state.signals.snapshot.powerWatts,
-                themeHasAmbientAnimation: themeDesc.hasAmbientAnimation
-            ) else { return }
+                let effectiveIdleGate = needStream ? state.idleFrameGateEnabled : true
+                guard box.shouldRenderFrame(
+                    at: now,
+                    effectiveFPS: desiredFPS,
+                    idleGateEnabled: effectiveIdleGate,
+                    speedKmh: state.signals.snapshot.speedKmh,
+                    powerWatts: state.signals.snapshot.powerWatts,
+                    themeHasAmbientAnimation: themeDesc.hasAmbientAnimation
+                ) else { return }
 
-            var signals = state.signals
-            signals.nowUptime = now
+                var signals = state.signals
+                signals.nowUptime = now
 
-            if needStream || needHTTP || (needPreview && !needFullscreen) {
-                let capturePreview = (needPreview && !needFullscreen) || state.httpPreviewActive
-                if let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
-                    themeID: state.themeID,
-                    signals: signals,
-                    screenProfile: state.screenProfile,
-                    capturePreviewImage: capturePreview
-                ) {
-                    if needStream, let display = state.displayOutput {
-                        let frame = DashboardRenderer.wrapPixelBuffer(rendered.pixelBuffer, timestampUptime: now)
-                        display.submitFrame(frame)
-                    }
-                    if let cgImg = rendered.previewImage {
-                        if needPreview && !needFullscreen && box.tryBeginPreviewDispatch() {
-                            Task { @MainActor in
-                                tVM.updatePreviewImage(cgImg)
-                                box.finishPreviewDispatch()
-                            }
+                if needStream || needHTTP || (needPreview && !needFullscreen) {
+                    let capturePreview = (needPreview && !needFullscreen) || state.httpPreviewActive
+                    if let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
+                        themeID: state.themeID,
+                        signals: signals,
+                        screenProfile: state.screenProfile,
+                        capturePreviewImage: capturePreview
+                    ) {
+                        if needStream, let display = state.displayOutput {
+                            let frame = DashboardRenderer.wrapPixelBuffer(rendered.pixelBuffer, timestampUptime: now)
+                            display.submitFrame(frame)
                         }
-                        if state.httpPreviewActive && box.shouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers) {
-                            if let jpeg = DashboardRenderer.encodeJPEG(cgImg, quality: 0.78) {
-                                server.updateFrameJPEG(jpeg)
+                        if let cgImg = rendered.previewImage {
+                            if needPreview && !needFullscreen && box.tryBeginPreviewDispatch() {
+                                Task { @MainActor in
+                                    tVM.updatePreviewImage(cgImg)
+                                    box.finishPreviewDispatch()
+                                }
+                            }
+                            if state.httpPreviewActive && box.shouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers) {
+                                if let jpeg = DashboardRenderer.encodeJPEG(cgImg, quality: 0.78) {
+                                    server.updateFrameJPEG(jpeg)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if needFullscreen, let fsProfile = state.fullscreenScreenProfile, box.tryBeginFullscreenDispatch() {
-                if let fsImg = dashRenderer.renderCGImage(
-                    themeID: state.themeID,
-                    signals: signals,
-                    screenProfile: fsProfile,
-                    surface: fsSurface
-                ) {
-                    Task { @MainActor in
-                        tVM.updateFullscreenImage(fsImg)
+                if needFullscreen, let fsProfile = state.fullscreenScreenProfile, box.tryBeginFullscreenDispatch() {
+                    if let fsImg = dashRenderer.renderCGImage(
+                        themeID: state.themeID,
+                        signals: signals,
+                        screenProfile: fsProfile,
+                        surface: fsSurface
+                    ) {
+                        Task { @MainActor in
+                            tVM.updateFullscreenImage(fsImg)
+                            box.finishFullscreenDispatch()
+                        }
+                    } else {
                         box.finishFullscreenDispatch()
                     }
-                } else {
-                    box.finishFullscreenDispatch()
                 }
             }
         }
@@ -1500,6 +1747,8 @@ final class AppContainer: ObservableObject {
             } else if case .idle = autoRideController.phase {
                 capabilityRouter.wakeCoordinator.endPowerSession()
             }
+            syncControllerBackgroundStandby()
+            syncBatteryBackgroundStandby()
             updateTickLoopCadence()
         }
         syncAutoRideViewModel()
@@ -1747,6 +1996,7 @@ final class AppContainer: ObservableObject {
         }
 
         refreshEffectiveScreenProfile(startCfg.screenProfile)
+        controllerClient?.setBackgroundStandbyMode(false)
         batteryClient?.setBackgroundStandbyMode(false)
         display.start(config: startCfg)
         renderBox.wakeFrameGate(at: now)
@@ -1769,6 +2019,7 @@ final class AppContainer: ObservableObject {
             keepAlive.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        syncControllerBackgroundStandby()
         syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         logger.log(userInitiated ? "已手动停止投屏（本趟不再自动拉起）" : "已停止仪表投屏", category: "STREAM")
@@ -1792,6 +2043,8 @@ final class AppContainer: ObservableObject {
             }
             syncAutoRideViewModel()
             executeAutoRideActions(actions)
+            syncControllerBackgroundStandby()
+            syncBatteryBackgroundStandby()
             updateTickLoopCadence()
             if !tripRecorder.hasActiveTripData && actions.isEmpty {
                 sessionVM.bannerNotice = "已结束行程"
@@ -1805,6 +2058,8 @@ final class AppContainer: ObservableObject {
             let actions = autoRideController.triggerManualRideStart(nowUptime: now)
             syncAutoRideViewModel()
             executeAutoRideActions(actions)
+            syncControllerBackgroundStandby()
+            syncBatteryBackgroundStandby()
             updateTickLoopCadence()
             sessionVM.bannerNotice = "已开始记录行程"
         }
@@ -1844,6 +2099,8 @@ final class AppContainer: ObservableObject {
         }
         syncAutoRideViewModel()
         executeAutoRideActions(actions)
+        syncControllerBackgroundStandby()
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
     }
 
@@ -1885,6 +2142,84 @@ final class AppContainer: ObservableObject {
     private func syncBatteryBackgroundStandby() {
         let shouldStandby = isInBackground && !needsBackgroundKeepAlive
         batteryClient?.setBackgroundStandbyMode(shouldStandby)
+    }
+
+    private func syncControllerBackgroundStandby() {
+        let shouldStandby = isInBackground && !needsBackgroundKeepAlive
+        controllerClient?.setBackgroundStandbyMode(shouldStandby)
+    }
+
+    var activeControllerCapabilities: ControllerCapabilityProfile {
+        if let driver = controllerClient?.driver {
+            return PluginRegistry.effectiveControllerCapabilities(for: driver)
+        }
+        return PluginRegistry.effectiveControllerCapabilities(for: profileStore.activeProfile)
+    }
+
+    private func persistResolvedControllerPeripheral(id: UUID, name: String) {
+        guard var profile = profileStore.activeProfile else { return }
+        var bindings = SlotPeripheralBindings.decode(from: profile)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextName = trimmedName.isEmpty ? bindings.controllerPeripheralName : trimmedName
+        guard bindings.controllerPeripheralID != id || bindings.controllerPeripheralName != nextName else {
+            return
+        }
+        bindings.controllerPeripheralID = id
+        bindings.controllerPeripheralName = nextName
+        bindings.encode(into: &profile)
+        profileStore.update(profile)
+        garageVM.syncProfiles(
+            profileStore.profiles,
+            activeID: profileStore.activeProfileID,
+            warning: profileStore.lastLoadWarning
+        )
+        logger.log("已自动更新控制器随机地址绑定：\(nextName ?? id.uuidString)", category: "BLE")
+    }
+
+    private func applyDiscoveredAutoParams(_ params: AutoSyncedVehicleParams, forceOverwriteManual: Bool) {
+        lastDiscoveredAutoParams = params
+        forceNextAutoParamOverwriteDeadlineUptime = 0
+        guard var profile = profileStore.activeProfile,
+              profile.controllerPluginID == params.pluginID else {
+            return
+        }
+        let updatedCalibration = profile.calibration.applyingAutoParams(
+            params,
+            forceOverwriteManual: forceOverwriteManual
+        )
+        guard updatedCalibration != profile.calibration else {
+            return
+        }
+        profile.calibration = updatedCalibration
+        PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
+        profileStore.update(profile)
+        garageVM.syncProfiles(
+            profileStore.profiles,
+            activeID: profileStore.activeProfileID,
+            warning: profileStore.lastLoadWarning
+        )
+        let secret = loadControllerPassword(for: profile)
+        let runtimeProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: secret)
+        controllerClient?.reloadConfiguration(profile: runtimeProfile, secret: secret)
+    }
+
+    func requestReSyncControllerAutoParams() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = lastDiscoveredAutoParams,
+           cached.pluginID == profileStore.activeProfile?.controllerPluginID {
+            applyDiscoveredAutoParams(cached, forceOverwriteManual: true)
+        }
+        // Keep a bounded 15s window for any asynchronous live BLE response to overwrite manual locks.
+        forceNextAutoParamOverwriteDeadlineUptime = now + 15.0
+        controllerClient?.requestReSyncAutoParams()
+    }
+
+    func updateControllerCalibration(_ transform: (inout CalibrationSpec) -> Void) {
+        guard var profile = profileStore.activeProfile else { return }
+        forceNextAutoParamOverwriteDeadlineUptime = 0
+        transform(&profile.calibration)
+        PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
+        saveProfile(profile, activate: false)
     }
 
     // MARK: - Theme & Global Preferences
@@ -2069,6 +2404,7 @@ final class AppContainer: ObservableObject {
         preferences.httpPreviewEnabled = enabled
         if enabled {
             httpServer.start(port: preferences.httpPreviewPort)
+            logger.registerSecret(httpServer.sessionToken)
         } else {
             httpServer.stop()
             sessionVM.updateHTTPServerStatus(boundPort: 0, token: "")
@@ -2079,6 +2415,7 @@ final class AppContainer: ObservableObject {
         preferences.httpPreviewPort = port
         if preferences.httpPreviewEnabled {
             httpServer.start(port: preferences.httpPreviewPort)
+            logger.registerSecret(httpServer.sessionToken)
         }
     }
 
@@ -2161,7 +2498,9 @@ final class AppContainer: ObservableObject {
         switch phase {
         case .active:
             isInBackground = false
+            syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
+            renderBox.setAppInBackground(false)
             renderBox.setPreviewVisible(isDashboardTabSelected || isFullscreenPreviewVisible)
             networkMonitor.refreshNow()
             nudgeAutoConnectSlots()
@@ -2174,10 +2513,14 @@ final class AppContainer: ObservableObject {
             if needsBackgroundKeepAlive && preferences.keepAliveEnabled {
                 _ = keepAlive.start()
             }
+            logger.flushArchive()
         case .background:
             isInBackground = true
+            syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
+            renderBox.setAppInBackground(true)
             renderBox.setPreviewVisible(false)
+            renderer.releaseOversizedPixelBufferPools()
             if needsBackgroundKeepAlive {
                 if preferences.keepAliveEnabled && !keepAlive.isRunning {
                     _ = keepAlive.start()
@@ -2188,6 +2531,7 @@ final class AppContainer: ObservableObject {
                 logger.log(keepAlive.isRunning ? "App 已切入后台，静音保活维持\(taskLabel)运行" : "警告：已切后台但后台保活未开启，\(taskLabel)可能被挂起", category: "BG")
             }
             updateTickLoopCadence()
+            logger.flushArchive()
         @unknown default:
             break
         }
@@ -2355,8 +2699,8 @@ final class AppContainer: ObservableObject {
                 ?? PluginRegistry.defaultLinkProfile(for: .vehicleHead, profile: profileStore.activeProfile)?.serviceUUIDs
                 ?? []
         case .controller:
-            uuids = controllerClient?.driver.linkProfile.serviceUUIDs
-                ?? PluginRegistry.defaultLinkProfile(for: .controller, profile: profileStore.activeProfile)?.serviceUUIDs
+            uuids = controllerClient?.driver.linkProfile.allCandidateServiceUUIDs
+                ?? PluginRegistry.defaultLinkProfile(for: .controller, profile: profileStore.activeProfile)?.allCandidateServiceUUIDs
                 ?? []
         case .batteryBMS:
             uuids = batteryClient?.driver.linkProfile.allCandidateServiceUUIDs
@@ -2385,9 +2729,11 @@ final class AppContainer: ObservableObject {
             }
         case .controller:
             guard let client = controllerClient else { return }
-            if client.state == .idle || { if case .bluetoothUnavailable = client.state { return true }; return false }() {
+            switch client.state {
+            case .idle, .bluetoothUnavailable, .failed:
+                client.stop()
                 client.start()
-            } else {
+            case .scanning, .connecting, .connected, .reconnecting, .awaitingPowerOn:
                 client.stop()
             }
         case .batteryBMS:
@@ -2421,6 +2767,7 @@ final class AppContainer: ObservableObject {
             logger.log("已手动绑定车机蓝牙：\(peripheral.name)", category: "BLE")
         case .controller:
             controllerClient?.boundPeripheralID = peripheral.id
+            controllerClient?.boundPeripheralNameHint = peripheral.name
             if var profile = profileStore.activeProfile {
                 var bindings = SlotPeripheralBindings.decode(from: profile)
                 bindings.controllerPeripheralID = peripheral.id
@@ -2429,6 +2776,7 @@ final class AppContainer: ObservableObject {
                 if profile.controllerPluginID == LingboControllerDriver.pluginID {
                     var cfg = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
                     cfg.boundPeripheralName = peripheral.name
+                    cfg.ffc0Password = nil
                     if let data = cfg.encodedData() {
                         profile.pluginConfigs[LingboControllerDriver.pluginID] = data
                     }
@@ -2470,6 +2818,7 @@ final class AppContainer: ObservableObject {
             logger.log("已清除记住的车机蓝牙设备", category: "BLE")
         case .controller:
             controllerClient?.boundPeripheralID = nil
+            controllerClient?.boundPeripheralNameHint = nil
             if var profile = profileStore.activeProfile {
                 var bindings = SlotPeripheralBindings.decode(from: profile)
                 bindings.controllerPeripheralID = nil
@@ -2478,12 +2827,14 @@ final class AppContainer: ObservableObject {
                 if profile.controllerPluginID == LingboControllerDriver.pluginID {
                     var cfg = LingboVehicleConfig.decode(from: profile, pluginID: LingboControllerDriver.pluginID)
                     cfg.boundPeripheralName = nil
+                    cfg.ffc0Password = nil
                     if let data = cfg.encodedData() {
                         profile.pluginConfigs[LingboControllerDriver.pluginID] = data
                     }
                 }
                 saveProfile(profile, activate: false)
             }
+            controllerClient?.stop()
             logger.log("已清除记住的控制器蓝牙设备", category: "BLE")
         case .batteryBMS:
             batteryClient?.boundPeripheralID = nil
@@ -2994,6 +3345,7 @@ final class AppContainer: ObservableObject {
 
     func startGPSCalibration() {
         calibrationVM.setLastGPSResult(nil)
+        controllerClient?.setBackgroundStandbyMode(false)
         if controllerClient?.state.isConnected != true {
             controllerClient?.start()
         }
@@ -3019,6 +3371,8 @@ final class AppContainer: ObservableObject {
             keepAlive.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        syncControllerBackgroundStandby()
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         if let r = result {
             logger.log(
@@ -3049,6 +3403,7 @@ final class AppContainer: ObservableObject {
     }
 
     func startManual100mCalibration() {
+        controllerClient?.setBackgroundStandbyMode(false)
         if controllerClient?.state.isConnected != true {
             controllerClient?.start()
         }
@@ -3066,6 +3421,8 @@ final class AppContainer: ObservableObject {
         if !needsBackgroundKeepAlive {
             keepAlive.stop()
         }
+        syncControllerBackgroundStandby()
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
         return res
     }
@@ -3085,7 +3442,10 @@ final class AppContainer: ObservableObject {
         if abs(profile.calibration.circumferenceMeters - clamped) > 0.0001 {
             profile.calibration.previousCircumferenceMeters = profile.calibration.circumferenceMeters
         }
+        forceNextAutoParamOverwriteDeadlineUptime = 0
         profile.calibration.circumferenceMeters = clamped
+        profile.calibration.manualOverrideCircumference = true
+        PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
         if let summary {
             profile.calibration.lastCalibrationSummary = summary
         } else {
@@ -3230,7 +3590,10 @@ final class AppContainer: ObservableObject {
                 profileStore.update(profile)
             }
         } else {
-            let defaultSummary = "本车尚无 ≥1 km 实测功率行程，暂用参考 \(Int(profile.batteryPack.baseWhPerKm.rounded())) Wh/km"
+            let safeBaseWh = profile.batteryPack.baseWhPerKm.isFinite
+                ? Int(max(0.0, min(9999.0, profile.batteryPack.baseWhPerKm)).rounded())
+                : 25
+            let defaultSummary = "本车尚无 ≥1 km 实测功率行程，暂用参考 \(safeBaseWh) Wh/km"
             if profile.batteryPack.learnedWhPerKmSummary != defaultSummary {
                 profile.batteryPack.learnedWhPerKmSummary = defaultSummary
                 profileStore.update(profile)

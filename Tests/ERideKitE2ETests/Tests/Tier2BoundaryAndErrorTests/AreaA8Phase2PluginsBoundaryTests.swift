@@ -4,14 +4,28 @@ import ERideDomain
 import ERideRadio
 import ERideCore
 import ERideRendering
+import PluginVehicleNinebot
 import PluginVehicleM365
 import PluginVehicleOpenCAN
 import PluginDisplayZeeho
 import PluginDisplayOpenCast
+import PluginControllerLingbo
 import PluginControllerFarDriver
+import PluginControllerAPT
+import PluginControllerSPD
+import PluginControllerYanxin
+import PluginControllerSuniu
+import PluginControllerAUSI
+import PluginControllerBST
 import PluginBatteryJKBMS
 import PluginBatteryANTBMS
 import PluginBatteryDalyBMS
+import PluginBatteryJBDBMS
+import PluginBatteryTianPowerBMS
+import PluginBatteryYanyangBMS
+import PluginBatteryLanbaoBMS
+import PluginBatteryLuxingBMS
+import PluginBatteryXiaohaBLE
 import E2ETestSupport
 
 final class AreaA8Phase2PluginsBoundaryTests: XCTestCase {
@@ -1182,6 +1196,483 @@ final class AreaA8Phase2PluginsBoundaryTests: XCTestCase {
                 acc.reset()
                 driver.resetSession()
             }
+        }
+    }
+
+    // MARK: - F52: 5 New Controllers End-to-End Boundary & 20-Plugin Cross-Slot Collision Matrix
+
+    func test_E2E_T2_F52_01_New5Controllers_ReadOnlyGuardAndEndToEndClientPipeline() async throws {
+        // 1. Fail-closed CommandGuardPolicy checks across all 3 permission tiers + non-zero Data slice safety
+        let spdPolicy = SPDCommandGuardPolicy()
+        let yanxinPolicy = YanxinCommandGuardPolicy()
+        let suniuPolicy = SuniuCommandGuardPolicy()
+        let ausiPolicy = AUSICommandGuardPolicy()
+        let bstPolicy = BSTCommandGuardPolicy()
+
+        let spdReadSlice = makeNonZeroSlice(SPDProtocol.cmdRealtimeCore)
+        let yanxinReadSlice = makeNonZeroSlice(YanxinProtocol.buildHandshakeFrame(password: "1234"))
+        let suniuReadSlice = makeNonZeroSlice(SuniuProtocol.cmdRunRealtime)
+        let ausiReadSlice = makeNonZeroSlice(AUSIProtocol.handshakePacket)
+        let bstReadSlice = makeNonZeroSlice(BSTProtocol.readRealtimePacket)
+
+        XCTAssertTrue(spdPolicy.validateOutbound(spdReadSlice, permission: .readOnlyTelemetry).isAllowed)
+        XCTAssertTrue(yanxinPolicy.validateOutbound(yanxinReadSlice, permission: .readOnlyTelemetry).isAllowed)
+        XCTAssertTrue(suniuPolicy.validateOutbound(suniuReadSlice, permission: .readOnlyTelemetry).isAllowed)
+        XCTAssertTrue(ausiPolicy.validateOutbound(ausiReadSlice, permission: .readOnlyTelemetry).isAllowed)
+        XCTAssertTrue(bstPolicy.validateOutbound(bstReadSlice, permission: .readOnlyTelemetry).isAllowed)
+
+        let forbiddenPayloads: [Data] = [
+            Data([0x0A, 0x55, 0x01, 0x03, 0x02, 0x01, 0x00, 0xB9, 0xD4]), // SPD write 0x03
+            Data([0xAA, 0x06, 0x00, 0x31, 0x01, 0x06, 0x00, 0x00]),       // Yanxin/AUSI write 0x06
+            Data([0x28, 0x02, 0xD2, 0x01, 0xD1, 0x29]),                   // Suniu write 0xD2
+            Data("AT+NAME=UNSAFE\r\n".utf8),                              // Generic AT write
+            Data([0x55, 0xE0, 0x02, 0x00, 0x00, 0x00, 0x01, 0x41, 0x78])  // Mutated BST write
+        ]
+        let allPermissions: [BLELinkPermission] = [.readOnlyTelemetry, .whitelistedDisplayControl, .explicitUserPairing]
+        for perm in allPermissions {
+            for bad in forbiddenPayloads {
+                XCTAssertFalse(spdPolicy.validateOutbound(bad, permission: perm).isAllowed)
+                XCTAssertFalse(yanxinPolicy.validateOutbound(bad, permission: perm).isAllowed)
+                XCTAssertFalse(suniuPolicy.validateOutbound(bad, permission: perm).isAllowed)
+                XCTAssertFalse(ausiPolicy.validateOutbound(bad, permission: perm).isAllowed)
+                XCTAssertFalse(bstPolicy.validateOutbound(bad, permission: perm).isAllowed)
+            }
+        }
+
+        // 2. End-to-end GenericControllerClient + MockBLERadioBroker pipelines for all 5 new controllers
+        try await assertSPDEndToEndPipeline()
+        try await assertYanxinEndToEndPipeline()
+        try await assertSuniuEndToEndPipeline()
+        try await assertAUSIEndToEndPipeline()
+        try await assertBSTEndToEndPipeline()
+    }
+
+    private func assertSPDEndToEndPipeline() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "HW_FD01LB",
+            rssi: -46,
+            advertisedServiceUUIDs: [SPDProtocol.primaryServiceUUIDString]
+        ))
+        broker.setSimulatedCharacteristics(
+            [SPDProtocol.primaryServiceUUIDString: [SPDProtocol.notifyF1F2UUIDString, SPDProtocol.writeF1F1UUIDString]],
+            supportsBothWriteModes: true,
+            for: pid
+        )
+        let responder = SimulatedSPDResponder(broker: broker)
+        responder.start(pollInterval: 0.005)
+        defer { responder.stop() }
+
+        let driver = SPDControllerDriver()
+        let client = GenericControllerClient(driver: driver, broker: broker, watchdogTimeoutSeconds: 4.0)
+        let latestObs = LockedBox<TelemetryObservation?>(nil)
+        client.onObservation = { obs in
+            if obs.busVoltageVolts != nil || obs.speedKmh != nil {
+                latestObs.set(obs)
+            }
+        }
+        client.boundPeripheralID = pid
+        client.configure(profile: VehicleProfile.template(name: "SPD-E2E", controllerPluginID: SPDControllerDriver.pluginID))
+        client.start()
+        defer { client.stop() }
+
+        let received = await AsyncPoller.waitUntil(timeout: 3.0) { latestObs.value != nil }
+        XCTAssertTrue(received, "SPD end-to-end client should receive live telemetry")
+        let obs = try XCTUnwrap(latestObs.value)
+        XCTAssertGreaterThan(obs.busVoltageVolts ?? 0, 10.0)
+        XCTAssertEqual(obs.controllerSummary?.protocolLabel, SPDProtocol.protocolLabel)
+        XCTAssertTrue(responder.unexpectedWrites.isEmpty)
+    }
+
+    private func assertYanxinEndToEndPipeline() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "VITMC01",
+            rssi: -46,
+            advertisedServiceUUIDs: [YanxinProtocol.primaryServiceUUID],
+            manufacturerData: Data("VIT_YXZN".utf8)
+        ))
+        broker.setSimulatedCharacteristics(
+            [YanxinProtocol.primaryServiceUUID: [YanxinProtocol.notifyFFE1UUID, YanxinProtocol.writeFFE2UUID]],
+            supportsBothWriteModes: true,
+            for: pid
+        )
+        let responder = SimulatedYanxinResponder(broker: broker)
+        responder.start(pollInterval: 0.005)
+        defer { responder.stop() }
+
+        let driver = YanxinControllerDriver()
+        XCTAssertEqual(driver.capabilities.passwordPolicy, .printableASCII4)
+        XCTAssertTrue(driver.capabilities.supportsAutoParamSync)
+
+        let discoveredAuto = LockedBox<AutoSyncedVehicleParams?>(nil)
+        driver.onAutoParamsDiscovered = { params in
+            discoveredAuto.set(params)
+        }
+
+        let client = GenericControllerClient(driver: driver, broker: broker, watchdogTimeoutSeconds: 4.0)
+        let latestObs = LockedBox<TelemetryObservation?>(nil)
+        client.onObservation = { obs in
+            if obs.busVoltageVolts != nil {
+                latestObs.set(obs)
+            }
+        }
+        client.boundPeripheralID = pid
+        client.configure(
+            profile: VehicleProfile.template(name: "Yanxin-E2E", controllerPluginID: YanxinControllerDriver.pluginID),
+            secret: "1234"
+        )
+        client.start()
+        defer { client.stop() }
+
+        let received = await AsyncPoller.waitUntil(timeout: 3.0) { latestObs.value != nil }
+        XCTAssertTrue(received, "Yanxin end-to-end client should complete handshake and receive live heartbeat")
+        let obs = try XCTUnwrap(latestObs.value)
+        XCTAssertEqual(obs.busVoltageVolts ?? -1, 72.4, accuracy: 0.2)
+        XCTAssertEqual(obs.motorRPM, 540)
+        XCTAssertTrue(responder.unexpectedWrites.isEmpty)
+
+        let autoSynced = await AsyncPoller.waitUntil(timeout: 3.0) { discoveredAuto.value != nil }
+        XCTAssertTrue(autoSynced, "Yanxin should discover AutoSyncedVehicleParams via multi-read")
+        XCTAssertEqual(discoveredAuto.value?.polePairs, 24)
+    }
+
+    private func assertSuniuEndToEndPipeline() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "SUNIU-72100",
+            rssi: -46,
+            advertisedServiceUUIDs: [SuniuProtocol.primaryServiceUUIDString]
+        ))
+        broker.setSimulatedCharacteristics(
+            [SuniuProtocol.primaryServiceUUIDString: [SuniuProtocol.ff01CharacteristicUUIDString, SuniuProtocol.ff02CharacteristicUUIDString]],
+            supportsBothWriteModes: true,
+            for: pid
+        )
+        let responder = SimulatedSuniuResponder(broker: broker)
+        responder.start(pollInterval: 0.005)
+        defer { responder.stop() }
+
+        let driver = SuniuControllerDriver()
+        let client = GenericControllerClient(driver: driver, broker: broker, watchdogTimeoutSeconds: 4.0)
+        let latestObs = LockedBox<TelemetryObservation?>(nil)
+        client.onObservation = { obs in
+            if obs.busVoltageVolts != nil {
+                latestObs.set(obs)
+            }
+        }
+        client.boundPeripheralID = pid
+        client.configure(profile: VehicleProfile.template(name: "Suniu-E2E", controllerPluginID: SuniuControllerDriver.pluginID))
+        client.start()
+        defer { client.stop() }
+
+        let received = await AsyncPoller.waitUntil(timeout: 3.0) { latestObs.value != nil }
+        XCTAssertTrue(received, "Suniu end-to-end client should receive live telemetry")
+        let obs = try XCTUnwrap(latestObs.value)
+        XCTAssertEqual(obs.busVoltageVolts ?? -1, 72.6, accuracy: 0.2)
+        XCTAssertEqual(obs.motorRPM, 480)
+        XCTAssertTrue(responder.unexpectedWrites.isEmpty)
+    }
+
+    private func assertAUSIEndToEndPipeline() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "AUSI-72",
+            rssi: -46,
+            advertisedServiceUUIDs: [AUSIProtocol.ffe0ServiceUUIDString]
+        ))
+        broker.setSimulatedCharacteristics(
+            [AUSIProtocol.ffe0ServiceUUIDString: [AUSIProtocol.ffe1CharacteristicUUIDString, AUSIProtocol.ffe2CharacteristicUUIDString]],
+            supportsBothWriteModes: true,
+            for: pid
+        )
+        let responder = SimulatedAUSIResponder(broker: broker)
+        responder.start(pollInterval: 0.005)
+        defer { responder.stop() }
+
+        let driver = AUSIControllerDriver()
+        let client = GenericControllerClient(driver: driver, broker: broker, watchdogTimeoutSeconds: 4.0)
+        let latestObs = LockedBox<TelemetryObservation?>(nil)
+        client.onObservation = { obs in
+            if obs.busVoltageVolts != nil {
+                latestObs.set(obs)
+            }
+        }
+        client.boundPeripheralID = pid
+        client.configure(profile: VehicleProfile.template(name: "AUSI-E2E", controllerPluginID: AUSIControllerDriver.pluginID))
+        client.start()
+        defer { client.stop() }
+
+        let received = await AsyncPoller.waitUntil(timeout: 3.0) { latestObs.value != nil }
+        XCTAssertTrue(received, "AUSI end-to-end client should reassemble fragmented realtime frames")
+        let obs = try XCTUnwrap(latestObs.value)
+        XCTAssertEqual(obs.busVoltageVolts ?? -1, 74.2, accuracy: 0.2)
+        XCTAssertEqual(obs.motorRPM, 510)
+        XCTAssertTrue(responder.unexpectedWrites.isEmpty)
+    }
+
+    private func assertBSTEndToEndPipeline() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "BST-72150",
+            rssi: -46,
+            advertisedServiceUUIDs: [BSTProtocol.serviceUUIDString]
+        ))
+        broker.setSimulatedCharacteristics(
+            [BSTProtocol.serviceUUIDString: [BSTProtocol.notifyCharacteristicUUIDString, BSTProtocol.writeCharacteristicUUIDString]],
+            supportsBothWriteModes: true,
+            for: pid
+        )
+        let responder = SimulatedBSTResponder(broker: broker)
+        responder.start(pollInterval: 0.005)
+        defer { responder.stop() }
+
+        let driver = BSTControllerDriver()
+        XCTAssertFalse(driver.capabilities.usesWheelGeometryForSpeed)
+        XCTAssertFalse(driver.linkProfile.allowGenericEndpointFallback)
+        XCTAssertFalse(driver.linkProfile.usesRandomAddressPerBoot)
+
+        let client = GenericControllerClient(driver: driver, broker: broker, watchdogTimeoutSeconds: 4.0)
+        let latestObs = LockedBox<TelemetryObservation?>(nil)
+        client.onObservation = { obs in
+            if obs.busVoltageVolts != nil && obs.speedKmh != nil {
+                latestObs.set(obs)
+            }
+        }
+        client.boundPeripheralID = pid
+        client.configure(profile: VehicleProfile.template(name: "BST-E2E", controllerPluginID: BSTControllerDriver.pluginID))
+        client.start()
+        defer { client.stop() }
+
+        let received = await AsyncPoller.waitUntil(timeout: 3.0) { latestObs.value != nil }
+        XCTAssertTrue(received, "BST end-to-end client should receive handshake ACK and golden realtime frame")
+        let obs = try XCTUnwrap(latestObs.value)
+        XCTAssertEqual(obs.speedKmh ?? -1, 47.03, accuracy: 0.1)
+        XCTAssertEqual(obs.busVoltageVolts ?? -1, 78.47, accuracy: 0.1)
+        XCTAssertTrue(responder.unexpectedWrites.isEmpty)
+    }
+
+    func test_E2E_T2_F52_02_All20Plugins_CrossSlotMatchConfidenceCollisionMatrixAndZeroSelfExclusion() {
+        let vehicleHeads: [any VehicleHeadPlugin] = [
+            NinebotTelemetrySession(),
+            M365VehicleHeadPlugin(),
+            OpenCANVehicleHeadPlugin()
+        ]
+        let controllers: [any MotorControllerDriver] = [
+            LingboControllerDriver(),
+            FarDriverControllerDriver(),
+            APTControllerDriver(),
+            SPDControllerDriver(),
+            YanxinControllerDriver(),
+            SuniuControllerDriver(),
+            AUSIControllerDriver(),
+            BSTControllerDriver()
+        ]
+        let bmsDrivers: [any SmartBMSDriver] = [
+            JKBMSDriver(),
+            ANTBMSDriver(),
+            DalyBMSDriver(),
+            JBDBMSDriver(),
+            TianPowerBMSDriver(),
+            YanyangBMSDriver(),
+            LanbaoBMSDriver(),
+            LuxingBMSDriver(),
+            XiaohaBLEDriver()
+        ]
+        XCTAssertEqual(vehicleHeads.count + controllers.count + bmsDrivers.count, 20)
+
+        func scores(for peripheral: BLEDiscoveredPeripheral) -> [String: Int] {
+            var map: [String: Int] = [:]
+            for head in vehicleHeads {
+                map[head.pluginID] = head.matchConfidence(for: peripheral)
+            }
+            for ctrl in controllers {
+                map[ctrl.pluginID] = ctrl.matchConfidence(for: peripheral, boundPeripheralID: nil)
+            }
+            for bms in bmsDrivers {
+                map[bms.pluginID] = bms.matchConfidence(for: peripheral, boundPeripheralID: nil)
+            }
+            return map
+        }
+
+        func assertExclusiveOwner(_ expectedOwner: String?, for peripheral: BLEDiscoveredPeripheral, label: String) {
+            let result = scores(for: peripheral)
+            XCTAssertEqual(result.count, 20, "Matrix must evaluate all 20 plugins for \(label)")
+            for (pluginID, score) in result {
+                if pluginID == expectedOwner {
+                    XCTAssertGreaterThan(score, 0, "\(label): expected \(pluginID) to match (> 0), got \(score)")
+                } else {
+                    XCTAssertEqual(score, 0, "\(label): expected \(pluginID) to reject (0), got \(score)")
+                }
+            }
+        }
+
+        let ffe0 = "0000FFE0-0000-1000-8000-00805F9B34FB"
+        let fff0 = "0000FFF0-0000-1000-8000-00805F9B34FB"
+        let ff00 = "0000FF00-0000-1000-8000-00805F9B34FB"
+        let fe40 = "FE400001-B5A3-F393-E0A9-E50E24DCCA9E"
+
+        // 1. Shared unnamed generic FFE0 / FFF0 / FF00 / FE400001 ads -> zero matches across ALL 20 plugins
+        let unnamedGenericAds: [(String, [String])] = [
+            ("Unnamed_FFE0", [ffe0]),
+            ("Unnamed_FFF0", [fff0]),
+            ("Unnamed_FF00", [ff00]),
+            ("Unnamed_FE40", [fe40])
+        ]
+        for (name, uuids) in unnamedGenericAds {
+            let p = BLEDiscoveredPeripheral(id: UUID(), name: name, rssi: -50, advertisedServiceUUIDs: uuids)
+            assertExclusiveOwner(nil, for: p, label: name)
+        }
+
+        // 2. APT-AUSI vs standalone AUSI-72 / AI-500 disambiguation
+        assertExclusiveOwner(
+            APTControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "APT-AUSI", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "APT-AUSI"
+        )
+        assertExclusiveOwner(
+            AUSIControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "AUSI-72", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "AUSI-72"
+        )
+        assertExclusiveOwner(
+            AUSIControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "AI-500", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "AI-500"
+        )
+
+        // 3. Suniu (including FF00 shared with JBD BMS) vs NIU scooter
+        assertExclusiveOwner(
+            SuniuControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "SUNIU-72100", rssi: -45, advertisedServiceUUIDs: [ff00]),
+            label: "SUNIU-72100(FF00)"
+        )
+        assertExclusiveOwner(
+            SuniuControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "SUNIU_72100", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "SUNIU_72100(FFE0)"
+        )
+        assertExclusiveOwner(
+            nil,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "NIU-N1S", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "NIU-N1S"
+        )
+
+        // 4. Yanxin VIT manufacturer markers (YXZN / YXAP / YXMV / SKFZ) and device names
+        for marker in ["VIT_YXZN", "VIT_YXAP", "VIT_YXMV", "VIT_SKFZ"] {
+            let p = BLEDiscoveredPeripheral(
+                id: UUID(),
+                name: "BLE_UNIT",
+                rssi: -45,
+                advertisedServiceUUIDs: [ffe0],
+                manufacturerData: Data(marker.utf8)
+            )
+            assertExclusiveOwner(YanxinControllerDriver.pluginID, for: p, label: "YanxinMfr(\(marker))")
+        }
+        for name in ["VITMC01", "YXZN-01", "YXAP-02", "YXMV-03"] {
+            let p = BLEDiscoveredPeripheral(id: UUID(), name: name, rssi: -45, advertisedServiceUUIDs: [ffe0])
+            assertExclusiveOwner(YanxinControllerDriver.pluginID, for: p, label: "YanxinName(\(name))")
+        }
+
+        // 5. Lingbo (LB260MAX / LBMC-01) -> zero collision with BST, Lanbao, FarDriver, or others
+        assertExclusiveOwner(
+            LingboControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "LB260MAX", rssi: -45, advertisedServiceUUIDs: [fff0]),
+            label: "LB260MAX"
+        )
+        assertExclusiveOwner(
+            LingboControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "LBMC-01", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "LBMC-01"
+        )
+
+        // 6. SPD (HW_FD01LB) -> zero collision with FarDriver (FD) or Lingbo (LB)
+        assertExclusiveOwner(
+            SPDControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "HW_FD01LB", rssi: -45, advertisedServiceUUIDs: [SPDProtocol.primaryServiceUUIDString]),
+            label: "HW_FD01LB(F1F0)"
+        )
+        assertExclusiveOwner(
+            SPDControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "HW_FD01LB", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "HW_FD01LB(FFE0)"
+        )
+
+        // 7. FarDriver -> exclusive match
+        assertExclusiveOwner(
+            FarDriverControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "FARD-72680", rssi: -45, advertisedServiceUUIDs: [ffe0]),
+            label: "FARD-72680"
+        )
+
+        // 8. Ninebot 6E400001* NUS -> Ninebot VehicleHead only (zero on ALL 8 controllers & ALL 9 BMS)
+        assertExclusiveOwner(
+            NinebotTelemetrySession.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "Ninebot_E125", rssi: -45, advertisedServiceUUIDs: ["6E400001-0000-0000-006E-696E65626F74"]),
+            label: "Ninebot_NUS_Proprietary"
+        )
+        assertExclusiveOwner(
+            NinebotTelemetrySession.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "NB-Max", rssi: -45, advertisedServiceUUIDs: ["6E400001-B5A3-F393-E0A9-E50E24DCCA9E"]),
+            label: "Ninebot_NUS_Nordic"
+        )
+
+        // 9. BST dedicated 128-bit UUID (00002760-08C2-11E1-9073-0E8AC72E1001) -> BST only
+        assertExclusiveOwner(
+            BSTControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "BST-72150", rssi: -45, advertisedServiceUUIDs: [BSTProtocol.serviceUUIDString]),
+            label: "BST-72150"
+        )
+        assertExclusiveOwner(
+            BSTControllerDriver.pluginID,
+            for: BLEDiscoveredPeripheral(id: UUID(), name: "CustomBSTUnit", rssi: -45, advertisedServiceUUIDs: [BSTProtocol.serviceUUIDString]),
+            label: "CustomBSTUnit"
+        )
+
+        // 10. Zero self-exclusion invariant (DeviceLeaseTable + matchConfidence) for ALL 8 controllers
+        let positiveControllerCases: [(any MotorControllerDriver, BLEDiscoveredPeripheral)] = [
+            (LingboControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "LB260MAX", rssi: -45, advertisedServiceUUIDs: [fff0])),
+            (LingboControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "LBMC-01", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (FarDriverControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "FARD-72680", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (FarDriverControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "ND72680", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (APTControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "APT-F400", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (APTControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "APT-AUSI", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (SPDControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "HW_FD01LB", rssi: -45, advertisedServiceUUIDs: [SPDProtocol.primaryServiceUUIDString])),
+            (SPDControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "SPD-100", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (YanxinControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "VITMC01", rssi: -45, advertisedServiceUUIDs: [ffe0], manufacturerData: Data("VIT_YXZN".utf8))),
+            (YanxinControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "YXZN-01", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (SuniuControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "SUNIU-72100", rssi: -45, advertisedServiceUUIDs: [ff00])),
+            (SuniuControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "SUNIU_72100", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (AUSIControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "AUSI-72", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (AUSIControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "AI-500", rssi: -45, advertisedServiceUUIDs: [ffe0])),
+            (BSTControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "BST-72150", rssi: -45, advertisedServiceUUIDs: [BSTProtocol.serviceUUIDString])),
+            (BSTControllerDriver(), BLEDiscoveredPeripheral(id: UUID(), name: "蓝石72150", rssi: -45, advertisedServiceUUIDs: [BSTProtocol.serviceUUIDString]))
+        ]
+        for (driver, peripheral) in positiveControllerCases {
+            XCTAssertGreaterThan(
+                driver.matchConfidence(for: peripheral, boundPeripheralID: nil),
+                0,
+                "Controller \(driver.pluginID) must positively match \(peripheral.name)"
+            )
+            let eligibility = DeviceLeaseTable.isPeripheral(
+                peripheral,
+                eligibleFor: .controller,
+                profile: driver.linkProfile
+            )
+            XCTAssertTrue(
+                eligibility.eligible,
+                "Controller \(driver.pluginID) must NOT self-exclude \(peripheral.name) via DeviceLeaseTable: \(eligibility.exclusionReason ?? "")"
+            )
         }
     }
 }

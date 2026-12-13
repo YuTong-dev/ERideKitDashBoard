@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import CoreMedia
 import CoreVideo
 import Darwin
 import ERideDomain
 import Foundation
+import ImageIO
 import Security
 import XCTest
 @testable import PluginDisplayZeeho
@@ -1404,5 +1407,154 @@ final class PluginDisplayZeehoTests: XCTestCase {
         XCTAssertEqual(plugin.configuredScreenProfile.id, ZeehoScreenProfiles.compact480x272.id)
         XCTAssertEqual(plugin.currentScreenProfile.width, 480)
         XCTAssertEqual(plugin.currentScreenProfile.height, 272)
+    }
+
+    func testPureCPUJPEGEncodingAspectFitScalingAndH264InvalidateSafety() throws {
+        let videoEncoder = ZeehoVideoEncoder()
+        let srcW = 64
+        let srcH = 48
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            for x in 0..<srcW {
+                rgba.append(UInt8((x * 3) & 0xFF))
+                rgba.append(0x90)
+                rgba.append(UInt8((y * 5) & 0xFF))
+                rgba.append(0xFF)
+            }
+        }
+        let sliced = (Data([0x11, 0x22]) + Data(rgba)).dropFirst(2)
+        XCTAssertNotEqual(sliced.startIndex, 0)
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 2.0,
+            pixelData: sliced
+        )
+
+        let encoded = try XCTUnwrap(videoEncoder.encode(
+            frame: frame,
+            targetWidth: 320,
+            targetHeight: 180,
+            fps: 15,
+            bitrateBps: 800_000,
+            preferJPEG: true,
+            forceKeyframe: true,
+            nowUptime: 2.0
+        ))
+        XCTAssertEqual(encoded.codec, .jpeg)
+        let jpegBytes = [UInt8](encoded.data)
+        XCTAssertGreaterThan(jpegBytes.count, 32)
+        XCTAssertEqual(jpegBytes[0], 0xFF)
+        XCTAssertEqual(jpegBytes[1], 0xD8)
+        XCTAssertEqual(jpegBytes[jpegBytes.count - 2], 0xFF)
+        XCTAssertEqual(jpegBytes[jpegBytes.count - 1], 0xD9)
+
+        let pb = try XCTUnwrap(ZeehoVideoEncoder.extractPixelBuffer(from: frame))
+        let scaled = try videoEncoder.scaleIfNeeded(pb, width: 320, height: 180)
+        XCTAssertEqual(CVPixelBufferGetWidth(scaled), 320)
+        XCTAssertEqual(CVPixelBufferGetHeight(scaled), 180)
+
+        let h264 = try ZeehoH264Encoder(width: 160, height: 120, fps: 15, bitrate: 600_000) { _ in }
+        h264.invalidate()
+        h264.invalidate()
+        h264.complete()
+        XCTAssertThrowsError(try h264.encode(pb, presentationTime: .zero, forceKeyframe: true)) { err in
+            guard case ZeehoVideoEncoderError.invalidated = err else {
+                XCTFail("Expected ZeehoVideoEncoderError.invalidated, got \(err)")
+                return
+            }
+        }
+        XCTAssertThrowsError(try ZeehoH264Encoder(width: 0, height: 120, fps: 15, bitrate: 600_000) { _ in })
+    }
+
+    func testPureCPUUprightOrientationForSameSizeScaledAndPillarboxedJPEG() throws {
+        let videoEncoder = ZeehoVideoEncoder()
+        let srcW = 64
+        let srcH = 48
+        var rgba = [UInt8]()
+        rgba.reserveCapacity(srcW * srcH * 4)
+        for y in 0..<srcH {
+            let isTop = y < (srcH / 2)
+            for _ in 0..<srcW {
+                rgba.append(isTop ? 255 : 0)
+                rgba.append(0)
+                rgba.append(isTop ? 0 : 255)
+                rgba.append(255)
+            }
+        }
+        let frame = DisplayFrame(
+            width: srcW,
+            height: srcH,
+            bytesPerRow: srcW * 4,
+            pixelFormat: .rgba32,
+            timestampUptime: 2.0,
+            pixelData: Data(rgba)
+        )
+        let pb = try XCTUnwrap(ZeehoVideoEncoder.extractPixelBuffer(from: frame))
+
+        // 1:1 same-size JPEG fast path
+        let sameJPEG = try XCTUnwrap(videoEncoder.encodeJPEG(pixelBuffer: pb, width: srcW, height: srcH, quality: 0.92))
+        let sameTop = try XCTUnwrap(sampleJPEG(sameJPEG, x: 32, y: 12))
+        let sameBot = try XCTUnwrap(sampleJPEG(sameJPEG, x: 32, y: 36))
+        XCTAssertGreaterThan(sameTop.r, 180)
+        XCTAssertLessThan(sameTop.b, 60)
+        XCTAssertGreaterThan(sameBot.b, 180)
+        XCTAssertLessThan(sameBot.r, 60)
+
+        // Aspect-fit pillarboxed 4:3 -> 16:9 JPEG (drawn x in 40..<280, y in 0..<180)
+        let fitJPEG = try XCTUnwrap(videoEncoder.encodeJPEG(pixelBuffer: pb, width: 320, height: 180, quality: 0.92))
+        let fitTop = try XCTUnwrap(sampleJPEG(fitJPEG, x: 160, y: 45))
+        let fitBot = try XCTUnwrap(sampleJPEG(fitJPEG, x: 160, y: 135))
+        let pillar = try XCTUnwrap(sampleJPEG(fitJPEG, x: 10, y: 90))
+        XCTAssertGreaterThan(fitTop.r, 180)
+        XCTAssertLessThan(fitTop.b, 60)
+        XCTAssertGreaterThan(fitBot.b, 180)
+        XCTAssertLessThan(fitBot.r, 60)
+        XCTAssertLessThan(pillar.r, 30)
+        XCTAssertLessThan(pillar.b, 30)
+
+        // Planar non-BGRA CVPixelBuffer rejected cleanly
+        var planarPB: CVPixelBuffer?
+        let nv12Status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            64,
+            48,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            nil,
+            &planarPB
+        )
+        if nv12Status == kCVReturnSuccess, let planarPB {
+            XCTAssertNil(videoEncoder.encodeJPEG(pixelBuffer: planarPB, width: 64, height: 48))
+            XCTAssertThrowsError(try videoEncoder.scaleIfNeeded(planarPB, width: 320, height: 180))
+        }
+    }
+
+    private func sampleJPEG(_ jpeg: Data, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8)? {
+        guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let w = img.width
+        let h = img.height
+        guard x >= 0, x < w, y >= 0, y < h else { return nil }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = rgba.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: w * 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  ) else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
+        let off = (y * w + x) * 4
+        return (r: rgba[off], g: rgba[off + 1], b: rgba[off + 2])
     }
 }

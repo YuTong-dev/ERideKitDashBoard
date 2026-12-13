@@ -443,14 +443,17 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         let runCount = CFArrayGetCount(rawRuns)
         for rIdx in 0..<runCount {
             guard let ptr = CFArrayGetValueAtIndex(rawRuns, rIdx) else { continue }
-            let run = unsafeBitCast(ptr, to: CTRun.self)
+            let run = Unmanaged<CTRun>.fromOpaque(ptr).takeUnretainedValue()
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { continue }
-            let runAttrs = CTRunGetAttributes(run) as NSDictionary
-            guard let fontAny = runAttrs[kCTFontAttributeName as String] else { continue }
-            let cfFont = fontAny as CFTypeRef
+            let runAttrs = CTRunGetAttributes(run)
+            guard let fontPtr = CFDictionaryGetValue(
+                runAttrs,
+                Unmanaged.passUnretained(kCTFontAttributeName).toOpaque()
+            ) else { continue }
+            let cfFont = Unmanaged<AnyObject>.fromOpaque(fontPtr).takeUnretainedValue()
             guard CFGetTypeID(cfFont) == CTFontGetTypeID() else { continue }
-            let runFont = unsafeBitCast(cfFont, to: CTFont.self)
+            let runFont = Unmanaged<CTFont>.fromOpaque(fontPtr).takeUnretainedValue()
 
             var glyphs = [CGGlyph](repeating: 0, count: count)
             var positions = [CGPoint](repeating: .zero, count: count)

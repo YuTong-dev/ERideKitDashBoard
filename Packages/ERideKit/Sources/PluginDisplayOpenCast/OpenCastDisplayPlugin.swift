@@ -331,44 +331,46 @@ public final class OpenCastDisplayPlugin: DisplayOutputPort, @unchecked Sendable
         }
 
         func broadcastFrame(_ frame: DisplayFrame) {
-            guard !listenerLock.withLock({ closed }), isListening,
-                  let jpegData = encoder.encodeJPEG(frame: frame, targetWidth: screenProfile.width, targetHeight: screenProfile.height, quality: config.jpegQuality) else { return }
-            let jpegBytes = [UInt8](jpegData)
-            guard !jpegBytes.isEmpty else { return }
-            latestJPEGBytes = jpegBytes
-            let wsFrameBytes = OpenCastHTTPWebSocket.encodeServerFrame(opcode: .binary, payload: jpegBytes)
-            let mjpegBytes = OpenCastHTTPWebSocket.mjpegFramePart(jpegBytes: jpegBytes)
+            autoreleasepool {
+                guard !listenerLock.withLock({ closed }), isListening,
+                      let jpegData = encoder.encodeJPEG(frame: frame, targetWidth: screenProfile.width, targetHeight: screenProfile.height, quality: config.jpegQuality) else { return }
+                let jpegBytes = [UInt8](jpegData)
+                guard !jpegBytes.isEmpty else { return }
+                latestJPEGBytes = jpegBytes
+                let wsFrameBytes = OpenCastHTTPWebSocket.encodeServerFrame(opcode: .binary, payload: jpegBytes)
+                let mjpegBytes = OpenCastHTTPWebSocket.mjpegFramePart(jpegBytes: jpegBytes)
 
-            var delivered = 0, removed = false
-            let skippedBefore = skippedCongestionFrames
-            var dead: [Int] = []
+                var delivered = 0, removed = false
+                let skippedBefore = skippedCongestionFrames
+                var dead: [Int] = []
 
-            for (idx, client) in clients.enumerated() {
-                let payload: [UInt8]
-                switch client.mode {
-                case .webSocket: payload = wsFrameBytes
-                case .mjpegStream: payload = mjpegBytes
-                case .httpRequest, .httpClosing: continue
+                for (idx, client) in clients.enumerated() {
+                    let payload: [UInt8]
+                    switch client.mode {
+                    case .webSocket: payload = wsFrameBytes
+                    case .mjpegStream: payload = mjpegBytes
+                    case .httpRequest, .httpClosing: continue
+                    }
+                    if client.connection.hasPendingSend {
+                        _ = try? client.connection.flushPending()
+                        if client.connection.hasPendingSend { skippedCongestionFrames &+= 1; continue }
+                    }
+                    do {
+                        _ = try client.connection.enqueueSend(payload); delivered += 1
+                    } catch {
+                        client.connection.close(); dead.append(idx); removed = true
+                    }
                 }
-                if client.connection.hasPendingSend {
-                    _ = try? client.connection.flushPending()
-                    if client.connection.hasPendingSend { skippedCongestionFrames &+= 1; continue }
+                for idx in dead.reversed() { clients.remove(at: idx) }
+                if delivered > 0 {
+                    framesSent &+= 1
+                    let now = ProcessInfo.processInfo.systemUptime
+                    frameTimestamps.append(now)
+                    frameTimestamps.removeAll { now - $0 > 2.0 }
                 }
-                do {
-                    _ = try client.connection.enqueueSend(payload); delivered += 1
-                } catch {
-                    client.connection.close(); dead.append(idx); removed = true
+                if delivered > 0 || removed || skippedCongestionFrames > skippedBefore {
+                    pushStats(force: removed || skippedCongestionFrames > skippedBefore)
                 }
-            }
-            for idx in dead.reversed() { clients.remove(at: idx) }
-            if delivered > 0 {
-                framesSent &+= 1
-                let now = ProcessInfo.processInfo.systemUptime
-                frameTimestamps.append(now)
-                frameTimestamps.removeAll { now - $0 > 2.0 }
-            }
-            if delivered > 0 || removed || skippedCongestionFrames > skippedBefore {
-                pushStats(force: removed || skippedCongestionFrames > skippedBefore)
             }
         }
 

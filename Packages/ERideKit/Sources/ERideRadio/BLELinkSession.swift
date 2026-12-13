@@ -102,6 +102,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     internal var writeMonitorsByChar: [String: SilentWriteModeMonitor] = [:]
     private var connectTimeoutWorkItem: DispatchWorkItem?
     private var authTimeoutWorkItem: DispatchWorkItem?
+    private var postAuthDelayWorkItem: DispatchWorkItem?
     private var notifyTimeoutWorkItem: DispatchWorkItem?
     private var settleWorkItem: DispatchWorkItem?
     internal var silentFlipWorkItemsByChar: [String: DispatchWorkItem] = [:]
@@ -123,6 +124,31 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         self.bleQueue = bleQueue
         self.logger = logger
         super.init()
+    }
+
+    deinit {
+        lock.lock()
+        _invalidated = true
+        let pending = connectContinuation
+        connectContinuation = nil
+        let continuations = Array(stateContinuations.values)
+        stateContinuations.removeAll()
+        lock.unlock()
+
+        pending?.resume(throwing: BLERadioError.cancelled)
+        for cont in continuations {
+            cont.finish()
+        }
+
+        connectTimeoutWorkItem?.cancel()
+        authTimeoutWorkItem?.cancel()
+        postAuthDelayWorkItem?.cancel()
+        notifyTimeoutWorkItem?.cancel()
+        settleWorkItem?.cancel()
+        for work in silentFlipWorkItemsByChar.values {
+            work.cancel()
+        }
+        activePeripheral?.delegate = nil
     }
 
     // MARK: - BLELinkSessionProtocol Properties
@@ -783,7 +809,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                 )
                 return
             }
-            subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+            let postDelay = profile.preSubscribeAuthWrite?.postWriteDelaySeconds ?? 0
+            proceedAfterPreSubscribeAuthOnQueue(peripheral: peripheral, token: token, delaySeconds: postDelay)
             return
         }
 
@@ -1026,7 +1053,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                 let pairs = Self.resolveServiceEndpoints(
                     serviceUUID: serviceKey,
                     characteristics: descriptors,
-                    profile: profile
+                    profile: profile,
+                    allowGenericFallback: profile.allowGenericEndpointFallback
                 )
                 for pair in pairs {
                     let writeChar = pair.writeIndex.map { chars[$0] }
@@ -1050,6 +1078,9 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             }
             if !channels.isEmpty {
                 return channels
+            }
+            if !profile.allowGenericEndpointFallback {
+                return []
             }
         }
 
@@ -1080,7 +1111,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                 if let pair = Self.resolveServiceEndpoints(
                     serviceUUID: serviceKey,
                     characteristics: descriptors,
-                    profile: profile
+                    profile: profile,
+                    allowGenericFallback: profile.allowGenericEndpointFallback
                 ).first {
                     notifyHandles = [chars[pair.notifyIndex]]
                     if writeHandle == nil, let wIdx = pair.writeIndex {
@@ -1088,6 +1120,15 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                     }
                     break
                 }
+            }
+        }
+
+        if !profile.allowGenericEndpointFallback {
+            if !profile.notifyCharacteristicUUIDs.isEmpty && notifyHandles.isEmpty {
+                return []
+            }
+            if !profile.writeCharacteristicUUIDs.isEmpty && writeHandle == nil {
+                return []
             }
         }
 
@@ -1137,33 +1178,109 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             }
         }
 
-        if let preAuth = profile.preSubscribeAuthWrite,
-           let authChar = findWriteCharacteristicOnQueue(
-               BLERadioUUID.normalize(preAuth.characteristicUUID),
-               preferredService: BLERadioUUID.normalize(preAuth.serviceUUID)
-           ) {
-            let authCharKey = BLERadioUUID.normalize(authChar.uuid.uuidString)
-            emitLog("Executing pre-subscribe write on \(authCharKey)")
-            let writeType: CBCharacteristicWriteType = preAuth.writeWithResponse ? .withResponse : .withoutResponse
-            let payload = preAuth.payload.startIndex == 0 ? preAuth.payload : Data(preAuth.payload)
-            peripheral.writeValue(payload, for: authChar, type: writeType)
+        if let preAuth = profile.preSubscribeAuthWrite {
+            if preAuth.requirePinnedPeripheralID,
+               let pinnedID = profile.pinnedPeripheralID,
+               pinnedID != peripheral.identifier {
+                let targetLabel = preAuth.characteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? BLERadioUUID.normalize(preAuth.serviceUUID)
+                    : BLERadioUUID.normalize(preAuth.characteristicUUID)
+                let message = "Pre-subscribe auth blocked: peripheral \(peripheral.identifier.uuidString) does not match pinned peripheral \(pinnedID.uuidString)"
+                emitLog("安全保护拦截：\(message)")
+                emitWriteFailure(characteristicUUID: targetLabel, message: message)
+                failAttemptOnQueue(
+                    token: token,
+                    peripheralID: peripheral.identifier,
+                    state: .failed(reason: "已拦截向非绑定设备发送连接密码，请重新扫描绑定"),
+                    error: BLERadioError.excludedPeripheral(reason: message)
+                )
+                return
+            }
 
-            if preAuth.writeWithResponse {
-                awaitingPreSubscribeAuthUUID = authCharKey
-                let authTimeout = DispatchWorkItem { [weak self] in
-                    guard let self, self.isCurrentOnQueue(token: token) else { return }
-                    guard self.awaitingPreSubscribeAuthUUID == authCharKey else { return }
-                    self.awaitingPreSubscribeAuthUUID = nil
-                    self.emitLog("Pre-subscribe auth write confirmation timed out; proceeding to notify subscription")
-                    self.subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+            if let authChar = findPreSubscribeAuthCharacteristicOnQueue(for: preAuth) {
+                let authCharKey = BLERadioUUID.normalize(authChar.uuid.uuidString)
+                emitLog("Executing pre-subscribe write on \(authCharKey)")
+                let writeType: CBCharacteristicWriteType
+                if preAuth.writeWithResponse {
+                    writeType = authChar.properties.contains(.write) ? .withResponse : .withoutResponse
+                } else {
+                    writeType = authChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
                 }
-                authTimeoutWorkItem = authTimeout
-                bleQueue.asyncAfter(deadline: .now() + 2.0, execute: authTimeout)
+                let payload = preAuth.payload.startIndex == 0 ? preAuth.payload : Data(preAuth.payload)
+                peripheral.writeValue(payload, for: authChar, type: writeType)
+
+                if writeType == .withResponse {
+                    awaitingPreSubscribeAuthUUID = authCharKey
+                    let authTimeout = DispatchWorkItem { [weak self] in
+                        guard let self, self.isCurrentOnQueue(token: token) else { return }
+                        guard self.awaitingPreSubscribeAuthUUID == authCharKey else { return }
+                        self.awaitingPreSubscribeAuthUUID = nil
+                        self.emitLog("Pre-subscribe auth write confirmation timed out; proceeding to notify subscription")
+                        self.subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+                    }
+                    authTimeoutWorkItem = authTimeout
+                    bleQueue.asyncAfter(deadline: .now() + 2.0, execute: authTimeout)
+                    return
+                }
+
+                proceedAfterPreSubscribeAuthOnQueue(
+                    peripheral: peripheral,
+                    token: token,
+                    delaySeconds: preAuth.postWriteDelaySeconds
+                )
                 return
             }
         }
 
         subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+    }
+
+    private func proceedAfterPreSubscribeAuthOnQueue(
+        peripheral: CBPeripheral,
+        token: UInt64,
+        delaySeconds: TimeInterval
+    ) {
+        guard isCurrentOnQueue(token: token) else { return }
+        let boundedDelay = (delaySeconds.isFinite && delaySeconds > 0) ? delaySeconds : 0
+        if boundedDelay > 0 {
+            postAuthDelayWorkItem?.cancel()
+            let delayWork = DispatchWorkItem { [weak self] in
+                guard let self, self.isCurrentOnQueue(token: token) else { return }
+                self.postAuthDelayWorkItem = nil
+                self.subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+            }
+            postAuthDelayWorkItem = delayWork
+            bleQueue.asyncAfter(deadline: .now() + boundedDelay, execute: delayWork)
+        } else {
+            subscribeToNotifyCharacteristicsOnQueue(peripheral: peripheral, token: token)
+        }
+    }
+
+    private func findPreSubscribeAuthCharacteristicOnQueue(for preAuth: BLEPreSubscribeWrite) -> CBCharacteristic? {
+        let serviceNorm = BLERadioUUID.normalize(preAuth.serviceUUID)
+        let trimmedChar = preAuth.characteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedChar.isEmpty {
+            guard let matchedServiceKey = characteristicsByService.keys.first(where: {
+                BLERadioUUID.matches($0, serviceNorm)
+            }),
+                  let chars = characteristicsByService[matchedServiceKey],
+                  !chars.isEmpty else {
+                return nil
+            }
+            let descriptors = chars.map { Self.descriptor(for: $0) }
+            guard let idx = Self.resolvePreSubscribeAuthCharacteristicIndex(
+                serviceUUID: matchedServiceKey,
+                characteristics: descriptors,
+                preAuth: preAuth
+            ) else {
+                return nil
+            }
+            return chars[idx]
+        }
+        return findWriteCharacteristicOnQueue(
+            BLERadioUUID.normalize(trimmedChar),
+            preferredService: serviceNorm
+        )
     }
 
     private func subscribeToNotifyCharacteristicsOnQueue(peripheral: CBPeripheral, token: UInt64) {
@@ -1206,6 +1323,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
     ) {
         guard isCurrentOnQueue(token: token), let peripheral = activePeripheral else { return }
 
+        postAuthDelayWorkItem?.cancel()
+        postAuthDelayWorkItem = nil
         notifyTimeoutWorkItem?.cancel()
         notifyTimeoutWorkItem = nil
         settleWorkItem?.cancel()
@@ -1469,6 +1588,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         connectTimeoutWorkItem = nil
         authTimeoutWorkItem?.cancel()
         authTimeoutWorkItem = nil
+        postAuthDelayWorkItem?.cancel()
+        postAuthDelayWorkItem = nil
         notifyTimeoutWorkItem?.cancel()
         notifyTimeoutWorkItem = nil
         settleWorkItem?.cancel()
@@ -1569,7 +1690,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             }
         }
 
-        if !matches.isEmpty || !isPrimaryService {
+        if !matches.isEmpty || !isPrimaryService || !allowGenericFallback {
             return matches
         }
 
@@ -1592,6 +1713,32 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                 : fallbackIndices.first { characteristics[$0].canWrite }
         )
         return [BLEGATTChannelEndpointIndices(writeIndex: write, notifyIndex: notify)]
+    }
+
+    /// Resolves the characteristic index for `BLEPreSubscribeWrite` within a discovered service.
+    /// When `preAuth.characteristicUUID` is empty, selects the first non-infrastructure writable characteristic in `preAuth.serviceUUID`.
+    internal static func resolvePreSubscribeAuthCharacteristicIndex(
+        serviceUUID: String,
+        characteristics: [BLEGATTCharacteristicDescriptor],
+        preAuth: BLEPreSubscribeWrite
+    ) -> Int? {
+        guard BLERadioUUID.matches(serviceUUID, preAuth.serviceUUID) else {
+            return nil
+        }
+        let trimmed = preAuth.characteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return characteristics.firstIndex {
+                $0.canWrite && !isExcludedInfrastructureCharacteristic($0.uuid)
+            }
+        }
+        if let writableMatch = characteristics.firstIndex(where: {
+            $0.canWrite && BLERadioUUID.matches($0.uuid, trimmed)
+        }) {
+            return writableMatch
+        }
+        return characteristics.firstIndex {
+            BLERadioUUID.matches($0.uuid, trimmed) && !isExcludedInfrastructureCharacteristic($0.uuid)
+        }
     }
 
     private func orderedServiceKeysOnQueue(preferredService: String?) -> [String] {

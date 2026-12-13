@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   static-and-unit-tests:
-    name: 1. Static Guard, Channel A & 26 SwiftPM Test Targets
+    name: 1. Static Guard, Channel A & 31 SwiftPM Test Targets
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -66,7 +66,7 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
 
-      - name: SwiftPM Unit & Fuzz Tests (Packages/ERideKit — 26 test targets)
+      - name: SwiftPM Unit & Fuzz Tests (Packages/ERideKit — 31 test targets)
         run: swift test --package-path Packages/ERideKit
 
   e2e-channel-b:
@@ -78,7 +78,46 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run E2E Channel B
-        run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift
+        run: |
+          if ! python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift; then
+            echo "=== Capturing recent macOS crash reports (if any) ==="
+            sleep 2
+            python3 - <<'PY' || true
+          import pathlib, sys
+          sys.path.insert(0, str(pathlib.Path("Tests/ERideKitE2ETests").resolve()))
+          import run_e2e
+
+          dirs = [
+              pathlib.Path.home() / "Library/Logs/DiagnosticReports",
+              pathlib.Path.home() / "Library/Logs/DiagnosticReports/Retired",
+              pathlib.Path("/Library/Logs/DiagnosticReports"),
+          ]
+          candidates = []
+          for d in dirs:
+              if not d.is_dir():
+                  continue
+              for p in d.iterdir():
+                  if not p.is_file():
+                      continue
+                  lower = p.name.lower()
+                  if any(k in lower for k in ("xctest", "eridekit", "swift")):
+                      try:
+                          candidates.append((p.stat().st_mtime, p))
+                      except OSError:
+                          pass
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          for _, p in candidates[:10]:
+              print(f"Found crash report: {p}")
+          if candidates:
+              latest = candidates[0][1]
+              print(f"=== Crash summary: {latest} ===")
+              text = latest.read_text(encoding="utf-8", errors="replace")
+              print(run_e2e.summarize_macos_ips_crash_report(text))
+          else:
+              print("No matching xctest/ERideKit/swift crash reports found.")
+          PY
+            exit 1
+          fi
 
   e2e-channel-c-xcode:
     name: 3. E2E Channel C (iOS Simulator Debug + Release & Symbol Gate)

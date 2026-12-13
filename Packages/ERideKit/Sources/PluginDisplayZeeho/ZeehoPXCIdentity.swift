@@ -109,10 +109,12 @@ public final class ZeehoPXCIdentityManager: @unchecked Sendable {
         }
         var exportPrivErr: Unmanaged<CFError>?
         guard let privateDER = SecKeyCopyExternalRepresentation(privateKey, &exportPrivErr) as Data? else {
+            _ = exportPrivErr?.takeRetainedValue()
             throw ZeehoPXCIdentityError.keyExportFailed
         }
         var exportPubErr: Unmanaged<CFError>?
         guard let publicDER = SecKeyCopyExternalRepresentation(publicKey, &exportPubErr) as Data? else {
+            _ = exportPubErr?.takeRetainedValue()
             throw ZeehoPXCIdentityError.keyExportFailed
         }
         return (privateKey, publicKey, privateDER, publicDER)
@@ -136,6 +138,7 @@ public final class ZeehoPXCIdentityManager: @unchecked Sendable {
         ]
         var error: Unmanaged<CFError>?
         guard let secKey = SecKeyCreateWithData(Data(keyBytes) as CFData, attributes as CFDictionary, &error) else {
+            _ = error?.takeRetainedValue()
             throw ZeehoPXCIdentityError.invalidPublicKey
         }
         return secKey
@@ -204,10 +207,12 @@ public final class ZeehoPXCIdentityManager: @unchecked Sendable {
         var error: Unmanaged<CFError>?
         guard let privateKey = SecKeyCreateWithData(derData as CFData, attributes as CFDictionary, &error),
               let publicKey = SecKeyCopyPublicKey(privateKey) else {
+            _ = error?.takeRetainedValue()
             return nil
         }
         var pubErr: Unmanaged<CFError>?
         guard let publicDER = SecKeyCopyExternalRepresentation(publicKey, &pubErr) as Data? else {
+            _ = pubErr?.takeRetainedValue()
             return nil
         }
         return (privateKey, publicKey, derData, publicDER)

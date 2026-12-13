@@ -494,7 +494,7 @@ final class AreaA3StorageLoggerTests: XCTestCase {
 
     // MARK: - E2E_T1_A3_06 (F13)
 
-    func test_E2E_T1_A3_06_AppLoggerRedactionAndRingBuffer() {
+    func test_E2E_T1_A3_06_AppLoggerRedactionAndRingBuffer() throws {
         let logger = AppLogger(maxCount: 5)
         let registeredSecret = "MyTopSecretApiKey9876"
         logger.registerSecret(registeredSecret)
@@ -522,5 +522,42 @@ final class AreaA3StorageLoggerTests: XCTestCase {
         logger.clear()
         XCTAssertTrue(logger.allEntries.isEmpty)
         XCTAssertEqual(logger.exportText(), "")
+
+        // Verify opt-in 7-day rolling disk archive persistence, restart preload, pruning & on-disk redaction
+        let archiveDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: archiveDir) }
+
+        let tz = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let today = try XCTUnwrap(cal.date(from: DateComponents(calendar: cal, timeZone: tz, year: 2026, month: 12, day: 13, hour: 10, minute: 0, second: 0)))
+
+        // Seed an expired 8-day-old file and a valid 6-day-old boundary file
+        try Data("[2026-12-05 09:00:00.000] [OLD] expired-entry\n".utf8)
+            .write(to: archiveDir.appendingPathComponent("eride-2026-12-05.log"))
+        try Data("[2026-12-07 09:00:00.000] [KEEP] boundary-entry\n".utf8)
+            .write(to: archiveDir.appendingPathComponent("eride-2026-12-07.log"))
+
+        let run1 = AppLogger(maxCount: 100)
+        run1.registerSecret(registeredSecret)
+        run1.enableDiskArchiving(directory: archiveDir, retentionDays: 7, preloadRecentCount: 50, timeZone: tz, referenceDate: today)
+        run1.log("run1-before-restart token=Run1Leak999 extra=\(registeredSecret)", category: "SESSION", at: today)
+        run1.flushArchive()
+
+        // Raw file on disk must never contain secrets
+        let todayFileURL = try XCTUnwrap(run1.archiveFileURL(dateKey: "2026-12-13"))
+        let rawOnDisk = try String(contentsOf: todayFileURL, encoding: .utf8)
+        XCTAssertFalse(rawOnDisk.contains("Run1Leak999"))
+        XCTAssertFalse(rawOnDisk.localizedCaseInsensitiveContains(registeredSecret))
+        XCTAssertTrue(rawOnDisk.contains("[REDACTED]"))
+        XCTAssertTrue(rawOnDisk.contains("[REDACTED_KEY]"))
+
+        // Fresh launch recovers previous run logs and keeps only the 7-day rolling window
+        let run2 = AppLogger(maxCount: 100)
+        let preloaded = run2.enableDiskArchiving(directory: archiveDir, retentionDays: 7, preloadRecentCount: 50, timeZone: tz, referenceDate: today)
+        XCTAssertEqual(preloaded, 2)
+        XCTAssertEqual(run2.archivedDays(referenceDate: today).map(\.dateKey), ["2026-12-13", "2026-12-07"])
+        XCTAssertTrue(run2.exportText().contains("run1-before-restart"))
+        XCTAssertFalse(run2.exportAllArchivesText(referenceDate: today).contains("expired-entry"))
     }
 }

@@ -1,6 +1,7 @@
 import ERideCore
 import ERideDomain
 import Foundation
+import PluginControllerAPT
 import PluginControllerLingbo
 import PluginDisplayNinebot
 import PluginVehicleNinebot
@@ -59,6 +60,7 @@ final class GarageViewModel: ObservableObject {
 
     @Published private(set) var controllerState: BLELinkSessionState = .idle
     @Published private(set) var controllerConnectedID: UUID?
+    @Published private(set) var hasSavedControllerPassword: Bool = false
 
     @Published private(set) var batteryState: BLELinkSessionState = .idle
     @Published private(set) var displayStatusMessage: String = "未推流"
@@ -141,6 +143,12 @@ final class GarageViewModel: ObservableObject {
     func updateControllerState(_ state: BLELinkSessionState, connectedID: UUID?) {
         if controllerState != state { controllerState = state }
         if controllerConnectedID != connectedID { controllerConnectedID = connectedID }
+    }
+
+    func updateControllerPasswordStatus(_ hasPassword: Bool) {
+        if hasSavedControllerPassword != hasPassword {
+            hasSavedControllerPassword = hasPassword
+        }
     }
 
     func updateBatteryState(_ state: BLELinkSessionState) {
@@ -423,6 +431,86 @@ final class GarageViewModel: ObservableObject {
 
     func forgetBoundPeripheral(slot: BLESlotID) {
         container?.forgetBoundPeripheral(slot: slot)
+    }
+
+    // MARK: - Unified Motor Controller Settings & Calibration (Slot 3)
+
+    var activeControllerCapabilities: ControllerCapabilityProfile {
+        if let container {
+            return container.activeControllerCapabilities
+        }
+        return PluginRegistry.effectiveControllerCapabilities(for: activeProfile)
+    }
+
+    var activeControllerDescriptor: PluginSettingsDescriptor? {
+        PluginRegistry.descriptor(for: activeProfile?.controllerPluginID)
+    }
+
+    func saveControllerPassword(_ password: String) throws {
+        try container?.saveControllerPassword(password)
+    }
+
+    func requestReSyncControllerAutoParams() {
+        container?.requestReSyncControllerAutoParams()
+    }
+
+    func updateControllerCalibration(_ transform: (inout CalibrationSpec) -> Void) {
+        container?.updateControllerCalibration(transform)
+    }
+
+    var controllerAutoConnectEnabled: Bool {
+        guard let profile = activeProfile else { return true }
+        return PluginRegistry.isControllerAutoConnectEnabled(for: profile)
+    }
+
+    func setControllerAutoConnect(_ enabled: Bool) {
+        updateActiveProfile { profile in
+            PluginRegistry.updateControllerCommonFlag(in: &profile, key: "autoConnect", value: enabled)
+        }
+    }
+
+    var controllerAlwaysPowered: Bool {
+        guard let profile = activeProfile else { return false }
+        return PluginRegistry.isControllerAlwaysPowered(for: profile)
+    }
+
+    func setControllerAlwaysPowered(_ enabled: Bool) {
+        updateActiveProfile { profile in
+            PluginRegistry.updateControllerCommonFlag(in: &profile, key: "isAlwaysPowered", value: enabled)
+        }
+    }
+
+    var controllerAdaptivePollingConfig: (enabled: Bool, intervalMs: Int) {
+        guard let profile = activeProfile else { return (true, 200) }
+        return PluginRegistry.controllerAdaptivePollingConfig(for: profile)
+    }
+
+    func updateControllerAdaptivePolling(enabled: Bool, intervalMs: Int) {
+        updateActiveProfile { profile in
+            PluginRegistry.updateControllerAdaptivePolling(in: &profile, enabled: enabled, intervalMs: intervalMs)
+        }
+    }
+
+    var controllerAPTProtocolMode: APTProtocolMode? {
+        guard let profile = activeProfile else { return nil }
+        return PluginRegistry.controllerAPTProtocolMode(for: profile)
+    }
+
+    func setControllerAPTProtocolMode(_ mode: APTProtocolMode) {
+        updateActiveProfile { profile in
+            PluginRegistry.updateControllerAPTProtocolMode(in: &profile, mode: mode)
+        }
+    }
+
+    var controllerFarDriverKeepalive: Bool? {
+        guard let profile = activeProfile else { return nil }
+        return PluginRegistry.controllerFarDriverKeepalive(for: profile)
+    }
+
+    func setControllerFarDriverKeepalive(_ enabled: Bool) {
+        updateActiveProfile { profile in
+            PluginRegistry.updateControllerFarDriverKeepalive(in: &profile, enabled: enabled)
+        }
     }
 
     // MARK: - Ninebot Pairing Wizard

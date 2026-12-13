@@ -430,6 +430,12 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         lock.unlock()
     }
 
+    private func appendLifecycleEvent(_ event: String) {
+        lock.lock()
+        _lifecycleEvents.append(event)
+        lock.unlock()
+    }
+
     public var lastConnectMode: BLELinkConnectMode? {
         lock.lock()
         defer { lock.unlock() }
@@ -692,6 +698,26 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
             throw BLERadioError.excludedPeripheral(reason: rejectionReason)
         }
 
+        if let preAuth = profile.preSubscribeAuthWrite,
+           preAuth.requirePinnedPeripheralID,
+           let pinnedID = profile.pinnedPeripheralID,
+           pinnedID != peripheralID {
+            let targetLabel = preAuth.characteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? BLERadioUUID.normalize(preAuth.serviceUUID)
+                : BLERadioUUID.normalize(preAuth.characteristicUUID)
+            let reason = "Pre-subscribe auth blocked: peripheral \(peripheralID.uuidString) does not match pinned peripheral \(pinnedID.uuidString)"
+            appendLifecycleEvent("preSubscribeAuthBlocked:\(peripheralID.uuidString)")
+            emitLog("安全保护拦截：\(reason)")
+            emitWriteFailure(characteristicUUID: targetLabel, message: reason)
+            failMockAttemptIfMatching(
+                token: token,
+                peripheralID: peripheralID,
+                state: .failed(reason: "已拦截向非绑定设备发送连接密码，请重新扫描绑定"),
+                broker: broker
+            )
+            throw BLERadioError.excludedPeripheral(reason: reason)
+        }
+
         let (configuredChars, supportsBoth) = broker.simulatedCharacteristics(for: peripheralID)
         let effectiveCharacteristics: [String: [String]]
         if configuredChars.isEmpty {
@@ -714,8 +740,26 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
             throw BLERadioError.cancelled
         }
 
+        if let preAuthDelay = profile.preSubscribeAuthWrite?.postWriteDelaySeconds,
+           preAuthDelay.isFinite, preAuthDelay > 0 {
+            let bounded = min(preAuthDelay, 30.0)
+            let nanos = UInt64(bounded * 1_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: nanos)
+            } catch {
+                cancelMockAttemptIfMatching(token: token)
+                throw BLERadioError.cancelled
+            }
+        }
+
+        if Task.isCancelled {
+            cancelMockAttemptIfMatching(token: token)
+            throw BLERadioError.cancelled
+        }
+
         if profile.gattSettleDelaySeconds > 0 {
-            let nanos = UInt64(profile.gattSettleDelaySeconds * 1_000_000_000)
+            let bounded = min(profile.gattSettleDelaySeconds, 30.0)
+            let nanos = UInt64(bounded * 1_000_000_000)
             do {
                 try await Task.sleep(nanoseconds: nanos)
             } catch {
@@ -896,10 +940,28 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         }
 
         if let preAuth = profile.preSubscribeAuthWrite {
-            let authChar = BLERadioUUID.normalize(preAuth.characteristicUUID)
-            let normalizedPayload = preAuth.payload.startIndex == 0 ? preAuth.payload : Data(preAuth.payload)
-            _lifecycleEvents.append("preSubscribeWrite:\(authChar)")
-            _sentWriteRequests.append((characteristicUUID: authChar, data: normalizedPayload, auditFrame: normalizedPayload))
+            let resolvedAuthChar: String? = {
+                let trimmed = preAuth.characteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    let targetSvc = BLERadioUUID.normalize(preAuth.serviceUUID)
+                    for (svcKey, chars) in effectiveCharacteristics {
+                        guard BLERadioUUID.matches(svcKey, targetSvc) else { continue }
+                        if let first = chars.first(where: { !BLELinkSession.isExcludedInfrastructureCharacteristic($0) }) {
+                            return BLERadioUUID.normalize(first)
+                        }
+                    }
+                    return nil
+                }
+                return BLERadioUUID.normalize(trimmed)
+            }()
+            if let authChar = resolvedAuthChar {
+                let normalizedPayload = preAuth.payload.startIndex == 0 ? preAuth.payload : Data(preAuth.payload)
+                _lifecycleEvents.append("preSubscribeWrite:\(authChar)")
+                _sentWriteRequests.append((characteristicUUID: authChar, data: normalizedPayload, auditFrame: normalizedPayload))
+                if preAuth.postWriteDelaySeconds > 0 {
+                    _lifecycleEvents.append("preSubscribeDelay:\(preAuth.postWriteDelaySeconds)")
+                }
+            }
         }
 
         if !profile.additionalChannels.isEmpty, let first = channels.first {
@@ -1169,6 +1231,28 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         return flipped
     }
 
+    /// Directly simulates a write-mode flip event on the active attempt.
+    @discardableResult
+    public func simulateWriteModeFlipped(
+        characteristicUUID: String,
+        newModeDescription: String,
+        attemptToken: UInt64? = nil
+    ) -> Bool {
+        let norm = BLERadioUUID.normalize(characteristicUUID)
+        lock.lock()
+        if let attemptToken, attemptToken != _attemptToken {
+            lock.unlock()
+            return false
+        }
+        guard _state.isConnected else {
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
+        emitWriteModeFlipped(characteristicUUID: norm, newModeDescription: newModeDescription)
+        return true
+    }
+
     /// Simulates an unexpected disconnect; drops stale `attemptToken` callbacks cleanly.
     @discardableResult
     public func simulateUnexpectedDisconnect(reason: String, attemptToken: UInt64? = nil) -> Bool {
@@ -1229,7 +1313,8 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
         primaryChars.append(contentsOf: profile.readCharacteristicUUIDs.map(BLERadioUUID.normalize))
         if let preAuth = profile.preSubscribeAuthWrite {
             let authService = BLERadioUUID.normalize(preAuth.serviceUUID)
-            let authChar = BLERadioUUID.normalize(preAuth.characteristicUUID)
+            let trimmedAuthChar = preAuth.characteristicUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let authChar = trimmedAuthChar.isEmpty ? "\(authService)_WRITE" : BLERadioUUID.normalize(trimmedAuthChar)
             if authService == primaryService {
                 primaryChars.append(authChar)
             } else {
@@ -1276,6 +1361,9 @@ public final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Sendab
             guard let entry = findServiceChars(primaryService) else { continue }
             if let notify = findMatchingChar(profile.notifyCharacteristicUUIDs, in: entry.chars) {
                 let write = findMatchingChar(profile.writeCharacteristicUUIDs, in: entry.chars)
+                if !profile.allowGenericEndpointFallback && !profile.writeCharacteristicUUIDs.isEmpty && write == nil {
+                    continue
+                }
                 let candidate = MockChannel(serviceUUID: entry.serviceUUID, writeUUID: write, notifyUUID: notify)
                 if !channels.contains(where: {
                     $0.serviceUUID == candidate.serviceUUID && $0.writeUUID == candidate.writeUUID && $0.notifyUUID == candidate.notifyUUID

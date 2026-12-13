@@ -1,5 +1,4 @@
 import ERideDomain
-import PluginControllerLingbo
 import PluginDisplayNinebot
 import PluginVehicleNinebot
 import SwiftUI
@@ -18,7 +17,7 @@ struct GarageView: View {
         case vehicleBuilder(editing: VehicleProfile?)
         case ninebotVehicle
         case ninebotDisplay
-        case lingboController
+        case controllerSlot
         case batterySlot
         case genericPlugin(pluginID: String, slotKind: PluginSlotKind)
         case bleScanner(slot: BLESlotID)
@@ -32,8 +31,8 @@ struct GarageView: View {
                 return "ninebot-vehicle"
             case .ninebotDisplay:
                 return "ninebot-display"
-            case .lingboController:
-                return "lingbo-controller"
+            case .controllerSlot:
+                return "controller-slot"
             case .batterySlot:
                 return "battery-slot"
             case .genericPlugin(let pluginID, let slotKind):
@@ -47,13 +46,14 @@ struct GarageView: View {
     }
 
     private func routeForPlugin(pluginID: String, slotKind: PluginSlotKind) -> GarageSheetRoute {
+        if slotKind == .motorController {
+            return .controllerSlot
+        }
         switch pluginID {
         case NinebotTelemetrySession.pluginID:
             return .ninebotVehicle
         case NinebotDisplayPlugin.pluginID:
             return .ninebotDisplay
-        case LingboControllerDriver.pluginID:
-            return .lingboController
         default:
             return .genericPlugin(pluginID: pluginID, slotKind: slotKind)
         }
@@ -125,8 +125,8 @@ struct GarageView: View {
                     NinebotVehicleSheetView(garageVM: garageVM, telemetryVM: telemetryVM, isPushed: false)
                 case .ninebotDisplay:
                     NinebotDisplaySheetView(garageVM: garageVM, telemetryVM: telemetryVM, isPushed: false)
-                case .lingboController:
-                    LingboControllerSheetView(
+                case .controllerSlot:
+                    ControllerSlotSheetView(
                         garageVM: garageVM,
                         telemetryVM: telemetryVM,
                         calibrationVM: calibrationVM,

@@ -36,8 +36,10 @@ final class RideNotificationService {
 
             let content = UNMutableNotificationContent()
             content.title = "行程已归档 · \(vehicleName)"
-            let minutes = max(1, Int((durationSec / 60.0).rounded()))
-            content.body = String(format: "本次骑行 %.2f km（约 %d 分钟），已保存至行程记录。", distanceKm, minutes)
+            let safeDuration = durationSec.isFinite ? max(0.0, min(durationSec, 86_400.0 * 365.0)) : 0.0
+            let minutes = max(1, Int((safeDuration / 60.0).rounded()))
+            let safeDistance = distanceKm.isFinite ? max(0.0, distanceKm) : 0.0
+            content.body = String(format: "本次骑行 %.2f km（约 %d 分钟），已保存至行程记录。", safeDistance, minutes)
             content.sound = .default
 
             let request = UNNotificationRequest(

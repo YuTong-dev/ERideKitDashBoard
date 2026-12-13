@@ -141,7 +141,12 @@ public enum FluxCompiler {
                 }
                 let stored = s.fields.filter { $0.computedBody == nil }
                 var fIdx: [String: Int] = [:]
-                for (i, f) in stored.enumerated() { fIdx[f.name] = i }
+                for (i, f) in stored.enumerated() {
+                    if fIdx[f.name] != nil {
+                        throw FluxVMError.compileError(line: s.line, message: "结构体 \(s.name) 重复定义字段：\(f.name)")
+                    }
+                    fIdx[f.name] = i
+                }
                 structMap[s.name] = (idx, s, stored, fIdx)
             }
 
@@ -216,7 +221,7 @@ public enum FluxCompiler {
                     let fnId = compiledFuncs.count
                     let getter = try compileStructComputedProp(
                         structName: s.name,
-                        storedFields: info.storedFields,
+                        fieldIndex: info.fieldIndex,
                         field: field,
                         computedBody: computedBody
                     )
@@ -283,7 +288,7 @@ public enum FluxCompiler {
 
         private func compileStructComputedProp(
             structName: String,
-            storedFields: [FluxFieldDecl],
+            fieldIndex: [String: Int],
             field: FluxFieldDecl,
             computedBody: FluxExpr
         ) throws -> FluxCompiledFunc {
@@ -293,7 +298,7 @@ public enum FluxCompiler {
                 computedBody,
                 scope: builder,
                 expectedEnumType: enumTypeFor(field.typeName),
-                implicitSelfFields: (selfSlot, Dictionary(uniqueKeysWithValues: storedFields.enumerated().map { ($1.name, $0) }))
+                implicitSelfFields: (selfSlot, fieldIndex)
             )
             return FluxCompiledFunc(
                 name: "\(structName).\(field.name)",

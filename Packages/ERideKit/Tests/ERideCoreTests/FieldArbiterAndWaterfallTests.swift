@@ -366,6 +366,237 @@ private struct MockControllerDriver: MotorControllerDriver {
     func resetSession() {}
 }
 
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ initial: Value) {
+        self.storage = initial
+    }
+
+    func withValue<R>(_ body: (inout Value) -> R) -> R {
+        lock.withLock { body(&storage) }
+    }
+
+    var value: Value {
+        lock.withLock { storage }
+    }
+}
+
+private final class AdvancedMockControllerDriver: MotorControllerDriver, @unchecked Sendable {
+    let pluginID = "plugin.controller.advanced"
+    let displayName = "AdvancedMockCtrl"
+    let commandGuard: any CommandGuardPolicy = DenyAllCommandGuardPolicy()
+    let defaultPollIntervalMs: Int
+
+    private let lock = NSLock()
+    private let confidenceMap: [UUID: Int]
+    private var _capabilities: ControllerCapabilityProfile
+    private var _extraHandshakeGraceSeconds: TimeInterval
+    private var _minimumWriteModeProbeSeconds: TimeInterval
+    private var _supportsWriteModeAutoFlip: Bool
+    private var _usesRandomAddressPerBoot: Bool
+    private var _additionalChannels: [BLEGATTChannel]
+    private var _preSubscribeAuthWrite: BLEPreSubscribeWrite?
+    private var _handshakeFrames: [ControllerOutboundFrame]
+    private var _flipFrames: [ControllerOutboundFrame]
+    private var _pollFrames: [ControllerOutboundFrame]
+    private var _configuredCircumference: Double = 1.42
+    private var _configuredSecret: String?
+    private var _connectedServices: [String] = []
+    private var _resyncCount: Int = 0
+    private var _flipCallCount: Int = 0
+    private var _hasRealtime: Bool = false
+
+    init(
+        confidenceMap: [UUID: Int] = [:],
+        defaultPollIntervalMs: Int = 90,
+        capabilities: ControllerCapabilityProfile = ControllerCapabilityProfile(
+            supportsAutoParamSync: true,
+            usesPolePairsForSpeed: true,
+            usesWheelGeometryForSpeed: true,
+            supportsSpeedCalibrationFactor: true,
+            passwordPolicy: .numeric6Digits,
+            usesRandomAddressPerBoot: true
+        ),
+        extraHandshakeGraceSeconds: TimeInterval = 0,
+        minimumWriteModeProbeSeconds: TimeInterval = 0,
+        supportsWriteModeAutoFlip: Bool = true,
+        usesRandomAddressPerBoot: Bool = false,
+        additionalChannels: [BLEGATTChannel] = [],
+        preSubscribeAuthWrite: BLEPreSubscribeWrite? = nil,
+        handshakeFrames: [ControllerOutboundFrame] = [ControllerOutboundFrame(data: Data([0xA1]), delayAfterMs: 0)],
+        flipFrames: [ControllerOutboundFrame] = [],
+        pollFrames: [ControllerOutboundFrame] = [ControllerOutboundFrame(data: Data([0xB1]), delayAfterMs: 0)]
+    ) {
+        self.confidenceMap = confidenceMap
+        self.defaultPollIntervalMs = defaultPollIntervalMs
+        self._capabilities = capabilities
+        self._extraHandshakeGraceSeconds = extraHandshakeGraceSeconds
+        self._minimumWriteModeProbeSeconds = minimumWriteModeProbeSeconds
+        self._supportsWriteModeAutoFlip = supportsWriteModeAutoFlip
+        self._usesRandomAddressPerBoot = usesRandomAddressPerBoot
+        self._additionalChannels = additionalChannels
+        self._preSubscribeAuthWrite = preSubscribeAuthWrite
+        self._handshakeFrames = handshakeFrames
+        self._flipFrames = flipFrames
+        self._pollFrames = pollFrames
+    }
+
+    var connectedServices: [String] { lock.withLock { _connectedServices } }
+    var resyncCount: Int { lock.withLock { _resyncCount } }
+    var flipCallCount: Int { lock.withLock { _flipCallCount } }
+    var configuredSecret: String? { lock.withLock { _configuredSecret } }
+
+    var capabilities: ControllerCapabilityProfile { lock.withLock { _capabilities } }
+    var extraHandshakeGraceSeconds: TimeInterval { lock.withLock { _extraHandshakeGraceSeconds } }
+    var minimumWriteModeProbeSeconds: TimeInterval { lock.withLock { _minimumWriteModeProbeSeconds } }
+    var supportsWriteModeAutoFlip: Bool { lock.withLock { _supportsWriteModeAutoFlip } }
+
+    var linkProfile: BLELinkProfile {
+        let (randomAddr, extra, preAuth) = lock.withLock {
+            (_usesRandomAddressPerBoot, _additionalChannels, _preSubscribeAuthWrite)
+        }
+        return BLELinkProfile(
+            slotID: .controller,
+            pluginID: pluginID,
+            serviceUUIDs: ["FFE0"],
+            notifyCharacteristicUUIDs: ["FFE1"],
+            writeCharacteristicUUIDs: ["FFE2"],
+            preSubscribeAuthWrite: preAuth,
+            additionalChannels: extra,
+            usesRandomAddressPerBoot: randomAddr
+        )
+    }
+
+    func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int {
+        if let boundPeripheralID, peripheral.id == boundPeripheralID { return 100 }
+        if let explicit = confidenceMap[peripheral.id] { return explicit }
+        return peripheral.name.hasPrefix("Ctrl-") ? 85 : 0
+    }
+
+    func configure(profile: VehicleProfile) {
+        lock.withLock {
+            _configuredCircumference = profile.calibration.circumferenceMeters
+        }
+    }
+
+    func configure(profile: VehicleProfile, secret: String?) {
+        lock.withLock {
+            _configuredCircumference = profile.calibration.circumferenceMeters
+            _configuredSecret = secret
+        }
+    }
+
+    func onSessionConnected(deviceName: String, activeServiceUUID: String?) {
+        lock.withLock {
+            if let svc = activeServiceUUID {
+                _connectedServices.append(svc)
+            }
+        }
+    }
+
+    func onWriteModeFlipped(uptime: TimeInterval) -> [ControllerOutboundFrame] {
+        lock.withLock {
+            _flipCallCount += 1
+            return _flipFrames
+        }
+    }
+
+    func initialHandshakeCommands() -> [Data] {
+        lock.withLock { _handshakeFrames.map(\.data) }
+    }
+
+    func initialHandshakeFrames() -> [ControllerOutboundFrame] {
+        lock.withLock { _handshakeFrames }
+    }
+
+    func pollCommand(speedKmh: Double?, powerWatts: Double?, nowUptime: TimeInterval) -> (command: Data, suggestedIntervalMs: Int)? {
+        nil
+    }
+
+    func nextPollPlan(
+        speedKmh: Double?,
+        powerWatts: Double?,
+        nowUptime: TimeInterval,
+        connectedAtUptime: TimeInterval,
+        lastRealtimeUptime: TimeInterval?,
+        lastWriteUptime: TimeInterval?
+    ) -> ControllerTickPlan {
+        let frames = lock.withLock { _pollFrames }
+        return ControllerTickPlan(frames: frames, nextPollIntervalMs: defaultPollIntervalMs)
+    }
+
+    func ingestNotification(
+        data: Data,
+        characteristicUUID: String,
+        timestamp: Date,
+        uptime: TimeInterval
+    ) -> [TelemetryObservation] {
+        let bytes = [UInt8](data)
+        let origin = TelemetryOrigin(domain: .controller, pluginID: pluginID, displayLabel: displayName)
+        if bytes.first == 0xD0 {
+            // Diagnostic-only frame (must NOT count as realtime telemetry for watchdog)
+            return [
+                TelemetryObservation(
+                    origin: origin,
+                    observedUptime: uptime,
+                    timestamp: timestamp,
+                    controllerSummary: ControllerTelemetrySummary(
+                        protocolLabel: "DiagOnly",
+                        validFrames: 1,
+                        checksumErrors: 0
+                    )
+                )
+            ]
+        }
+        let circ = lock.withLock { () -> Double in
+            _hasRealtime = true
+            return _configuredCircumference
+        }
+        return [
+            TelemetryObservation(
+                origin: origin,
+                observedUptime: uptime,
+                timestamp: timestamp,
+                speedKmh: 20.0 * circ,
+                motorRPM: 400,
+                busVoltageVolts: 60.0,
+                lineCurrentAmps: 14.2,
+                powerWatts: 850,
+                controllerSummary: ControllerTelemetrySummary(
+                    protocolLabel: "LiveFOC",
+                    controllerModel: "Adv-400",
+                    validFrames: 5,
+                    checksumErrors: 1
+                )
+            )
+        ]
+    }
+
+    func recomputeDerivedObservationIfPossible(timestamp: Date, uptime: TimeInterval) -> TelemetryObservation? {
+        let (hasRT, circ) = lock.withLock { (_hasRealtime, _configuredCircumference) }
+        guard hasRT else { return nil }
+        let origin = TelemetryOrigin(domain: .controller, pluginID: pluginID, displayLabel: displayName)
+        return TelemetryObservation(
+            origin: origin,
+            observedUptime: uptime,
+            timestamp: timestamp,
+            speedKmh: 20.0 * circ,
+            motorRPM: 400,
+            powerWatts: 850
+        )
+    }
+
+    func requestReSyncAutoParams() {
+        lock.withLock { _resyncCount += 1 }
+    }
+
+    func resetSession() {
+        lock.withLock { _hasRealtime = false }
+    }
+}
+
 private struct MockBMSDriver: SmartBMSDriver {
     let pluginID = "plugin.bms.mock"
     let displayName = "MockSmartBMS"
@@ -1839,5 +2070,474 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         let stale = hub.produceSnapshot(profile: nil, nowUptime: 30.0)
         XCTAssertFalse(stale.snapshot.batteryBMSConnected)
         XCTAssertNil(stale.snapshot.bmsSummary)
+    }
+
+    func testFieldArbiterAndTelemetryHubPropagateControllerTelemetrySummary() {
+        let hub = TelemetryHub()
+        let ctrlOrigin = TelemetryOrigin(domain: .controller, pluginID: "plugin.ctrl.test", displayLabel: "Ctrl")
+        let summary = ControllerTelemetrySummary(
+            protocolLabel: "FOC-Live",
+            controllerModel: "Ctrl-600",
+            firmwareVersion: "v2.4",
+            brakeActive: false,
+            throttleDisplayText: "2.1 V",
+            faultSummary: nil,
+            rawFrameHex: "AA 55 10",
+            validFrames: 12,
+            checksumErrors: 1,
+            autoSyncedSummary: "14 寸 · 20 极对"
+        )
+
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 50.0,
+            speedKmh: 34.5,
+            motorRPM: 420,
+            busVoltageVolts: 62.4,
+            lineCurrentAmps: 19.2,
+            powerWatts: 1200,
+            controllerSummary: summary
+        ))
+
+        let live = hub.produceSnapshot(profile: nil, nowUptime: 51.0)
+        XCTAssertTrue(live.snapshot.controllerConnected)
+        XCTAssertEqual(live.snapshot.controllerSummary, summary)
+
+        // Stale after 2.5s controller maxAge -> controllerSummary clears to nil
+        let stale = hub.produceSnapshot(profile: nil, nowUptime: 53.0)
+        XCTAssertFalse(stale.snapshot.controllerConnected)
+        XCTAssertNil(stale.snapshot.controllerSummary)
+    }
+
+    func testGenericControllerClientPacedBurstWatchdogChannelFailoverAndWriteModeFlip() async throws {
+        let broker = MockBLERadioBroker()
+        let ctrlID = UUID()
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(id: ctrlID, name: "Ctrl-Multi", rssi: -44, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+
+        broker.nextSessionConfigurator = { session in
+            session.candidateServices = ["FFE0", "FF00"]
+            session.characteristicMap = ["FFE0": ["FFE1", "FFE2"], "FF00": ["FF01", "FF02"]]
+        }
+
+        let driver = AdvancedMockControllerDriver(
+            confidenceMap: [ctrlID: 95],
+            defaultPollIntervalMs: 80,
+            extraHandshakeGraceSeconds: 0.10,
+            minimumWriteModeProbeSeconds: 0.08,
+            supportsWriteModeAutoFlip: true,
+            additionalChannels: [
+                BLEGATTChannel(serviceUUID: "FF00", writeCharacteristicUUID: "FF02", notifyCharacteristicUUID: "FF01")
+            ],
+            handshakeFrames: [
+                ControllerOutboundFrame(data: Data([0xA1]), delayAfterMs: 60),
+                ControllerOutboundFrame(data: Data([0xA2]), delayAfterMs: 0)
+            ],
+            flipFrames: [
+                ControllerOutboundFrame(data: Data([0xF1]), delayAfterMs: 0)
+            ],
+            pollFrames: [
+                ControllerOutboundFrame(data: Data([0xB1]), delayAfterMs: 0)
+            ]
+        )
+
+        let client = GenericControllerClient(
+            driver: driver,
+            broker: broker,
+            watchdogTimeoutSeconds: 0.45,
+            backoffBaseSeconds: 0.08,
+            bindBrokerDiscovery: false
+        )
+        client.start()
+        try await Task.sleep(nanoseconds: 140_000_000)
+
+        let session = try XCTUnwrap(broker.openedSessions.first)
+        // Paced multi-frame handshake burst transmitted both frames in order
+        let sentHex = session.writtenPayloads.map(\.data)
+        let idxA1 = try XCTUnwrap(sentHex.firstIndex(of: Data([0xA1])))
+        let idxA2 = try XCTUnwrap(sentHex.firstIndex(of: Data([0xA2])))
+        XCTAssertLessThan(idxA1, idxA2)
+        XCTAssertEqual(driver.connectedServices, ["FFE0"])
+
+        // Write mode flip after minimumWriteModeProbeSeconds triggers driver.onWriteModeFlipped()
+        session.simulateWriteModeFlipped(characteristicUUID: "FFE2", newModeDescription: "withResponse")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(driver.flipCallCount, 1)
+        XCTAssertTrue(session.writtenPayloads.contains { $0.data == Data([0xF1]) })
+
+        // Diagnostic-only frame increments validFrames WITHOUT preventing watchdog channel failover
+        session.simulateIncoming(characteristicUUID: "FFE1", data: Data([0xD0]))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(client.validFrames, 1)
+
+        // Poll in 20ms steps until watchdogTimeout (0.45s) + extraHandshakeGraceSeconds (0.10s) triggers tryNextChannel()
+        var switchedToChannel2 = false
+        for _ in 0..<75 {
+            if session.tryNextChannelCalls == 1 && driver.connectedServices == ["FFE0", "FF00"] {
+                switchedToChannel2 = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(switchedToChannel2, "Expected watchdog channel failover to FF00 on the same live session")
+        XCTAssertEqual(broker.openedSessions.count, 1)
+        XCTAssertEqual(session.tryNextChannelCalls, 1)
+        XCTAssertEqual(driver.connectedServices, ["FFE0", "FF00"])
+
+        // Deliver realtime frame on channel 2 -> subsequent write-mode flip must NOT replay handshake
+        session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
+        try await Task.sleep(nanoseconds: 60_000_000)
+        let flipsBeforeLate = driver.flipCallCount
+        session.simulateWriteModeFlipped(characteristicUUID: "FF02", newModeDescription: "withoutResponse")
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(driver.flipCallCount, flipsBeforeLate)
+
+        client.stop()
+    }
+
+    func testGenericControllerClientRandomAddressFallbackAndPinSafety() async throws {
+        // Part 1: Without secret, random-MAC per-boot fallback switches to same-name non-NUS peripheral
+        let broker = MockBLERadioBroker()
+        let oldID = UUID()
+        let nusImposterID = UUID()
+        let newID = UUID()
+
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(
+                id: nusImposterID,
+                name: "Ctrl-Random",
+                rssi: -30,
+                advertisedServiceUUIDs: ["6E400001-B5A3-F393-E0A9-E50E24DCCA9E"]
+            ),
+            BLEDiscoveredPeripheral(
+                id: newID,
+                name: "Ctrl-Random",
+                rssi: -48,
+                advertisedServiceUUIDs: ["FFE0"]
+            )
+        ], notify: false)
+
+        broker.sessionConfiguratorByIndex = { index, session in
+            if index == 0 {
+                // Keep initial .awaitPowerOn connect pending so random-MAC fallback timer triggers
+                session.connectDelayNanoseconds = 2_000_000_000
+            }
+        }
+
+        let driver = AdvancedMockControllerDriver(usesRandomAddressPerBoot: true)
+        let client = GenericControllerClient(
+            driver: driver,
+            broker: broker,
+            watchdogTimeoutSeconds: 5.0,
+            backoffBaseSeconds: 0.10,
+            bindBrokerDiscovery: false,
+            randomAddressFallbackDelaySeconds: 0.08
+        )
+        let resolvedEvents = LockedBox<[(UUID, String)]>([])
+        client.onResolvedPeripheralIDChanged = { id, name in
+            resolvedEvents.withValue { $0.append((id, name)) }
+        }
+        client.boundPeripheralID = oldID
+        client.boundPeripheralNameHint = "Ctrl-Random"
+        client.start()
+
+        try await Task.sleep(nanoseconds: 280_000_000)
+        XCTAssertEqual(client.boundPeripheralID, newID, "Random-MAC fallback must update boundPeripheralID to non-NUS match")
+        XCTAssertTrue(client.state.isConnected)
+        let events = resolvedEvents.value
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.0, newID)
+        client.stop()
+
+        // Part 2: When a password/secret is configured, random-MAC fallback MUST refuse unpinned UUIDs
+        let pinBroker = MockBLERadioBroker()
+        pinBroker.setDiscovered([
+            BLEDiscoveredPeripheral(
+                id: newID,
+                name: "Ctrl-Random",
+                rssi: -45,
+                advertisedServiceUUIDs: ["FFE0"]
+            )
+        ], notify: false)
+        pinBroker.sessionConfiguratorByIndex = { index, session in
+            if index == 0 {
+                session.connectDelayNanoseconds = 2_000_000_000
+            }
+        }
+
+        let pinDriver = AdvancedMockControllerDriver(usesRandomAddressPerBoot: true)
+        let pinClient = GenericControllerClient(
+            driver: pinDriver,
+            broker: pinBroker,
+            watchdogTimeoutSeconds: 5.0,
+            backoffBaseSeconds: 0.10,
+            bindBrokerDiscovery: false,
+            randomAddressFallbackDelaySeconds: 0.08
+        )
+        let pinResolvedCount = LockedBox<Int>(0)
+        pinClient.onResolvedPeripheralIDChanged = { _, _ in
+            pinResolvedCount.withValue { $0 += 1 }
+        }
+        pinClient.boundPeripheralID = oldID
+        pinClient.boundPeripheralNameHint = "Ctrl-Random"
+        pinClient.configure(profile: VehicleProfile.phoneOnlyPreset(name: "PinBike"), secret: "123456")
+        pinClient.start()
+
+        try await Task.sleep(nanoseconds: 240_000_000)
+        XCTAssertEqual(pinBroker.openedSessions.count, 1, "Must NEVER open a session to unpinned UUID when secret is configured")
+        XCTAssertEqual(pinClient.boundPeripheralID, oldID)
+        XCTAssertEqual(pinResolvedCount.value, 0)
+        pinClient.stop()
+
+        // Part 3: Scan-fallback path after .peripheralNotFound updates boundPeripheralID and fires callback
+        struct NotFoundTestError: BLELinkErrorClassifiable, LocalizedError {
+            let bleLinkErrorKind: BLELinkErrorKind = .peripheralNotFound
+            var errorDescription: String? { "peripheral_not_found" }
+        }
+        let scanFallbackBroker = MockBLERadioBroker()
+        scanFallbackBroker.sessionConfiguratorByIndex = { idx, session in
+            if idx == 0 {
+                session.connectErrorOverride = NotFoundTestError()
+            }
+        }
+        let scanFallbackDriver = AdvancedMockControllerDriver(usesRandomAddressPerBoot: true)
+        let scanFallbackClient = GenericControllerClient(
+            driver: scanFallbackDriver,
+            broker: scanFallbackBroker,
+            watchdogTimeoutSeconds: 5.0,
+            backoffBaseSeconds: 0.10,
+            bindBrokerDiscovery: false
+        )
+        let scanResolved = LockedBox<[UUID]>([])
+        scanFallbackClient.onResolvedPeripheralIDChanged = { id, _ in
+            scanResolved.withValue { $0.append(id) }
+        }
+        scanFallbackClient.boundPeripheralID = oldID
+        scanFallbackClient.boundPeripheralNameHint = "Ctrl-Random"
+        scanFallbackClient.start()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        scanFallbackClient.ingestDiscoveredPeripherals([
+            BLEDiscoveredPeripheral(id: newID, name: "Ctrl-Random", rssi: -46, advertisedServiceUUIDs: ["FFE0"])
+        ])
+        var didResolveFromScan = false
+        for _ in 0..<30 {
+            if scanFallbackClient.boundPeripheralID == newID && scanResolved.value == [newID] {
+                didResolveFromScan = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(didResolveFromScan, "Scan fallback after .peripheralNotFound must update boundPeripheralID and emit callback")
+        scanFallbackClient.stop()
+
+        // Part 4: Legacy direct-config driver with preSubscribeAuthWrite + boundID == nil + secret == nil stays allowed
+        let legacyBroker = MockBLERadioBroker()
+        let legacyID = UUID()
+        legacyBroker.setDiscovered([
+            BLEDiscoveredPeripheral(id: legacyID, name: "Ctrl-LegacyAuth", rssi: -45, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+        let legacyDriver = AdvancedMockControllerDriver(
+            confidenceMap: [legacyID: 95],
+            preSubscribeAuthWrite: BLEPreSubscribeWrite(
+                serviceUUID: "FFE0",
+                characteristicUUID: "FFC0",
+                payload: Data("AT+BOND=999999".utf8)
+            )
+        )
+        let legacyClient = GenericControllerClient(
+            driver: legacyDriver,
+            broker: legacyBroker,
+            watchdogTimeoutSeconds: 5.0,
+            backoffBaseSeconds: 0.10,
+            bindBrokerDiscovery: false
+        )
+        legacyClient.start()
+        var legacyConnected = false
+        for _ in 0..<30 {
+            if legacyClient.state.isConnected {
+                legacyConnected = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(legacyConnected, "Legacy direct-config driver without secret store binding must remain backward-compatible")
+        legacyClient.stop()
+    }
+
+    func testGenericControllerClientBackgroundStandbyHotReloadAndAutoParamResync() async throws {
+        let broker = MockBLERadioBroker()
+        let ctrlID = UUID()
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(id: ctrlID, name: "Ctrl-Hot", rssi: -46, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+
+        let driver = AdvancedMockControllerDriver(confidenceMap: [ctrlID: 95], defaultPollIntervalMs: 80)
+        let client = GenericControllerClient(
+            driver: driver,
+            broker: broker,
+            watchdogTimeoutSeconds: 0.35,
+            backoffBaseSeconds: 0.08,
+            bindBrokerDiscovery: false
+        )
+
+        var profile = VehicleProfile.phoneOnlyPreset(name: "HotBike")
+        profile.calibration.circumferenceMeters = 1.40
+        client.boundPeripheralID = ctrlID
+        client.configure(profile: profile, secret: nil)
+
+        let receivedSpeeds = LockedBox<[Double]>([])
+        client.onObservation = { obs in
+            if let spd = obs.speedKmh {
+                receivedSpeeds.withValue { $0.append(spd) }
+            }
+        }
+
+        client.start()
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let session0 = try XCTUnwrap(broker.openedSessions.first)
+        session0.simulateIncoming(characteristicUUID: "FFE1", data: Data([0x01]))
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(receivedSpeeds.value.last ?? 0, 28.0, accuracy: 0.01)
+
+        // Calibration-only reload must keep BLE connected (no reconnect) and emit recomputed speed live
+        var updatedProfile = profile
+        updatedProfile.calibration.circumferenceMeters = 1.80
+        client.reloadConfiguration(profile: updatedProfile, secret: nil)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(broker.openedSessions.count, 1)
+        XCTAssertEqual(receivedSpeeds.value.last ?? 0, 36.0, accuracy: 0.01)
+
+        // requestReSyncAutoParams forwards to driver
+        client.requestReSyncAutoParams()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(driver.resyncCount, 1)
+
+        // Background standby suspends poll & watchdog past 0.35s timeout without dropping BLE
+        client.setBackgroundStandbyMode(true)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertTrue(client.isInBackgroundStandby)
+        let writesAtStandby = session0.writtenPayloads.count
+        try await Task.sleep(nanoseconds: 480_000_000)
+        XCTAssertEqual(session0.writtenPayloads.count, writesAtStandby)
+        XCTAssertEqual(session0.disconnectCalls, 0)
+        XCTAssertTrue(client.state.isConnected)
+
+        // Resume foreground -> polls resume
+        client.setBackgroundStandbyMode(false)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertFalse(client.isInBackgroundStandby)
+        XCTAssertGreaterThan(session0.writtenPayloads.count, writesAtStandby)
+
+        // Secret change triggers atomic session reconnect
+        client.reloadConfiguration(profile: updatedProfile, secret: "654321")
+        try await Task.sleep(nanoseconds: 160_000_000)
+        XCTAssertEqual(broker.openedSessions.count, 2)
+        XCTAssertEqual(driver.configuredSecret, "654321")
+
+        client.stop()
+    }
+
+    func testTelemetryHubDiagnosticsOnlyObservationPreservesRealtimeTelemetryAndDoesNotSpoofFreshness() throws {
+        let hub = TelemetryHub()
+        let ctrlOrigin = TelemetryOrigin(domain: .controller, pluginID: "ctrl.diag", displayLabel: "控制器")
+
+        // 1. Diagnostics-only observation arriving first is stored so model/diagnostics are visible pre-telemetry.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 9.0,
+            diagnostics: ["ctrl.model": "FOC-72180"],
+            controllerSummary: ControllerTelemetrySummary(
+                protocolLabel: "FOC-V1",
+                controllerModel: "FOC-72180",
+                validFrames: 1,
+                checksumErrors: 0
+            )
+        ))
+        let initial = hub.produceSnapshot(profile: nil, nowUptime: 9.1)
+        XCTAssertEqual(initial.snapshot.controllerSummary?.controllerModel, "FOC-72180")
+        XCTAssertNil(initial.snapshot.speedKmh)
+
+        // 2. Realtime telemetry replaces initial diagnostics-only observation.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 10.0,
+            speedKmh: 36.5,
+            motorRPM: 620,
+            busVoltageVolts: 72.4,
+            lineCurrentAmps: 18.0,
+            powerWatts: 1303.2,
+            powerEvidence: PowerEvidence(
+                origin: ctrlOrigin,
+                state: .on,
+                tier: .motionDerived,
+                observedUptime: 10.0,
+                reason: "motion_active"
+            ),
+            diagnostics: ["ctrl.mode": "run"],
+            controllerSummary: ControllerTelemetrySummary(
+                protocolLabel: "FOC-V1",
+                controllerModel: "FOC-72180",
+                brakeActive: true,
+                throttleDisplayText: "2.40 V",
+                validFrames: 5,
+                checksumErrors: 0
+            )
+        ))
+
+        // 3. Later diagnostics-only frame (e.g. coeff retry or ACK at +1.2s) merges diagnostics/summary
+        //    WITHOUT wiping live telemetry or advancing observedUptime freshness.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 11.2,
+            diagnostics: ["ctrl.coeff": "494"],
+            controllerSummary: ControllerTelemetrySummary(
+                protocolLabel: "FOC-V1",
+                firmwareVersion: "V3.2",
+                rawFrameHex: "AA550D60",
+                validFrames: 6,
+                checksumErrors: 1
+            )
+        ))
+
+        let live = hub.produceSnapshot(profile: nil, nowUptime: 11.3)
+        XCTAssertEqual(live.snapshot.speedKmh ?? -1, 36.5, accuracy: 0.01)
+        XCTAssertEqual(live.snapshot.busVoltageVolts ?? -1, 72.4, accuracy: 0.01)
+        XCTAssertEqual(live.snapshot.powerWatts ?? -1, 1303.2, accuracy: 0.1)
+        XCTAssertEqual(live.powerEvidences.first?.state, .on)
+        XCTAssertEqual(live.snapshot.controllerSummary?.controllerModel, "FOC-72180")
+        XCTAssertEqual(live.snapshot.controllerSummary?.firmwareVersion, "V3.2")
+        XCTAssertEqual(live.snapshot.controllerSummary?.brakeActive, true)
+        XCTAssertEqual(live.snapshot.controllerSummary?.throttleDisplayText, "2.40 V")
+        XCTAssertEqual(live.snapshot.controllerSummary?.validFrames, 6)
+        XCTAssertEqual(live.snapshot.controllerSummary?.checksumErrors, 1)
+
+        let stored = try XCTUnwrap(hub.latestObservations().first)
+        XCTAssertEqual(stored.observedUptime, 10.0, accuracy: 0.001)
+        XCTAssertEqual(stored.diagnostics["ctrl.mode"], "run")
+        XCTAssertEqual(stored.diagnostics["ctrl.coeff"], "494")
+
+        // 4. Stale freshness check: at 13.0s (3.0s after last realtime at 10.0s, even though diag arrived at 11.2s),
+        //    FieldArbiter must treat telemetry as stale (TTL = 2.5s) rather than spoofed fresh.
+        let stale = hub.produceSnapshot(profile: nil, nowUptime: 13.0)
+        XCTAssertNil(stale.snapshot.speedKmh)
+
+        // 5. Explicit disconnect powerEvidence (.off) is NOT diagnostics-only and still replaces stored state.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 13.5,
+            powerEvidence: PowerEvidence(
+                origin: ctrlOrigin,
+                state: .off,
+                tier: .ignitionSwitched,
+                observedUptime: 13.5,
+                reason: "controller_disconnected"
+            )
+        ))
+        let off = hub.produceSnapshot(profile: nil, nowUptime: 13.6)
+        XCTAssertNil(off.snapshot.speedKmh)
+        XCTAssertEqual(off.powerEvidences.first?.state, .off)
     }
 }

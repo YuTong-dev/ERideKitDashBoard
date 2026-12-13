@@ -4,7 +4,12 @@ import Foundation
 import PluginBatteryANTBMS
 import PluginBatteryDalyBMS
 import PluginBatteryJKBMS
+import PluginControllerAUSI
+import PluginControllerBST
 import PluginControllerFarDriver
+import PluginControllerSPD
+import PluginControllerSuniu
+import PluginControllerYanxin
 import PluginVehicleM365
 import PluginVehicleOpenCAN
 
@@ -1445,6 +1450,731 @@ public final class SimulatedDalyBMSResponder: @unchecked Sendable {
         let crc = DalyBMSProtocol.crc16Modbus(bytes)
         bytes.append(UInt8(crc & 0xFF))
         bytes.append(UInt8(crc >> 8))
+        return Data(bytes)
+    }
+}
+
+// MARK: - 7. Simulated SPD (Hobbywing) Controller Responder
+
+/// Simulates an SPD (`F1F0` / `0A 55` + CRC16) motor controller over `MockBLERadioBroker`,
+/// auditing all outbound writes against `SPDCommandGuardPolicy`.
+public final class SimulatedSPDResponder: @unchecked Sendable {
+    public static let goldenCoreForwardHex = "0A 55 10 01 0D 01 52 03 30 00 D5 02 FF 00 A8 02 2A 00 2E A0"
+    public static let goldenFaultTempHex = "0A 55 10 01 07 07 41 00 15 00 02 00 41 59"
+    public static let goldenStatusGearHex = "0A 55 10 01 07 0C 01 00 01 00 00 00 F1 C9"
+    public static let goldenInfoModelHex = "0A 55 10 06 0D 01 48 57 31 32 33 34 35 36 37 38 39 30 BA 22"
+    public static let goldenInfoSoftVersionHex = "0A 55 10 06 07 04 56 31 2E 32 2E 33 DA B4"
+
+    private let lock = NSLock()
+    private weak var broker: MockBLERadioBroker?
+    private weak var explicitSession: MockBLELinkSession?
+    private var pollTask: Task<Void, Never>?
+
+    private var lastSessionID: UUID?
+    private var lastConnectCount: Int = -1
+    private var processedWriteCount: Int = 0
+    private var _mtuChunkSize: Int?
+    private var _unexpectedWrites: [Data] = []
+    private var _sentReplyCount: Int = 0
+
+    public init(
+        broker: MockBLERadioBroker? = nil,
+        session: MockBLELinkSession? = nil,
+        mtuChunkSize: Int? = nil
+    ) {
+        self.broker = broker
+        self.explicitSession = session
+        self._mtuChunkSize = mtuChunkSize
+    }
+
+    deinit {
+        pollTask?.cancel()
+    }
+
+    public var unexpectedWrites: [Data] { lock.withLock { _unexpectedWrites } }
+    public var sentReplyCount: Int { lock.withLock { _sentReplyCount } }
+
+    public func start(pollInterval: TimeInterval = 0.01) {
+        lock.withLock {
+            pollTask?.cancel()
+            let sleepNanos = UInt64(max(0.002, pollInterval) * 1_000_000_000)
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.processPendingWrites()
+                    try? await Task.sleep(nanoseconds: sleepNanos)
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        lock.withLock {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    public func processPendingWrites() {
+        guard let session = lock.withLock({ explicitSession }) ?? broker?.session(for: .controller),
+              session.state.isConnected else {
+            return
+        }
+
+        let sessionID = session.sessionID
+        let connectCount = session.connectCount
+        let writes = session.sentWriteRequests
+        let attemptToken = session.activeAttemptToken
+
+        var replies: [Data] = []
+        var chunkSize: Int?
+
+        lock.withLock {
+            if lastSessionID != sessionID || lastConnectCount != connectCount {
+                lastSessionID = sessionID
+                lastConnectCount = connectCount
+                processedWriteCount = 0
+            }
+            chunkSize = _mtuChunkSize
+
+            guard processedWriteCount < writes.count else { return }
+            let pending = writes[processedWriteCount...]
+            processedWriteCount = writes.count
+
+            let policy = SPDCommandGuardPolicy()
+            for req in pending {
+                guard case .allowed = policy.validateOutbound(req.data, permission: .readOnlyTelemetry) else {
+                    _unexpectedWrites.append(req.data)
+                    continue
+                }
+                let hex: String?
+                if req.data == SPDProtocol.cmdRealtimeCore {
+                    hex = Self.goldenCoreForwardHex
+                } else if req.data == SPDProtocol.cmdRealtimeFaultTemp {
+                    hex = Self.goldenFaultTempHex
+                } else if req.data == SPDProtocol.cmdRealtimeStatusGear {
+                    hex = Self.goldenStatusGearHex
+                } else if req.data == SPDProtocol.cmdInfoModel {
+                    hex = Self.goldenInfoModelHex
+                } else if req.data == SPDProtocol.cmdInfoSoftVersion {
+                    hex = Self.goldenInfoSoftVersionHex
+                } else {
+                    hex = nil
+                }
+                if let hex, let frame = SPDProtocol.data(fromHex: hex) {
+                    replies.append(frame)
+                    _sentReplyCount += 1
+                }
+            }
+        }
+
+        for reply in replies {
+            deliverBLEChunks(
+                reply,
+                characteristicUUID: SPDProtocol.notifyF1F2UUIDString,
+                on: session,
+                mtuChunkSize: chunkSize,
+                attemptToken: attemptToken
+            )
+        }
+    }
+}
+
+// MARK: - 8. Simulated Yanxin (VIT MCU) Controller Responder
+
+/// Simulates a Yanxin (`0xAA` + CRC16/MODBUS) controller over `MockBLERadioBroker`,
+/// responding to handshake, heartbeat, and read-only auto-param multi-read requests.
+public final class SimulatedYanxinResponder: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var broker: MockBLERadioBroker?
+    private weak var explicitSession: MockBLELinkSession?
+    private var pollTask: Task<Void, Never>?
+
+    private var lastSessionID: UUID?
+    private var lastConnectCount: Int = -1
+    private var processedWriteCount: Int = 0
+    private var _mtuChunkSize: Int?
+    private var _unexpectedWrites: [Data] = []
+    private var _sentReplyCount: Int = 0
+
+    public init(
+        broker: MockBLERadioBroker? = nil,
+        session: MockBLELinkSession? = nil,
+        mtuChunkSize: Int? = nil
+    ) {
+        self.broker = broker
+        self.explicitSession = session
+        self._mtuChunkSize = mtuChunkSize
+    }
+
+    deinit {
+        pollTask?.cancel()
+    }
+
+    public var unexpectedWrites: [Data] { lock.withLock { _unexpectedWrites } }
+    public var sentReplyCount: Int { lock.withLock { _sentReplyCount } }
+
+    public func start(pollInterval: TimeInterval = 0.01) {
+        lock.withLock {
+            pollTask?.cancel()
+            let sleepNanos = UInt64(max(0.002, pollInterval) * 1_000_000_000)
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.processPendingWrites()
+                    try? await Task.sleep(nanoseconds: sleepNanos)
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        lock.withLock {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    public func processPendingWrites() {
+        guard let session = lock.withLock({ explicitSession }) ?? broker?.session(for: .controller),
+              session.state.isConnected else {
+            return
+        }
+
+        let sessionID = session.sessionID
+        let connectCount = session.connectCount
+        let writes = session.sentWriteRequests
+        let attemptToken = session.activeAttemptToken
+
+        var replies: [Data] = []
+        var chunkSize: Int?
+
+        lock.withLock {
+            if lastSessionID != sessionID || lastConnectCount != connectCount {
+                lastSessionID = sessionID
+                lastConnectCount = connectCount
+                processedWriteCount = 0
+            }
+            chunkSize = _mtuChunkSize
+
+            guard processedWriteCount < writes.count else { return }
+            let pending = writes[processedWriteCount...]
+            processedWriteCount = writes.count
+
+            let policy = YanxinCommandGuardPolicy()
+            for req in pending {
+                guard case .allowed = policy.validateOutbound(req.data, permission: .readOnlyTelemetry) else {
+                    _unexpectedWrites.append(req.data)
+                    continue
+                }
+                let bytes = [UInt8](req.data)
+                guard bytes.count >= 6 else { continue }
+                let cmd = bytes[5]
+                if cmd == YanxinProtocol.cmdHandshakeModern || cmd == YanxinProtocol.cmdHandshakeLegacy {
+                    replies.append(Self.makeHandshakeAck(commandByte: cmd))
+                    _sentReplyCount += 1
+                } else if cmd == YanxinProtocol.cmdHeartbeat {
+                    let frames = Self.makeHeartbeatFrames(
+                        busVoltageVolts: 72.4,
+                        busCurrentAmps: 18.5,
+                        motorSpeedRpm: 540,
+                        mosTempC: 36.0,
+                        motorTempC: 48.0
+                    )
+                    replies.append(contentsOf: frames)
+                    _sentReplyCount += frames.count
+                } else if cmd == YanxinProtocol.cmdMultiRead {
+                    let frames = Self.makeMultiReadReply(values: [24, 1520, 400, 72, 1200])
+                    replies.append(contentsOf: frames)
+                    _sentReplyCount += frames.count
+                }
+            }
+        }
+
+        for reply in replies {
+            deliverBLEChunks(
+                reply,
+                characteristicUUID: YanxinProtocol.notifyFFE1UUID,
+                on: session,
+                mtuChunkSize: chunkSize,
+                attemptToken: attemptToken
+            )
+        }
+    }
+
+    public static func makeHandshakeAck(commandByte: UInt8 = YanxinProtocol.cmdHandshakeModern) -> Data {
+        let msg: [UInt8] = [YanxinProtocol.deviceID, commandByte, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]
+        return YanxinProtocol.buildFrames(payload: msg).first ?? Data()
+    }
+
+    public static func makeHeartbeatFrames(
+        busVoltageVolts: Double,
+        busCurrentAmps: Double,
+        motorSpeedRpm: Int,
+        mosTempC: Double = 36.0,
+        motorTempC: Double = 48.0
+    ) -> [Data] {
+        var msg = [UInt8](repeating: 0, count: 40)
+        msg[0] = YanxinProtocol.deviceID
+        msg[1] = YanxinProtocol.cmdHeartbeat
+        putU16LE(&msg, 8, UInt16(max(0, min(65_535, Int((busVoltageVolts * 10.0).rounded())))))
+        putU16LE(&msg, 10, UInt16(max(0, min(65_535, Int(((busCurrentAmps + 1500.0) * 10.0).rounded())))))
+        putU16LE(&msg, 12, UInt16(max(0, min(65_535, motorSpeedRpm + 20_000))))
+        putU16LE(&msg, 14, 30_000)
+        putU16LE(&msg, 16, 30_000)
+        putU16LE(&msg, 18, UInt16(max(0, min(65_535, Int(((mosTempC + 60.0) * 10.0).rounded())))))
+        putU16LE(&msg, 20, UInt16(max(0, min(65_535, Int(((motorTempC + 60.0) * 10.0).rounded())))))
+        putU16LE(&msg, 22, 120)
+        msg[24] = 4 // gear 3
+        let chipIo: UInt32 = 1 << 22
+        msg[28] = UInt8(chipIo & 0xFF)
+        msg[29] = UInt8((chipIo >> 8) & 0xFF)
+        msg[30] = UInt8((chipIo >> 16) & 0xFF)
+        msg[31] = UInt8((chipIo >> 24) & 0xFF)
+        return YanxinProtocol.buildFrames(payload: msg)
+    }
+
+    public static func makeMultiReadReply(values: [UInt16]) -> [Data] {
+        var msg: [UInt8] = [YanxinProtocol.deviceID, YanxinProtocol.cmdMultiRead]
+        for value in values {
+            msg.append(UInt8(value & 0xFF))
+            msg.append(UInt8((value >> 8) & 0xFF))
+        }
+        return YanxinProtocol.buildFrames(payload: msg)
+    }
+
+    private static func putU16LE(_ b: inout [UInt8], _ offset: Int, _ val: UInt16) {
+        b[offset] = UInt8(val & 0xFF)
+        b[offset + 1] = UInt8((val >> 8) & 0xFF)
+    }
+}
+
+// MARK: - 9. Simulated Suniu Controller Responder
+
+/// Simulates a Suniu (`0x28 ... 0x29` XOR-framed) motor controller over `MockBLERadioBroker`,
+/// auditing all outbound writes against `SuniuCommandGuardPolicy`.
+public final class SimulatedSuniuResponder: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var broker: MockBLERadioBroker?
+    private weak var explicitSession: MockBLELinkSession?
+    private var pollTask: Task<Void, Never>?
+
+    private var lastSessionID: UUID?
+    private var lastConnectCount: Int = -1
+    private var processedWriteCount: Int = 0
+    private var _mtuChunkSize: Int?
+    private var _unexpectedWrites: [Data] = []
+    private var _sentReplyCount: Int = 0
+
+    public init(
+        broker: MockBLERadioBroker? = nil,
+        session: MockBLELinkSession? = nil,
+        mtuChunkSize: Int? = nil
+    ) {
+        self.broker = broker
+        self.explicitSession = session
+        self._mtuChunkSize = mtuChunkSize
+    }
+
+    deinit {
+        pollTask?.cancel()
+    }
+
+    public var unexpectedWrites: [Data] { lock.withLock { _unexpectedWrites } }
+    public var sentReplyCount: Int { lock.withLock { _sentReplyCount } }
+
+    public func start(pollInterval: TimeInterval = 0.01) {
+        lock.withLock {
+            pollTask?.cancel()
+            let sleepNanos = UInt64(max(0.002, pollInterval) * 1_000_000_000)
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.processPendingWrites()
+                    try? await Task.sleep(nanoseconds: sleepNanos)
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        lock.withLock {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    public func processPendingWrites() {
+        guard let session = lock.withLock({ explicitSession }) ?? broker?.session(for: .controller),
+              session.state.isConnected else {
+            return
+        }
+
+        let sessionID = session.sessionID
+        let connectCount = session.connectCount
+        let writes = session.sentWriteRequests
+        let attemptToken = session.activeAttemptToken
+
+        var replies: [Data] = []
+        var chunkSize: Int?
+
+        lock.withLock {
+            if lastSessionID != sessionID || lastConnectCount != connectCount {
+                lastSessionID = sessionID
+                lastConnectCount = connectCount
+                processedWriteCount = 0
+            }
+            chunkSize = _mtuChunkSize
+
+            guard processedWriteCount < writes.count else { return }
+            let pending = writes[processedWriteCount...]
+            processedWriteCount = writes.count
+
+            let policy = SuniuCommandGuardPolicy()
+            for req in pending {
+                guard case .allowed = policy.validateOutbound(req.data, permission: .readOnlyTelemetry) else {
+                    _unexpectedWrites.append(req.data)
+                    continue
+                }
+                if req.data == SuniuProtocol.cmdConnect,
+                   let ack = SuniuProtocol.buildFrame(cmd: SuniuProtocol.replyCmdConnect, data: [0x01]) {
+                    replies.append(ack)
+                    _sentReplyCount += 1
+                } else if req.data == SuniuProtocol.cmdRunRealtime {
+                    replies.append(Self.makeRunRealtimeFrame(
+                        voltageVolts: 72.6,
+                        busCurrentAmps: 14.5,
+                        mosTempC: 34.0,
+                        motorTempC: 46.0,
+                        rpm: 480
+                    ))
+                    _sentReplyCount += 1
+                } else if req.data == SuniuProtocol.cmdFuncGear,
+                          let gear = SuniuProtocol.buildFrame(cmd: SuniuProtocol.replyCmdData, data: [SuniuProtocol.subFuncGear, 0x00, 0x02, 0x00, 0x00]) {
+                    replies.append(gear)
+                    _sentReplyCount += 1
+                } else if req.data == SuniuProtocol.cmdFaults,
+                          let faults = SuniuProtocol.buildFrame(cmd: SuniuProtocol.replyCmdData, data: [SuniuProtocol.subFaults, 0x00, 0x00, 0x00, 0x00]) {
+                    replies.append(faults)
+                    _sentReplyCount += 1
+                }
+            }
+        }
+
+        for reply in replies {
+            deliverBLEChunks(
+                reply,
+                characteristicUUID: SuniuProtocol.ff01CharacteristicUUIDString,
+                on: session,
+                mtuChunkSize: chunkSize,
+                attemptToken: attemptToken
+            )
+        }
+    }
+
+    public static func makeRunRealtimeFrame(
+        voltageVolts: Double,
+        busCurrentAmps: Double,
+        phaseCurrentAmps: Double = 32.0,
+        mosTempC: Double = 34.0,
+        motorTempC: Double = 46.0,
+        rpm: Int = 480,
+        throttlePercent: Double = 35.0
+    ) -> Data {
+        var payload: [UInt8] = [SuniuProtocol.subRunRealtime]
+        func appendS16BE(_ val: Int) {
+            let clamped = max(-32_768, min(32_767, val))
+            let bits = UInt16(bitPattern: Int16(clamped))
+            payload.append(UInt8((bits >> 8) & 0xFF))
+            payload.append(UInt8(bits & 0xFF))
+        }
+        appendS16BE(Int((voltageVolts * 10.0).rounded()))
+        appendS16BE(Int((busCurrentAmps * 10.0).rounded()))
+        appendS16BE(Int((phaseCurrentAmps * 10.0).rounded()))
+        appendS16BE(Int((mosTempC * 10.0).rounded()))
+        appendS16BE(Int((motorTempC * 10.0).rounded()))
+        appendS16BE(rpm)
+        appendS16BE(Int((throttlePercent * 10.0).rounded()))
+        return SuniuProtocol.buildFrame(cmd: SuniuProtocol.replyCmdData, data: payload) ?? Data()
+    }
+}
+
+// MARK: - 10. Simulated AUSI (Standalone Yucheng Tech) Controller Responder
+
+/// Simulates a standalone AUSI (`0xAA` + CRC16/MODBUS `0x31`/`0x33` fragmented) controller
+/// over `MockBLERadioBroker`, auditing all outbound writes against `AUSICommandGuardPolicy`.
+public final class SimulatedAUSIResponder: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var broker: MockBLERadioBroker?
+    private weak var explicitSession: MockBLELinkSession?
+    private var pollTask: Task<Void, Never>?
+
+    private var lastSessionID: UUID?
+    private var lastConnectCount: Int = -1
+    private var processedWriteCount: Int = 0
+    private var _mtuChunkSize: Int?
+    private var _unexpectedWrites: [Data] = []
+    private var _sentReplyCount: Int = 0
+
+    public init(
+        broker: MockBLERadioBroker? = nil,
+        session: MockBLELinkSession? = nil,
+        mtuChunkSize: Int? = nil
+    ) {
+        self.broker = broker
+        self.explicitSession = session
+        self._mtuChunkSize = mtuChunkSize
+    }
+
+    deinit {
+        pollTask?.cancel()
+    }
+
+    public var unexpectedWrites: [Data] { lock.withLock { _unexpectedWrites } }
+    public var sentReplyCount: Int { lock.withLock { _sentReplyCount } }
+
+    public func start(pollInterval: TimeInterval = 0.01) {
+        lock.withLock {
+            pollTask?.cancel()
+            let sleepNanos = UInt64(max(0.002, pollInterval) * 1_000_000_000)
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.processPendingWrites()
+                    try? await Task.sleep(nanoseconds: sleepNanos)
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        lock.withLock {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    public func processPendingWrites() {
+        guard let session = lock.withLock({ explicitSession }) ?? broker?.session(for: .controller),
+              session.state.isConnected else {
+            return
+        }
+
+        let sessionID = session.sessionID
+        let connectCount = session.connectCount
+        let writes = session.sentWriteRequests
+        let attemptToken = session.activeAttemptToken
+
+        var replies: [Data] = []
+        var chunkSize: Int?
+
+        lock.withLock {
+            if lastSessionID != sessionID || lastConnectCount != connectCount {
+                lastSessionID = sessionID
+                lastConnectCount = connectCount
+                processedWriteCount = 0
+            }
+            chunkSize = _mtuChunkSize
+
+            guard processedWriteCount < writes.count else { return }
+            let pending = writes[processedWriteCount...]
+            processedWriteCount = writes.count
+
+            let policy = AUSICommandGuardPolicy()
+            for req in pending {
+                guard case .allowed = policy.validateOutbound(req.data, permission: .readOnlyTelemetry) else {
+                    _unexpectedWrites.append(req.data)
+                    continue
+                }
+                let bytes = [UInt8](req.data)
+                guard bytes.count >= 6 else { continue }
+                let cmd = bytes[5]
+                if cmd == AUSIProtocol.cmdHandshake {
+                    replies.append(Self.makeHandshakeAck())
+                    _sentReplyCount += 1
+                } else if cmd == AUSIProtocol.cmdRealtime {
+                    let frames = Self.makeFragmentedRealtimeFrames(
+                        voltageVolts: 74.2,
+                        busCurrentAmps: 16.0,
+                        rpm: 510,
+                        mosTempC: 35.0,
+                        motorTempC: 49.0
+                    )
+                    replies.append(contentsOf: frames)
+                    _sentReplyCount += frames.count
+                }
+            }
+        }
+
+        for reply in replies {
+            deliverBLEChunks(
+                reply,
+                characteristicUUID: AUSIProtocol.ffe1CharacteristicUUIDString,
+                on: session,
+                mtuChunkSize: chunkSize,
+                attemptToken: attemptToken
+            )
+        }
+    }
+
+    public static func makeHandshakeAck() -> Data {
+        AUSIProtocol.buildSingleFrame(
+            seq: 0,
+            frameType: AUSIProtocol.typeSingleOrLast,
+            payload: [0x01, AUSIProtocol.cmdHandshake, 0x00, 0x00]
+        )
+    }
+
+    public static func makeFragmentedRealtimeFrames(
+        voltageVolts: Double,
+        busCurrentAmps: Double,
+        rpm: Int,
+        mosTempC: Double = 35.0,
+        motorTempC: Double = 49.0,
+        gear: UInt8 = 3
+    ) -> [Data] {
+        var p = [UInt8](repeating: 0, count: 44)
+        p[0] = 0x01
+        p[1] = AUSIProtocol.cmdRealtime
+        func putU16(_ idx: Int, _ val: Int) {
+            let clamped = UInt16(max(0, min(65_535, val)))
+            p[idx] = UInt8(clamped & 0xFF)
+            p[idx + 1] = UInt8((clamped >> 8) & 0xFF)
+        }
+        putU16(8, Int((voltageVolts * 10.0).rounded()))
+        putU16(10, Int(((busCurrentAmps + 1500.0) * 10.0).rounded()))
+        putU16(12, rpm + 20_000)
+        putU16(14, 30_000)
+        putU16(16, 30_000)
+        putU16(18, Int(((mosTempC + 60.0) * 10.0).rounded()))
+        putU16(20, Int(((motorTempC + 60.0) * 10.0).rounded()))
+        putU16(22, 120)
+        p[24] = gear & 0x0F
+        return AUSIProtocol.buildFrames(payload: p)
+    }
+}
+
+// MARK: - 11. Simulated BST (BlueStone) Controller Responder
+
+/// Simulates a BlueStone (`00002760-...` SUM8 + CRC32) motor controller over `MockBLERadioBroker`,
+/// auditing all outbound writes against `BSTCommandGuardPolicy`.
+public final class SimulatedBSTResponder: @unchecked Sendable {
+    public static let goldenRealtime7950Hex =
+        "55e00200000030b28d93013c791e441ff39c4282d6e74044fcb3400000000000008041000000000a37a63f0000000000000100c2223c423d"
+
+    private let lock = NSLock()
+    private weak var broker: MockBLERadioBroker?
+    private weak var explicitSession: MockBLELinkSession?
+    private var pollTask: Task<Void, Never>?
+
+    private var lastSessionID: UUID?
+    private var lastConnectCount: Int = -1
+    private var processedWriteCount: Int = 0
+    private var _mtuChunkSize: Int?
+    private var _unexpectedWrites: [Data] = []
+    private var _sentReplyCount: Int = 0
+
+    public init(
+        broker: MockBLERadioBroker? = nil,
+        session: MockBLELinkSession? = nil,
+        mtuChunkSize: Int? = nil
+    ) {
+        self.broker = broker
+        self.explicitSession = session
+        self._mtuChunkSize = mtuChunkSize
+    }
+
+    deinit {
+        pollTask?.cancel()
+    }
+
+    public var unexpectedWrites: [Data] { lock.withLock { _unexpectedWrites } }
+    public var sentReplyCount: Int { lock.withLock { _sentReplyCount } }
+
+    public func start(pollInterval: TimeInterval = 0.01) {
+        lock.withLock {
+            pollTask?.cancel()
+            let sleepNanos = UInt64(max(0.002, pollInterval) * 1_000_000_000)
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.processPendingWrites()
+                    try? await Task.sleep(nanoseconds: sleepNanos)
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        lock.withLock {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    public func processPendingWrites() {
+        guard let session = lock.withLock({ explicitSession }) ?? broker?.session(for: .controller),
+              session.state.isConnected else {
+            return
+        }
+
+        let sessionID = session.sessionID
+        let connectCount = session.connectCount
+        let writes = session.sentWriteRequests
+        let attemptToken = session.activeAttemptToken
+
+        var replies: [Data] = []
+        var chunkSize: Int?
+
+        lock.withLock {
+            if lastSessionID != sessionID || lastConnectCount != connectCount {
+                lastSessionID = sessionID
+                lastConnectCount = connectCount
+                processedWriteCount = 0
+            }
+            chunkSize = _mtuChunkSize
+
+            guard processedWriteCount < writes.count else { return }
+            let pending = writes[processedWriteCount...]
+            processedWriteCount = writes.count
+
+            let policy = BSTCommandGuardPolicy()
+            for req in pending {
+                guard case .allowed = policy.validateOutbound(req.data, permission: .readOnlyTelemetry) else {
+                    _unexpectedWrites.append(req.data)
+                    continue
+                }
+                if req.data == BSTProtocol.handshakePacket {
+                    replies.append(Self.makeHandshakeAckFrame())
+                    _sentReplyCount += 1
+                } else if req.data == BSTProtocol.readRealtimePacket,
+                          let realtime = BSTProtocol.data(fromHex: Self.goldenRealtime7950Hex) {
+                    replies.append(realtime)
+                    _sentReplyCount += 1
+                }
+            }
+        }
+
+        for reply in replies {
+            deliverBLEChunks(
+                reply,
+                characteristicUUID: BSTProtocol.notifyCharacteristicUUIDString,
+                on: session,
+                mtuChunkSize: chunkSize,
+                attemptToken: attemptToken
+            )
+        }
+    }
+
+    public static func makeHandshakeAckFrame() -> Data {
+        let payload = BSTProtocol.handshakeAckPayload
+        var bytes: [UInt8] = [
+            BSTProtocol.frameHead,
+            BSTProtocol.replyFamilyHandshake,
+            BSTProtocol.replyKindHandshake,
+            0x00, 0x00, 0x00,
+            UInt8(truncatingIfNeeded: payload.count)
+        ]
+        bytes.append(contentsOf: payload)
+        if payload.count < BSTProtocol.minimumPaddedPayloadLength {
+            bytes.append(contentsOf: [UInt8](repeating: 0x00, count: BSTProtocol.minimumPaddedPayloadLength - payload.count))
+        }
+        bytes.append(BSTProtocol.sum8(bytes))
         return Data(bytes)
     }
 }

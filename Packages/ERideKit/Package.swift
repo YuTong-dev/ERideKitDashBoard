@@ -26,8 +26,13 @@ let package = Package(
         .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
         .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
+        .library(name: "PluginControllerAUSI", targets: ["PluginControllerAUSI"]),
+        .library(name: "PluginControllerBST", targets: ["PluginControllerBST"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
+        .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
+        .library(name: "PluginControllerSuniu", targets: ["PluginControllerSuniu"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -116,11 +121,31 @@ let package = Package(
             dependencies: ["ERideDomain"]
         ),
         .target(
+            name: "PluginControllerAUSI",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerBST",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
             name: "PluginControllerFarDriver",
             dependencies: ["ERideDomain"]
         ),
         .target(
             name: "PluginControllerLingbo",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerSPD",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerSuniu",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerYanxin",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -220,12 +245,32 @@ let package = Package(
             dependencies: ["PluginControllerAPT", "ERideDomain"]
         ),
         .testTarget(
+            name: "PluginControllerAUSITests",
+            dependencies: ["PluginControllerAUSI", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerBSTTests",
+            dependencies: ["PluginControllerBST", "ERideDomain"]
+        ),
+        .testTarget(
             name: "PluginControllerFarDriverTests",
             dependencies: ["PluginControllerFarDriver", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginControllerLingboTests",
             dependencies: ["PluginControllerLingbo", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerSPDTests",
+            dependencies: ["PluginControllerSPD", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerSuniuTests",
+            dependencies: ["PluginControllerSuniu", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerYanxinTests",
+            dependencies: ["PluginControllerYanxin", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginVehicleNinebotTests",

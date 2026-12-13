@@ -718,15 +718,22 @@ public struct OpenCANTelemetryState: Equatable, Sendable {
             return rule.extractValue(from: bytes, defaultBigEndian: defaultBigEndian)
         }
 
+        func safeRoundedInt(_ v: Double) -> Int? {
+            guard v.isFinite else { return nil }
+            let rounded = v.rounded()
+            guard rounded >= Double(Int.min / 2), rounded <= Double(Int.max / 2) else { return nil }
+            return Int(rounded)
+        }
+
         if activeMap.ignition.matches(frame: frame),
            let raw = activeMap.ignition.extractRawUnsigned(from: bytes, defaultBigEndian: defaultBigEndian) {
             mainPowerOn = (raw & (activeMap.ignition.ignitionBitMask ?? 0x01)) != 0
             matchedAny = true
         }
-        if let v = eval(activeMap.gear) { controllerGear = Int(v.rounded()); matchedAny = true }
-        if let v = eval(activeMap.vehicleStatus) { vehicleStatusRaw = UInt16(clamping: Int(v.rounded())); matchedAny = true }
+        if let v = eval(activeMap.gear), let iv = safeRoundedInt(v) { controllerGear = iv; matchedAny = true }
+        if let v = eval(activeMap.vehicleStatus), let iv = safeRoundedInt(v) { vehicleStatusRaw = UInt16(clamping: iv); matchedAny = true }
         if let v = eval(activeMap.speedKmh) { speedKmh = v; matchedAny = true }
-        if let v = eval(activeMap.motorRPM) { motorRPM = Int(v.rounded()); matchedAny = true }
+        if let v = eval(activeMap.motorRPM), let iv = safeRoundedInt(v) { motorRPM = iv; matchedAny = true }
         if let v = eval(activeMap.estimatedRangeKm) { estimatedRangeKm = v; matchedAny = true }
 
         var updatedElectrical = false
@@ -741,7 +748,7 @@ public struct OpenCANTelemetryState: Equatable, Sendable {
         if let v = eval(activeMap.motorTempC) { motorTempC = v; matchedAny = true }
         if let v = eval(activeMap.controllerFaultFlags) {
             let rounded = v.rounded()
-            if rounded >= 0 && rounded <= Double(UInt32.max) { controllerFaultFlags = UInt32(rounded); matchedAny = true }
+            if rounded.isFinite && rounded >= 0 && rounded <= Double(UInt32.max) { controllerFaultFlags = UInt32(rounded); matchedAny = true }
         }
 
         var tpms = tirePressure ?? TirePressureReading()

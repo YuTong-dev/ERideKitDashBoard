@@ -251,7 +251,7 @@ final class PluginControllerAPTTests: XCTestCase {
         )
 
         // Two warmup frames (< 3) must NOT emit telemetry or prematurely lock tier,
-        // and extend the active tier timer from 10.5s by binaryTierWindowSeconds (1.30s)
+        // and extend the active tier timer from 10.5s by binaryTierWindowSeconds (1.80s)
         let twoWarmup = driver.ingestNotification(
             data: sampleLegacy + sampleLegacy,
             characteristicUUID: "FFE1",
@@ -260,13 +260,13 @@ final class PluginControllerAPTTests: XCTestCase {
         )
         XCTAssertTrue(twoWarmup.isEmpty)
 
-        // At 11.3s (only 0.8s after warmup at 10.5s), warmup keepalive holds V5
-        let holdV5 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.3))
+        // At 12.0s (1.5s after warmup at 10.5s < 1.80s), warmup keepalive holds V5
+        let holdV5 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.0))
         XCTAssertEqual(holdV5.command, APTProtocol.cmdRealtimeV5)
         XCTAssertEqual(holdV5.suggestedIntervalMs, 100)
 
-        // Past 1.30s of silence after last warmup (10.5 + 1.35 = 11.85s) -> advances to FD4860 (120ms) and resets warmup count
-        let pollSwitch = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.85))
+        // Past 1.80s of silence after last warmup (10.5 + 1.85 = 12.35s) -> advances to FD4860 (120ms) and resets warmup count
+        let pollSwitch = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.35))
         XCTAssertEqual(pollSwitch.command, APTProtocol.cmdRealtimeV6)
         XCTAssertEqual(pollSwitch.suggestedIntervalMs, 120)
 
@@ -276,7 +276,7 @@ final class PluginControllerAPTTests: XCTestCase {
             data: warmupBurst,
             characteristicUUID: "FFE1",
             timestamp: Date(),
-            uptime: 12.0
+            uptime: 12.5
         )
         XCTAssertTrue(warmObs.isEmpty)
 
@@ -285,7 +285,7 @@ final class PluginControllerAPTTests: XCTestCase {
             data: sampleLegacy,
             characteristicUUID: "FFE1",
             timestamp: Date(),
-            uptime: 12.1
+            uptime: 12.6
         )
         XCTAssertEqual(liveObs.count, 1)
         let obs = liveObs[0]
@@ -307,6 +307,15 @@ final class PluginControllerAPTTests: XCTestCase {
         XCTAssertEqual(obs.diagnostics["apt.variant"], APTProtocolVariant.legacyV6.rawValue)
         XCTAssertEqual(obs.diagnostics["apt.brake"], "1")
         XCTAssertEqual(obs.diagnostics["apt.rawRpm"], "-400")
+        let legacySummary = try XCTUnwrap(obs.controllerSummary)
+        XCTAssertEqual(legacySummary.protocolLabel, APTProtocolVariant.legacyV6.displayLabel)
+        XCTAssertEqual(legacySummary.brakeActive, true)
+        XCTAssertNil(legacySummary.throttleDisplayText)
+        XCTAssertEqual(legacySummary.faultSummary, "故障码 0x0010")
+        XCTAssertTrue(legacySummary.hasFault)
+        XCTAssertGreaterThanOrEqual(legacySummary.validFrames ?? 0, 4)
+        XCTAssertEqual(legacySummary.checksumErrors, 0)
+        XCTAssertFalse((legacySummary.rawFrameHex ?? "").isEmpty)
         XCTAssertEqual(driver.detectedProtocolVariant, .legacyV6)
 
         // Once locked, poll stays on FD4860 even far past 1.2s
@@ -384,6 +393,15 @@ final class PluginControllerAPTTests: XCTestCase {
         XCTAssertEqual(obs.diagnostics["apt.variant"], APTProtocolVariant.a8Binary.rawValue)
         XCTAssertEqual(obs.diagnostics["apt.brake"], "1")
         XCTAssertEqual(obs.diagnostics["apt.throttleVolts"], "1.85")
+        let a8Summary = try XCTUnwrap(obs.controllerSummary)
+        XCTAssertEqual(a8Summary.protocolLabel, APTProtocolVariant.a8Binary.displayLabel)
+        XCTAssertEqual(a8Summary.brakeActive, true)
+        XCTAssertEqual(a8Summary.throttleDisplayText, "1.85 V")
+        XCTAssertEqual(a8Summary.faultSummary, "故障码 0x0004")
+        XCTAssertTrue(a8Summary.hasFault)
+        XCTAssertEqual(a8Summary.validFrames, 1)
+        XCTAssertEqual(a8Summary.checksumErrors, 0)
+        XCTAssertFalse((a8Summary.rawFrameHex ?? "").isEmpty)
 
         // Parked 77.0V (0x0302) / 0A / 0RPM tie-break: withholds 2 frames, resolves BE on 3rd
         let parkedBE = APTTestFrameBuilder.buildA8BinaryFrame(
@@ -541,13 +559,19 @@ final class PluginControllerAPTTests: XCTestCase {
     }
 
     func testAutoModeProbesAllVariantsWrapsToA8AndAcceptsLateSplitA8() throws {
-        // 1. Full probe rotation: A8 (120ms init quiet window, 80ms poll, init retry at 0.75s with 120ms quiet window)
-        //    -> V5 (1.45s) -> V6 (2.75s) -> AUSI (4.05s) -> wraps to A8 init (5.35s, 120ms quiet window)
+        // 1. Un-squeezed probe rotation: A8 (2.4s window, init retry at 1.4s with 120ms quiet window)
+        //    -> V5 (1.8s) -> V6 (1.8s) -> AUSI (1.8s) -> wraps to A8 init (7.8s total < 8.3s write-mode flip)
         let driver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .auto), circumferenceMeters: 1.50)
+        XCTAssertEqual(APTControllerDriver.autoA8WindowSeconds, 2.4, accuracy: 0.001)
+        XCTAssertEqual(APTControllerDriver.a8InitRetrySeconds, 1.4, accuracy: 0.001)
+        XCTAssertEqual(APTControllerDriver.binaryTierWindowSeconds, 1.8, accuracy: 0.001)
         XCTAssertEqual(driver.initialHandshakeCommands(), [APTProtocol.a8InitPacket])
         XCTAssertEqual(driver.defaultPollIntervalMs, APTProtocol.a8InitDelayMs)
         XCTAssertTrue(driver.linkProfile.requiresUnfilteredForegroundScan)
-        XCTAssertEqual(driver.linkProfile.silentWriteFlipTimeoutSeconds, 0.65, accuracy: 0.001)
+        XCTAssertEqual(driver.minimumWriteModeProbeSeconds, 8.3, accuracy: 0.001)
+        XCTAssertEqual(driver.extraHandshakeGraceSeconds, 16.6, accuracy: 0.001)
+        XCTAssertTrue(driver.supportsWriteModeAutoFlip)
+        XCTAssertEqual(driver.linkProfile.silentWriteFlipTimeoutSeconds, 8.3, accuracy: 0.001)
 
         let firstPoll = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 10.0))
         XCTAssertEqual(firstPoll.command, APTProtocol.a8RealtimePacket)
@@ -555,35 +579,35 @@ final class PluginControllerAPTTests: XCTestCase {
 
         // Short CSV TX echo containing `24 01` MUST NOT refresh tierStartedUptime or starve init retry / tier rotation
         let csvEcho = Data("A8,02,01,24,01,1B,8C,95\r\n".utf8)
-        XCTAssertTrue(driver.ingestNotification(data: csvEcho, characteristicUUID: "FFE1", timestamp: Date(), uptime: 10.50).isEmpty)
-        let retryInit = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 10.80))
+        XCTAssertTrue(driver.ingestNotification(data: csvEcho, characteristicUUID: "FFE1", timestamp: Date(), uptime: 10.80).isEmpty)
+        let retryInit = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.45))
         XCTAssertEqual(retryInit.command, APTProtocol.a8InitPacket)
         XCTAssertEqual(retryInit.suggestedIntervalMs, APTProtocol.a8InitDelayMs)
-        XCTAssertTrue(driver.ingestNotification(data: csvEcho, characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.20).isEmpty)
-        let postRetryPoll = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.30))
+        XCTAssertTrue(driver.ingestNotification(data: csvEcho, characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.00).isEmpty)
+        let postRetryPoll = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.10))
         XCTAssertEqual(postRetryPoll.command, APTProtocol.a8RealtimePacket)
         XCTAssertEqual(postRetryPoll.suggestedIntervalMs, APTProtocol.a8PollIntervalMs)
 
-        // Past 1.45s (despite repeated CSV echoes!) -> switches to Legacy V5 (FD4855)
-        let v5 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.50))
+        // Past 2.4s (despite repeated CSV echoes!) -> switches to Legacy V5 (FD4855)
+        let v5 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.45))
         XCTAssertEqual(v5.command, APTProtocol.cmdRealtimeV5)
         XCTAssertEqual(v5.suggestedIntervalMs, 100)
 
-        // Past +1.30s -> switches to Legacy V6 (FD4860)
-        let v6 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.85))
+        // Past +1.8s -> switches to Legacy V6 (FD4860)
+        let v6 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 14.30))
         XCTAssertEqual(v6.command, APTProtocol.cmdRealtimeV6)
         XCTAssertEqual(v6.suggestedIntervalMs, 120)
 
-        // Past +1.30s -> switches to APT AUSI (FD4856)
-        let ausi = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 14.20))
+        // Past +1.8s -> switches to APT AUSI (FD4856)
+        let ausi = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 16.15))
         XCTAssertEqual(ausi.command, APTProtocol.cmdRealtimeAusi)
         XCTAssertEqual(ausi.suggestedIntervalMs, 100)
 
-        // Past +1.30s -> wraps back to A8 init with 120ms quiet window (covers write-mode flip recovery!)
-        let wrapA8 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 15.55))
+        // Past +1.8s -> wraps back to A8 init with 120ms quiet window
+        let wrapA8 = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 18.00))
         XCTAssertEqual(wrapA8.command, APTProtocol.a8InitPacket)
         XCTAssertEqual(wrapA8.suggestedIntervalMs, APTProtocol.a8InitDelayMs)
-        let postWrapPoll = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 15.67))
+        let postWrapPoll = try XCTUnwrap(driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 18.12))
         XCTAssertEqual(postWrapPoll.command, APTProtocol.a8RealtimePacket)
         XCTAssertEqual(postWrapPoll.suggestedIntervalMs, APTProtocol.a8PollIntervalMs)
 
@@ -599,9 +623,9 @@ final class PluginControllerAPTTests: XCTestCase {
             motorTempC: 40,
             phasePeakAmps: 8.0
         )
-        XCTAssertTrue(lateDriver.ingestNotification(data: splitA8.prefix(12), characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.4).isEmpty)
-        XCTAssertEqual(lateDriver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.55)?.command, APTProtocol.cmdRealtimeV5)
-        let lateObs = lateDriver.ingestNotification(data: splitA8.dropFirst(12), characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.6)
+        XCTAssertTrue(lateDriver.ingestNotification(data: splitA8.prefix(12), characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.3).isEmpty)
+        XCTAssertEqual(lateDriver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.45)?.command, APTProtocol.cmdRealtimeV5)
+        let lateObs = lateDriver.ingestNotification(data: splitA8.dropFirst(12), characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.5)
         XCTAssertEqual(lateObs.count, 1)
         XCTAssertEqual(lateObs[0].speedKmh ?? 0, 36.0, accuracy: 0.02)
         XCTAssertEqual(lateDriver.detectedProtocolVariant, .a8Binary)
@@ -786,11 +810,27 @@ final class PluginControllerAPTTests: XCTestCase {
         for excludedName in [
             "Ninebot-GT2", "Segway-E300P", "FarDriver-72360", "YuanQuFOC680", "CONTROLDM359",
             "LingBo_72182", "LBMC72182", "SUNIU-72100", "速牛_F120", "HW_72150A",
+            "VITMC-7280", "BLE_VIT_01", "YANXIN-FOC", "雁鑫7280", "BST-72200", "SPD-72100",
             "ANT@BLE24AAUB", "ANT-BMS-16S", "JK-B2A24S", "JBD-SP24", "DALY-BMS", "DL-48V",
+            "XIAOHA-BLE", "LANBAO-BMS", "LUXING-24S", "TIANPOWER-BMS", "YANYANG-BMS",
             "LEDDMX-00-126D", "AirPods Pro", "Apple Watch"
         ] {
             let p = BLEDiscoveredPeripheral(id: boundID, name: excludedName, rssi: -45, advertisedServiceUUIDs: ["FFE0"])
             XCTAssertEqual(driver.matchConfidence(for: p, boundPeripheralID: boundID), 0, "Expected 0 for excluded \(excludedName)")
+        }
+
+        // Standalone AUSI (separate controller family) must NOT match APT unbound, while APT-AUSI MUST match APT!
+        for standaloneAusi in ["AUSI", "AUSI-7280", "AUSI_01", "AUSIBLE"] {
+            let p = BLEDiscoveredPeripheral(id: UUID(), name: standaloneAusi, rssi: -48, advertisedServiceUUIDs: ["FFE0"])
+            XCTAssertEqual(driver.matchConfidence(for: p, boundPeripheralID: nil), 0, "Expected 0 for standalone \(standaloneAusi)")
+            XCTAssertNil(APTControllerDriver.explicitProtocolMode(forDeviceName: standaloneAusi))
+        }
+        for aptAusi in ["APT-AUSI", "APT-AUSI-01", "APT_AUSI", "aptAUSI_01"] {
+            let withSvc = BLEDiscoveredPeripheral(id: UUID(), name: aptAusi, rssi: -48, advertisedServiceUUIDs: ["FFE0"])
+            let withoutSvc = BLEDiscoveredPeripheral(id: UUID(), name: aptAusi, rssi: -48, advertisedServiceUUIDs: [])
+            XCTAssertEqual(driver.matchConfidence(for: withSvc, boundPeripheralID: nil), 90, "Expected 90 for \(aptAusi)")
+            XCTAssertEqual(driver.matchConfidence(for: withoutSvc, boundPeripheralID: nil), 80, "Expected 80 for \(aptAusi)")
+            XCTAssertEqual(APTControllerDriver.explicitProtocolMode(forDeviceName: aptAusi), .ausi)
         }
 
         // Excluded localName -> 0 even when bound
@@ -934,16 +974,16 @@ final class PluginControllerAPTTests: XCTestCase {
             motorTempC: 44
         )
         _ = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 10.0)
-        // Frame 1 arrives at 11.2s (refreshes tierStartedUptime = 11.2s)
-        XCTAssertTrue(driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.2).isEmpty)
-        // At 11.6s (1.6s after 10.0s, but only 0.4s after 11.2s), AUSI must still be polled!
-        let stillAusi = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.6)
+        // Frame 1 arrives at 11.6s (refreshes tierStartedUptime = 11.6s)
+        XCTAssertTrue(driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.6).isEmpty)
+        // At 12.2s (2.2s after 10.0s > 1.8s, but only 0.6s after 11.6s), AUSI must still be polled!
+        let stillAusi = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 12.2)
         XCTAssertEqual(stillAusi?.command, APTProtocol.cmdRealtimeAusi)
 
         // Complete remaining 2 warmup frames + 4th active frame -> locks .ausi
-        XCTAssertTrue(driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.7).isEmpty)
-        XCTAssertTrue(driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 11.9).isEmpty)
-        let lockedObs = driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.1)
+        XCTAssertTrue(driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.3).isEmpty)
+        XCTAssertTrue(driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.5).isEmpty)
+        let lockedObs = driver.ingestNotification(data: dfFrame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 12.7)
         XCTAssertEqual(lockedObs.count, 1)
         XCTAssertEqual(driver.detectedProtocolVariant, .ausi)
 
@@ -952,14 +992,14 @@ final class PluginControllerAPTTests: XCTestCase {
         XCTAssertNil(driver.detectedProtocolVariant)
         XCTAssertNil(driver.lastTelemetry)
 
-        // With no responses after reset, AUSI rotates -> V5 -> V6 -> AUSI (1.30s per tier)
+        // With no responses after reset, AUSI rotates -> V5 -> V6 -> AUSI (1.80s per tier)
         let p0 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 20.0)
         XCTAssertEqual(p0?.command, APTProtocol.cmdRealtimeAusi)
-        let p1 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 21.35)
+        let p1 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 21.85)
         XCTAssertEqual(p1?.command, APTProtocol.cmdRealtimeV5)
-        let p2 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 22.70)
+        let p2 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 23.70)
         XCTAssertEqual(p2?.command, APTProtocol.cmdRealtimeV6)
-        let p3 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 24.05)
+        let p3 = driver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 25.55)
         XCTAssertEqual(p3?.command, APTProtocol.cmdRealtimeAusi)
     }
 
@@ -1264,5 +1304,433 @@ final class PluginControllerAPTTests: XCTestCase {
                 driver.resetSession()
             }
         }
+    }
+
+    func testFoundationGraceProbeWindowsWriteModeFlipAndPacedHandshakeFrames() {
+        // 1. Per-mode extraHandshakeGraceSeconds, minimumWriteModeProbeSeconds, supportsWriteModeAutoFlip,
+        //    and silentWriteFlipTimeoutSeconds (always after one full probe pass in that mode)
+        let autoDriver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .auto))
+        let a8Driver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .a8))
+        let legacyDriver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .legacy))
+        let ausiDriver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .ausi))
+
+        let expectedAutoProbe = APTControllerDriver.autoA8WindowSeconds
+            + (3.0 * APTControllerDriver.binaryTierWindowSeconds)
+            + 0.5
+        XCTAssertEqual(autoDriver.minimumWriteModeProbeSeconds, expectedAutoProbe, accuracy: 0.001)
+        XCTAssertEqual(autoDriver.extraHandshakeGraceSeconds, 2.0 * expectedAutoProbe, accuracy: 0.001)
+        XCTAssertTrue(autoDriver.supportsWriteModeAutoFlip)
+        XCTAssertGreaterThanOrEqual(autoDriver.linkProfile.silentWriteFlipTimeoutSeconds, autoDriver.minimumWriteModeProbeSeconds)
+
+        XCTAssertEqual(a8Driver.minimumWriteModeProbeSeconds, 0, accuracy: 0.001)
+        XCTAssertEqual(a8Driver.extraHandshakeGraceSeconds, 2.5, accuracy: 0.001)
+        XCTAssertTrue(a8Driver.supportsWriteModeAutoFlip)
+        XCTAssertGreaterThan(a8Driver.linkProfile.silentWriteFlipTimeoutSeconds, APTControllerDriver.autoA8WindowSeconds)
+
+        XCTAssertEqual(legacyDriver.minimumWriteModeProbeSeconds, 0, accuracy: 0.001)
+        XCTAssertEqual(legacyDriver.extraHandshakeGraceSeconds, 3.5, accuracy: 0.001)
+        XCTAssertTrue(legacyDriver.supportsWriteModeAutoFlip)
+        XCTAssertGreaterThan(legacyDriver.linkProfile.silentWriteFlipTimeoutSeconds, 2.0 * APTControllerDriver.binaryTierWindowSeconds)
+
+        XCTAssertEqual(ausiDriver.minimumWriteModeProbeSeconds, 0, accuracy: 0.001)
+        XCTAssertEqual(ausiDriver.extraHandshakeGraceSeconds, 4.5, accuracy: 0.001)
+        XCTAssertTrue(ausiDriver.supportsWriteModeAutoFlip)
+        XCTAssertGreaterThan(ausiDriver.linkProfile.silentWriteFlipTimeoutSeconds, 3.0 * APTControllerDriver.binaryTierWindowSeconds)
+
+        // 2. Paced initialHandshakeFrames()
+        let expectedA8Burst = [
+            ControllerOutboundFrame(data: APTProtocol.a8InitPacket, delayAfterMs: APTProtocol.a8InitDelayMs),
+            ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)
+        ]
+        XCTAssertEqual(autoDriver.initialHandshakeFrames(), expectedA8Burst)
+        XCTAssertEqual(a8Driver.initialHandshakeFrames(), expectedA8Burst)
+        XCTAssertEqual(legacyDriver.initialHandshakeFrames(), [
+            ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)
+        ])
+        XCTAssertEqual(ausiDriver.initialHandshakeFrames(), [
+            ControllerOutboundFrame(data: APTProtocol.cmdRealtimeAusi, delayAfterMs: 0)
+        ])
+
+        // 3. nextPollPlan emits diagnostic messages on A8 init retry, tier rotation, and wrap-around
+        let plan0 = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 10.0,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 10.0
+        )
+        XCTAssertEqual(plan0.frames, [ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)])
+        XCTAssertEqual(plan0.nextPollIntervalMs, APTProtocol.a8PollIntervalMs)
+        XCTAssertNil(plan0.diagnosticMessage)
+
+        let retryPlan = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 11.45,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 11.35
+        )
+        XCTAssertEqual(retryPlan.frames, expectedA8Burst)
+        XCTAssertEqual(retryPlan.nextPollIntervalMs, APTProtocol.a8PollIntervalMs)
+        XCTAssertNotNil(retryPlan.diagnosticMessage)
+
+        let toV5Plan = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 12.45,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 12.35
+        )
+        XCTAssertEqual(toV5Plan.frames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)])
+        XCTAssertEqual(toV5Plan.nextPollIntervalMs, APTProtocol.legacyV5PollIntervalMs)
+        XCTAssertNotNil(toV5Plan.diagnosticMessage)
+
+        let toV6Plan = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 14.30,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 14.20
+        )
+        XCTAssertEqual(toV6Plan.frames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV6, delayAfterMs: 0)])
+        XCTAssertEqual(toV6Plan.nextPollIntervalMs, APTProtocol.legacyV6PollIntervalMs)
+        XCTAssertNotNil(toV6Plan.diagnosticMessage)
+
+        let toAusiPlan = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 16.15,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 16.05
+        )
+        XCTAssertEqual(toAusiPlan.frames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeAusi, delayAfterMs: 0)])
+        XCTAssertEqual(toAusiPlan.nextPollIntervalMs, APTProtocol.ausiPollIntervalMs)
+        XCTAssertNotNil(toAusiPlan.diagnosticMessage)
+
+        // 4. onWriteModeFlipped resets .auto cleanly back to A8 first, refreshes tierStartedUptime & a8InitRetried
+        let flippedAutoFrames = autoDriver.onWriteModeFlipped(uptime: 18.30)
+        XCTAssertEqual(flippedAutoFrames, expectedA8Burst)
+
+        // Immediately after flip (0.2s elapsed): normal A8 realtime poll (not rotated to V5 and not retried yet)
+        let afterFlipPoll = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 18.50,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 18.42
+        )
+        XCTAssertEqual(afterFlipPoll.frames, [ControllerOutboundFrame(data: APTProtocol.a8RealtimePacket, delayAfterMs: 0)])
+        XCTAssertNil(afterFlipPoll.diagnosticMessage)
+
+        // At +1.45s after flip (19.75s): A8 init retry triggers again cleanly in the new write mode
+        let afterFlipRetry = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 19.75,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 19.65
+        )
+        XCTAssertEqual(afterFlipRetry.frames, expectedA8Burst)
+        XCTAssertNotNil(afterFlipRetry.diagnosticMessage)
+
+        // At +2.45s after flip (20.75s): rotates to V5 in the new write mode, then V6 -> AUSI -> wraps back to A8 with diagnostic
+        let afterFlipV5 = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 20.75,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 20.65
+        )
+        XCTAssertEqual(afterFlipV5.frames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)])
+        XCTAssertNotNil(afterFlipV5.diagnosticMessage)
+
+        let afterFlipV6 = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 22.60,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 22.50
+        )
+        XCTAssertEqual(afterFlipV6.frames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV6, delayAfterMs: 0)])
+        XCTAssertNotNil(afterFlipV6.diagnosticMessage)
+
+        let afterFlipAusi = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 24.45,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 24.35
+        )
+        XCTAssertEqual(afterFlipAusi.frames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeAusi, delayAfterMs: 0)])
+        XCTAssertNotNil(afterFlipAusi.diagnosticMessage)
+
+        let afterFlipWrap = autoDriver.nextPollPlan(
+            speedKmh: nil,
+            powerWatts: nil,
+            nowUptime: 26.30,
+            connectedAtUptime: 10.0,
+            lastRealtimeUptime: nil,
+            lastWriteUptime: 26.20
+        )
+        XCTAssertEqual(afterFlipWrap.frames, expectedA8Burst)
+        XCTAssertEqual(afterFlipWrap.nextPollIntervalMs, APTProtocol.a8PollIntervalMs)
+        XCTAssertNotNil(afterFlipWrap.diagnosticMessage)
+
+        // Legacy mode onWriteModeFlipped resets from V6 back to V5
+        _ = legacyDriver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 10.0)
+        XCTAssertEqual(legacyDriver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.85)?.command, APTProtocol.cmdRealtimeV6)
+        let flippedLegacyFrames = legacyDriver.onWriteModeFlipped(uptime: 14.0)
+        XCTAssertEqual(flippedLegacyFrames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeV5, delayAfterMs: 0)])
+
+        // AUSI mode onWriteModeFlipped resets from V5 back to AUSI
+        _ = ausiDriver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 10.0)
+        XCTAssertEqual(ausiDriver.pollCommand(speedKmh: nil, powerWatts: nil, nowUptime: 11.85)?.command, APTProtocol.cmdRealtimeV5)
+        let flippedAusiFrames = ausiDriver.onWriteModeFlipped(uptime: 15.0)
+        XCTAssertEqual(flippedAusiFrames, [ControllerOutboundFrame(data: APTProtocol.cmdRealtimeAusi, delayAfterMs: 0)])
+    }
+
+    func testMultiChannelGATTProfileRandomMACAndFallbackNotifyAcceptance() {
+        let autoDriver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .auto, characteristicPreset: .auto))
+        let profile = autoDriver.linkProfile
+        XCTAssertTrue(profile.usesRandomAddressPerBoot)
+        XCTAssertTrue(profile.allowGenericEndpointFallback)
+        XCTAssertFalse(profile.additionalChannels.isEmpty)
+
+        // Verify exact service priority order across additionalChannels:
+        // FFE0 -> FF00 -> FFF0 -> FE400001 -> FF01 -> FFE5
+        var seenServiceOrder: [String] = []
+        for channel in profile.additionalChannels {
+            XCTAssertFalse(channel.serviceUUID.isEmpty)
+            XCTAssertFalse(channel.writeCharacteristicUUID.isEmpty)
+            XCTAssertFalse(channel.notifyCharacteristicUUID.isEmpty)
+            if seenServiceOrder.last != channel.serviceUUID {
+                seenServiceOrder.append(channel.serviceUUID)
+            }
+        }
+        XCTAssertEqual(seenServiceOrder, [
+            APTProtocol.ffe0ServiceUUIDString,
+            APTProtocol.ff00ServiceUUIDString,
+            APTProtocol.fff0ServiceUUIDString,
+            APTProtocol.fe40ServiceUUIDString,
+            APTProtocol.ff01ServiceUUIDString,
+            APTProtocol.ffe5ServiceUUIDString
+        ])
+
+        // Verify explicit presets keep empty additionalChannels and usesRandomAddressPerBoot == true
+        for preset in APTCharacteristicPreset.allCases where preset != .auto {
+            let presetDriver = APTControllerDriver(config: APTVehicleConfig(characteristicPreset: preset))
+            XCTAssertTrue(presetDriver.linkProfile.additionalChannels.isEmpty, "Expected empty additionalChannels for \(preset)")
+            XCTAssertTrue(presetDriver.linkProfile.usesRandomAddressPerBoot, "Expected usesRandomAddressPerBoot for \(preset)")
+        }
+
+        // Verify fallback channel notify UUID (e.g. FFE4 on FFE5 service) is accepted in .auto preset
+        let a8Frame = APTTestFrameBuilder.buildA8BinaryFrame(
+            prefixBytes: [0x24, 0x01, 0x1B],
+            voltageVolts: 72.8,
+            busCurrentAmps: 14.0,
+            rpm: 360,
+            mosTempC: 37,
+            motorTempC: 46,
+            phasePeakAmps: 30.0
+        )
+        let ffe4Obs = autoDriver.ingestNotification(data: a8Frame, characteristicUUID: "FFE4", timestamp: Date(), uptime: 3.0)
+        XCTAssertEqual(ffe4Obs.count, 1)
+        XCTAssertEqual(autoDriver.lockedNotifyCharacteristicUUID, APTProtocol.ffe4CharacteristicUUIDString)
+    }
+
+    func testCapabilitiesCalibrationSpecLiveRecomputeAndSessionReconnect() throws {
+        let driver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .a8))
+
+        // 1. Capabilities contract
+        let caps = driver.capabilities
+        XCTAssertFalse(caps.supportsAutoParamSync)
+        XCTAssertFalse(caps.usesPolePairsForSpeed)
+        XCTAssertTrue(caps.usesWheelGeometryForSpeed)
+        XCTAssertTrue(caps.supportsSpeedCalibrationFactor)
+        XCTAssertEqual(caps.passwordPolicy, .none)
+        XCTAssertTrue(caps.usesRandomAddressPerBoot)
+        XCTAssertFalse(caps.supportsAdaptivePolling)
+        XCTAssertTrue(caps.supportsProtocolModeSelection)
+
+        // 2. recomputeDerivedObservationIfPossible returns nil before any telemetry arrives
+        XCTAssertNil(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 1.0))
+
+        // 3. configure(profile:secret:) reads CalibrationSpec circumference, gearRatio, speedCalibrationFactor
+        var baseProfile = VehicleProfile(name: "APT Cal", controllerPluginID: APTControllerDriver.pluginID)
+        baseProfile.pluginConfigs[APTControllerDriver.pluginID] = APTVehicleConfig(protocolMode: .a8).encodedData()
+        baseProfile.calibration.circumferenceMeters = 1.50
+        baseProfile.calibration.gearRatio = 2.0
+        baseProfile.calibration.speedCalibrationFactor = 1.10
+        driver.configure(profile: baseProfile, secret: nil)
+
+        let a8Frame = APTTestFrameBuilder.buildA8BinaryFrame(
+            prefixBytes: [0x24, 0x01, 0x1B],
+            voltageVolts: 72.0,
+            busCurrentAmps: 18.0,
+            rpm: 500,
+            mosTempC: 36,
+            motorTempC: 48,
+            phasePeakAmps: 40.0,
+            throttleVolts: 2.10,
+            gear: 2
+        )
+        let liveObs = driver.ingestNotification(data: a8Frame, characteristicUUID: "FFE1", timestamp: Date(), uptime: 5.0)
+        XCTAssertEqual(liveObs.count, 1)
+        // wheelRpm = 500 / 2.0 = 250; kmh = 250 * 1.50 * 0.06 * 1.10 = 24.75
+        XCTAssertEqual(liveObs[0].speedKmh ?? 0, 24.75, accuracy: 0.02)
+
+        // 4. Live calibration edits MUST NOT request reconnect and MUST recompute without compounding
+        var sliderProfile1 = baseProfile
+        sliderProfile1.calibration.speedCalibrationFactor = 1.20
+        XCTAssertFalse(driver.requiresSessionReconnect(from: baseProfile, oldSecret: nil, to: sliderProfile1, newSecret: nil))
+        driver.configure(profile: sliderProfile1, secret: nil)
+        let recomputed1 = try XCTUnwrap(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 6.0))
+        // 250 * 1.50 * 0.06 * 1.20 = 27.00 (not 24.75 * 1.20!)
+        XCTAssertEqual(recomputed1.speedKmh ?? 0, 27.0, accuracy: 0.02)
+        XCTAssertEqual(recomputed1.observedUptime, 6.0, accuracy: 0.001)
+        XCTAssertEqual(recomputed1.controllerSummary?.protocolLabel, APTProtocolVariant.a8Binary.displayLabel)
+
+        var sliderProfile2 = sliderProfile1
+        sliderProfile2.calibration.circumferenceMeters = 1.60
+        sliderProfile2.calibration.gearRatio = 1.0
+        sliderProfile2.calibration.speedCalibrationFactor = 1.0
+        XCTAssertFalse(driver.requiresSessionReconnect(from: sliderProfile1, oldSecret: nil, to: sliderProfile2, newSecret: nil))
+        driver.configure(profile: sliderProfile2, secret: nil)
+        let recomputed2 = try XCTUnwrap(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 7.0))
+        // 500 * 1.60 * 0.06 * 1.0 = 48.00
+        XCTAssertEqual(recomputed2.speedKmh ?? 0, 48.0, accuracy: 0.02)
+
+        // 5. Explicit APTVehicleConfig gearRatio / speedCalibrationFactor override respected when CalibrationSpec is default
+        var legacyOverrideProfile = VehicleProfile(name: "APT Legacy Config", controllerPluginID: APTControllerDriver.pluginID)
+        legacyOverrideProfile.calibration.circumferenceMeters = 1.50
+        legacyOverrideProfile.pluginConfigs[APTControllerDriver.pluginID] = APTVehicleConfig(
+            protocolMode: .a8,
+            gearRatio: 2.5,
+            speedCalibrationFactor: 0.90
+        ).encodedData()
+        driver.configure(profile: legacyOverrideProfile, secret: nil)
+        let recomputedOverride = try XCTUnwrap(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 8.0))
+        // (500 / 2.5) * 1.50 * 0.06 * 0.90 = 16.20
+        XCTAssertEqual(recomputedOverride.speedKmh ?? 0, 16.20, accuracy: 0.02)
+
+        // 6. requiresSessionReconnect returns true on protocolMode or characteristicPreset changes
+        var modeChangedProfile = baseProfile
+        modeChangedProfile.pluginConfigs[APTControllerDriver.pluginID] = APTVehicleConfig(protocolMode: .legacy).encodedData()
+        XCTAssertTrue(driver.requiresSessionReconnect(from: baseProfile, oldSecret: nil, to: modeChangedProfile, newSecret: nil))
+
+        var presetChangedProfile = baseProfile
+        presetChangedProfile.pluginConfigs[APTControllerDriver.pluginID] = APTVehicleConfig(
+            protocolMode: .a8,
+            characteristicPreset: .ffe0SplitFFE2
+        ).encodedData()
+        XCTAssertTrue(driver.requiresSessionReconnect(from: baseProfile, oldSecret: nil, to: presetChangedProfile, newSecret: nil))
+
+        // 7. resetSession clears cached telemetry so disconnected readings are never resurrected
+        driver.resetSession()
+        XCTAssertNil(driver.recomputeDerivedObservationIfPossible(timestamp: Date(), uptime: 9.0))
+    }
+
+    func testControllerTelemetrySummaryAndChecksumErrorTracking() throws {
+        // 1. Binary A8: corrupted checksum frame followed by valid frame increments checksumErrors
+        let binDriver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .a8), circumferenceMeters: 1.42)
+        let validA8 = APTTestFrameBuilder.buildA8BinaryFrame(
+            prefixBytes: [0x24, 0x01, 0x1B],
+            voltageVolts: 74.0,
+            busCurrentAmps: 15.0,
+            rpm: 320,
+            mosTempC: 36,
+            motorTempC: 45,
+            phasePeakAmps: 38.0,
+            throttleVolts: 2.10,
+            gear: 2,
+            statusBits: 0,
+            faultBits: 0
+        )
+        var badA8Bytes = [UInt8](validA8)
+        badA8Bytes[badA8Bytes.count - 1] ^= 0xFF
+        let badA8 = Data(badA8Bytes)
+
+        let obsList = binDriver.ingestNotification(
+            data: badA8 + validA8,
+            characteristicUUID: "FFE1",
+            timestamp: Date(),
+            uptime: 2.0
+        )
+        XCTAssertEqual(obsList.count, 1)
+        let okSummary = try XCTUnwrap(obsList[0].controllerSummary)
+        XCTAssertEqual(okSummary.protocolLabel, APTProtocolVariant.a8Binary.displayLabel)
+        XCTAssertEqual(okSummary.brakeActive, false)
+        XCTAssertEqual(okSummary.throttleDisplayText, "2.10 V")
+        XCTAssertNil(okSummary.faultSummary)
+        XCTAssertFalse(okSummary.hasFault)
+        XCTAssertEqual(okSummary.validFrames, 1)
+        XCTAssertGreaterThanOrEqual(okSummary.checksumErrors ?? 0, 1)
+        XCTAssertEqual(binDriver.checksumErrorCount, okSummary.checksumErrors)
+        XCTAssertFalse((okSummary.rawFrameHex ?? "").isEmpty)
+
+        // Faulted follow-up frame updates faultSummary & brakeActive
+        let faultedA8 = APTTestFrameBuilder.buildA8BinaryFrame(
+            prefixBytes: [0x24, 0x01, 0x1B],
+            voltageVolts: 73.5,
+            busCurrentAmps: 0.0,
+            rpm: 0,
+            mosTempC: 40,
+            motorTempC: 50,
+            phasePeakAmps: 0.0,
+            throttleVolts: 0.80,
+            gear: 1,
+            statusBits: (1 << 4),
+            faultBits: 0x0025
+        )
+        let faultObs = binDriver.ingestNotification(
+            data: faultedA8,
+            characteristicUUID: "FFE1",
+            timestamp: Date(),
+            uptime: 2.1
+        )
+        XCTAssertEqual(faultObs.count, 1)
+        let faultSummary = try XCTUnwrap(faultObs[0].controllerSummary)
+        XCTAssertEqual(faultSummary.brakeActive, true)
+        XCTAssertEqual(faultSummary.throttleDisplayText, "0.80 V")
+        XCTAssertEqual(faultSummary.faultSummary, "故障码 0x0025")
+        XCTAssertTrue(faultSummary.hasFault)
+        XCTAssertEqual(faultSummary.validFrames, 2)
+
+        // 2. CSV A8: bad checksum CSV line followed by valid CSV line records checksum error & CSV label
+        let csvDriver = APTControllerDriver(config: APTVehicleConfig(protocolMode: .a8), circumferenceMeters: 1.42)
+        let validCSV = APTTestFrameBuilder.buildA8CSVFrame(
+            prefixBytes: [0x24, 0x01],
+            voltageVolts: 72.0,
+            busCurrentAmps: 12.0,
+            rpm: 260,
+            mosTempC: 35,
+            motorTempC: 44,
+            phasePeakAmps: 28.0,
+            throttleVolts: 1.65,
+            appendNewline: true
+        )
+        let badCSV = Data("A8,24,01,02,D0,00,78,01,04,5A,63,01,18,00,A5,00,00\r\n".utf8)
+        let csvObs = csvDriver.ingestNotification(
+            data: badCSV + validCSV,
+            characteristicUUID: "FF01",
+            timestamp: Date(),
+            uptime: 3.0
+        )
+        XCTAssertEqual(csvObs.count, 1)
+        let csvSummary = try XCTUnwrap(csvObs[0].controllerSummary)
+        XCTAssertEqual(csvSummary.protocolLabel, APTProtocolVariant.a8CSV.displayLabel)
+        XCTAssertEqual(csvSummary.throttleDisplayText, "1.65 V")
+        XCTAssertEqual(csvSummary.validFrames, 1)
+        XCTAssertGreaterThanOrEqual(csvSummary.checksumErrors ?? 0, 1)
     }
 }

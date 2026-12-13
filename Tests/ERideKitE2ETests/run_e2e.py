@@ -53,8 +53,13 @@ EXPECTED_LIBS = [
     "PluginBatteryXiaohaBLE",
     "PluginBatteryYanyangBMS",
     "PluginControllerAPT",
+    "PluginControllerAUSI",
+    "PluginControllerBST",
     "PluginControllerFarDriver",
     "PluginControllerLingbo",
+    "PluginControllerSPD",
+    "PluginControllerSuniu",
+    "PluginControllerYanxin",
     "PluginVehicleNinebot",
     "PluginVehicleM365",
     "PluginVehicleOpenCAN",
@@ -82,8 +87,13 @@ EXPECTED_TEST_TARGETS = [
     "PluginBatteryXiaohaBLETests",
     "PluginBatteryYanyangBMSTests",
     "PluginControllerAPTTests",
+    "PluginControllerAUSITests",
+    "PluginControllerBSTTests",
     "PluginControllerFarDriverTests",
     "PluginControllerLingboTests",
+    "PluginControllerSPDTests",
+    "PluginControllerSuniuTests",
+    "PluginControllerYanxinTests",
     "PluginVehicleNinebotTests",
     "PluginVehicleM365Tests",
     "PluginVehicleOpenCANTests",
@@ -1532,12 +1542,29 @@ def validate_feature_matrix(matrix: Dict[str, Any]) -> List[str]:
 # Channel A: Infra & Compliance Checks (F1-F5, F34-F38)
 # ---------------------------------------------------------------------------
 
-def run_cmd(cmd: Sequence[str], cwd: pathlib.Path) -> Tuple[int, str]:
+def run_cmd(
+    cmd: Sequence[str],
+    cwd: pathlib.Path,
+    *,
+    env: Optional[Dict[str, str]] = None,
+    merge_stderr: bool = False,
+) -> Tuple[int, str]:
+    if merge_stderr:
+        proc = subprocess.run(
+            list(cmd),
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+        return proc.returncode, (proc.stdout or "").strip()
     proc = subprocess.run(
         list(cmd),
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        env=env,
     )
     combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
     return proc.returncode, combined.strip()
@@ -1626,8 +1653,13 @@ def check_f1_swiftpm_topology(repo_root: pathlib.Path) -> CheckResult:
         "PluginBatteryXiaohaBLE": ["ERideDomain"],
         "PluginBatteryYanyangBMS": ["ERideDomain"],
         "PluginControllerAPT": ["ERideDomain"],
+        "PluginControllerAUSI": ["ERideDomain"],
+        "PluginControllerBST": ["ERideDomain"],
         "PluginControllerFarDriver": ["ERideDomain"],
         "PluginControllerLingbo": ["ERideDomain"],
+        "PluginControllerSPD": ["ERideDomain"],
+        "PluginControllerSuniu": ["ERideDomain"],
+        "PluginControllerYanxin": ["ERideDomain"],
         "PluginVehicleNinebot": ["ERideDomain"],
         "PluginVehicleM365": ["ERideDomain"],
         "PluginVehicleOpenCAN": ["ERideDomain"],
@@ -2111,6 +2143,7 @@ def check_f34_to_f38_app_shell(repo_root: pathlib.Path) -> CheckResult:
         "UI/Garage/DataSourceWaterfallView.swift",
         "UI/Garage/AdvancedRoutingSheetView.swift",
         "UI/Garage/BatterySlotSheetView.swift",
+        "UI/Garage/ControllerSlotSheetView.swift",
         "UI/PluginSheets/NinebotVehicleSheetView.swift",
         "UI/PluginSheets/LingboControllerSheetView.swift",
         "UI/PluginSheets/NinebotDisplaySheetView.swift",
@@ -2222,6 +2255,11 @@ def check_t2_a1_tool_negative_gates(repo_root: pathlib.Path) -> CheckResult:
         "PluginDisplayOpenCast",
         "PluginControllerFarDriver",
         "PluginControllerAPT",
+        "PluginControllerSPD",
+        "PluginControllerYanxin",
+        "PluginControllerSuniu",
+        "PluginControllerAUSI",
+        "PluginControllerBST",
         "PluginBatteryJKBMS",
         "PluginBatteryANTBMS",
         "PluginBatteryDalyBMS",
@@ -2511,6 +2549,7 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
     builder_path = app_dir / "UI" / "Garage" / "VehicleBuilderSheetView.swift"
     garage_view_path = app_dir / "UI" / "Garage" / "GarageView.swift"
     battery_sheet_path = app_dir / "UI" / "Garage" / "BatterySlotSheetView.swift"
+    controller_sheet_path = app_dir / "UI" / "Garage" / "ControllerSlotSheetView.swift"
 
     for p in (
         slot_bindings_path,
@@ -2521,6 +2560,7 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
         builder_path,
         garage_view_path,
         battery_sheet_path,
+        controller_sheet_path,
     ):
         if not p.is_file():
             violations.append(f"Missing Phase 2A host file: {p.relative_to(repo_root)}")
@@ -2559,6 +2599,12 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
                 "OpenCastDisplayPlugin.settingsDescriptor",
                 "LingboControllerDriver.settingsDescriptor",
                 "FarDriverControllerDriver.settingsDescriptor",
+                "APTControllerDriver.settingsDescriptor",
+                "SPDControllerDriver.settingsDescriptor",
+                "YanxinControllerDriver.settingsDescriptor",
+                "SuniuControllerDriver.settingsDescriptor",
+                "AUSIControllerDriver.settingsDescriptor",
+                "BSTControllerDriver.settingsDescriptor",
                 "JKBMSDriver.settingsDescriptor",
                 "ANTBMSDriver.settingsDescriptor",
                 "DalyBMSDriver.settingsDescriptor",
@@ -2593,10 +2639,23 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
             violations.append("PluginRegistry.swift makeDisplayOutput(for:) missing 'default: return nil' fallback")
 
         ctrl_block = _extract_balanced_brace_block(reg_txt, r"static\s+func\s+makeControllerDriver\s*\(")
-        if not ctrl_block or "FarDriverControllerDriver.pluginID" not in ctrl_block:
-            violations.append("PluginRegistry.swift makeControllerDriver(for:) missing FarDriver case")
-        elif not re.search(r"\bdefault\s*:\s*return\s+nil\b", ctrl_block):
-            violations.append("PluginRegistry.swift makeControllerDriver(for:) missing 'default: return nil' fallback")
+        if not ctrl_block:
+            violations.append("PluginRegistry.swift missing makeControllerDriver(for:)")
+        else:
+            for sym in (
+                "LingboControllerDriver.pluginID",
+                "FarDriverControllerDriver.pluginID",
+                "APTControllerDriver.pluginID",
+                "SPDControllerDriver.pluginID",
+                "YanxinControllerDriver.pluginID",
+                "SuniuControllerDriver.pluginID",
+                "AUSIControllerDriver.pluginID",
+                "BSTControllerDriver.pluginID",
+            ):
+                if sym not in ctrl_block:
+                    violations.append(f"PluginRegistry.swift makeControllerDriver(for:) missing '{sym}'")
+            if not re.search(r"\bdefault\s*:\s*return\s+nil\b", ctrl_block):
+                violations.append("PluginRegistry.swift makeControllerDriver(for:) missing 'default: return nil' fallback")
 
         bat_block = _extract_balanced_brace_block(reg_txt, r"static\s+func\s+makeBatteryDriver\s*\(")
         if not bat_block:
@@ -2645,9 +2704,23 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
         else:
             if "logger.log" not in auto_param_block:
                 violations.append("AppContainer.swift onAutoParamsDiscovered must log discovered parameters")
-            for forbidden_mut in ("saveProfile", "updateActiveVehicleCircumference", ".calibration"):
+            for forbidden_mut in ("saveProfile", "updateActiveVehicleCircumference"):
                 if forbidden_mut in auto_param_block:
-                    violations.append(f"AppContainer.swift onAutoParamsDiscovered must stay logging-only (found '{forbidden_mut}')")
+                    violations.append(
+                        f"AppContainer.swift onAutoParamsDiscovered must not perform unguarded mutation ('{forbidden_mut}')"
+                    )
+            uses_helper = "applyDiscoveredAutoParams(" in auto_param_block
+            uses_guarded_inline = "applyingAutoParams(" in auto_param_block
+            if not (uses_helper or uses_guarded_inline):
+                violations.append(
+                    "AppContainer.swift onAutoParamsDiscovered must route through guarded applyingAutoParams closed loop"
+                )
+            elif uses_helper:
+                apply_block = _extract_balanced_brace_block(ac_txt, r"func\s+applyDiscoveredAutoParams\s*\(")
+                if not apply_block or "applyingAutoParams(" not in apply_block:
+                    violations.append(
+                        "AppContainer.swift applyDiscoveredAutoParams must guard calibration updates with applyingAutoParams("
+                    )
 
     # 4. GarageViewModel.swift
     if garage_vm_path.is_file():
@@ -2684,6 +2757,8 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
             violations.append("GarageView.swift missing telemetryVM.displayStats.portConflictDetected indicator")
         if ".bleScanner(slot: .batteryBMS)" not in gv_txt or "slotKind: .batteryAndRange" not in gv_txt:
             violations.append("GarageView.swift missing Slot 4 BMS scan/bind or BMS config action")
+        if "ControllerSlotSheetView(" not in gv_txt or ".motorController" not in gv_txt:
+            violations.append("GarageView.swift must route all .motorController plugins to ControllerSlotSheetView")
 
     if battery_sheet_path.is_file():
         bs_txt = strip_swift_comments(battery_sheet_path.read_text(encoding="utf-8", errors="replace"), strip_strings=False)
@@ -2826,31 +2901,154 @@ def swift_features_for_tier(tier: str, matrix: Optional[Dict[str, Any]] = None) 
     return sorted(feats, key=lambda x: int(x[1:]))
 
 
+SWIFT_CRASH_OR_FATAL_RE = re.compile(
+    r"Exited with unexpected signal"
+    r"|Fatal error:|Precondition failed:|Assertion failed:"
+    r"|SWIFT TASK CONTINUATION MISUSE|Simultaneous accesses to"
+    r"|Thread \d+ Crashed"
+    r"|\*\*\* Terminating app due to uncaught exception|libc\+\+abi:"
+    r"|BUG IN CLIENT OF LIBDISPATCH|malloc: \*\*\*"
+    r"|EXC_BREAKPOINT|EXC_BAD_ACCESS|EXC_CRASH"
+    r"|\b(?:SIGTRAP|SIGABRT|SIGSEGV|SIGBUS|SIGILL)\b"
+)
+
 SWIFT_FAILURE_LINE_PATTERNS = [
     re.compile(r"Test Case .* failed"),
     re.compile(r"Test Suite .* failed"),
-    re.compile(r":\s*error:\s*"),
+    re.compile(r"(?:^|:\s*)error:\s*"),
     re.compile(r"Executed \d+ tests?, with [1-9]\d* failure"),
     re.compile(r"✘ Test "),
+    SWIFT_CRASH_OR_FATAL_RE,
 ]
 
+SWIFT_TEST_CASE_STARTED_RE = re.compile(r"Test Case '([^']+)' started\.")
+SWIFT_TEST_CASE_FINISHED_RE = re.compile(r"Test Case '([^']+)' (?:passed|failed|skipped)")
+SWIFT_TEST_ACTIVITY_RE = re.compile(r"Test (?:Case|Suite) '")
 
-def extract_swift_test_failure_details(out: str, tail_chars: int = 1200, max_lines: int = 50) -> str:
+
+def summarize_macos_ips_crash_report(raw_text: str, max_frames: int = 30) -> str:
+    """Summarizes a macOS .ips (JSON) or legacy .crash report without truncating faulting thread stacks."""
+    decoder = json.JSONDecoder()
+    docs: List[Dict[str, Any]] = []
+    idx = 0
+    length = len(raw_text)
+    while idx < length:
+        while idx < length and raw_text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw_text, idx)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, dict):
+            docs.append(obj)
+        idx = end
+
+    payload: Optional[Dict[str, Any]] = None
+    for doc in docs:
+        if any(k in doc for k in ("threads", "exception", "termination", "faultingThread", "asi")):
+            payload = doc
+            break
+
+    if payload is None:
+        lines = raw_text.splitlines()
+        return "\n".join(lines[:120])
+
+    out_lines: List[str] = []
+    proc_name = payload.get("procName") or (docs[0].get("app_name") if docs else None) or "unknown"
+    out_lines.append(f"Process: {proc_name}")
+    if payload.get("exception"):
+        out_lines.append(f"Exception: {json.dumps(payload['exception'], ensure_ascii=False)}")
+    if payload.get("termination"):
+        out_lines.append(f"Termination: {json.dumps(payload['termination'], ensure_ascii=False)}")
+    if payload.get("asi"):
+        out_lines.append(f"ASI: {json.dumps(payload['asi'], ensure_ascii=False)}")
+
+    used_images = payload.get("usedImages") if isinstance(payload.get("usedImages"), list) else []
+    threads = payload.get("threads") if isinstance(payload.get("threads"), list) else []
+    fault_idx = payload.get("faultingThread")
+    if not isinstance(fault_idx, int) or fault_idx < 0 or fault_idx >= len(threads):
+        fault_idx = next((i for i, t in enumerate(threads) if isinstance(t, dict) and t.get("triggered")), None)
+
+    def format_frame(frame_idx: int, frame: Any) -> str:
+        if not isinstance(frame, dict):
+            return f"  #{frame_idx}: {frame}"
+        img_name = ""
+        img_idx = frame.get("imageIndex")
+        if isinstance(img_idx, int) and 0 <= img_idx < len(used_images):
+            img_entry = used_images[img_idx]
+            if isinstance(img_entry, dict):
+                img_name = str(img_entry.get("name") or img_entry.get("path") or "")
+        sym = frame.get("symbol") or f"+{frame.get('imageOffset', '?')}"
+        sym_loc = frame.get("symbolLocation")
+        loc_suffix = f" + {sym_loc}" if isinstance(sym_loc, int) else ""
+        src_file = frame.get("sourceFile")
+        src_line = frame.get("sourceLine")
+        src_suffix = f" ({src_file}:{src_line})" if src_file else ""
+        return f"  #{frame_idx:02d} {img_name} {sym}{loc_suffix}{src_suffix}".rstrip()
+
+    if isinstance(fault_idx, int) and 0 <= fault_idx < len(threads):
+        thread = threads[fault_idx]
+        if isinstance(thread, dict):
+            qname = thread.get("queue") or thread.get("name") or ""
+            header = f"Faulting Thread {fault_idx}" + (f" ({qname})" if qname else "") + ":"
+            out_lines.append(header)
+            frames = thread.get("frames") if isinstance(thread.get("frames"), list) else []
+            for fi, fr in enumerate(frames[:max_frames]):
+                out_lines.append(format_frame(fi, fr))
+
+    last_exc = payload.get("lastExceptionBacktrace")
+    if isinstance(last_exc, list) and last_exc:
+        out_lines.append("Last Exception Backtrace:")
+        for fi, fr in enumerate(last_exc[:max_frames]):
+            out_lines.append(format_frame(fi, fr))
+
+    return "\n".join(out_lines)
+
+
+def extract_swift_test_failure_details(out: str, tail_chars: int = 2400, max_lines: int = 50) -> str:
     seen: set[str] = set()
     failure_lines: List[str] = []
+    started_cases: List[str] = []
+    recent_activity: List[str] = []
+    saw_signal_or_fatal = False
+
     for raw_line in out.splitlines():
         line = raw_line.strip()
         if not line:
             continue
+        if SWIFT_TEST_ACTIVITY_RE.search(line):
+            recent_activity.append(line)
+            if len(recent_activity) > 10:
+                recent_activity.pop(0)
+        m_start = SWIFT_TEST_CASE_STARTED_RE.search(line)
+        if m_start:
+            started_cases.append(m_start.group(1))
+        else:
+            m_fin = SWIFT_TEST_CASE_FINISHED_RE.search(line)
+            if m_fin:
+                name = m_fin.group(1)
+                if name in started_cases:
+                    started_cases.remove(name)
+        if SWIFT_CRASH_OR_FATAL_RE.search(line):
+            saw_signal_or_fatal = True
         if any(pat.search(line) for pat in SWIFT_FAILURE_LINE_PATTERNS):
             if line not in seen:
                 seen.add(line)
-                failure_lines.append(line)
-                if len(failure_lines) >= max_lines:
-                    break
+                if len(failure_lines) < max_lines:
+                    failure_lines.append(line)
+
     tail = out[-tail_chars:]
+    sections: List[str] = []
+    if started_cases:
+        sections.append("Unfinished (possibly crashing) test case(s):\n" + "\n".join(started_cases[-5:]))
     if failure_lines:
-        return "Failures:\n" + "\n".join(failure_lines) + f"\n--- Tail ({tail_chars} chars) ---\n" + tail
+        sections.append("Failures:\n" + "\n".join(failure_lines))
+    if (saw_signal_or_fatal or started_cases) and recent_activity:
+        sections.append("Recent test activity:\n" + "\n".join(recent_activity))
+    if sections:
+        return "\n".join(sections) + f"\n--- Tail ({tail_chars} chars) ---\n" + tail
     return tail
 
 
@@ -2895,7 +3093,9 @@ def run_swift_mode(repo_root: pathlib.Path, e2e_root: pathlib.Path, tier: str) -
     if tier in tier_map:
         cmd.extend(["--filter", tier_map[tier]])
 
-    rc, out = run_cmd(cmd, repo_root)
+    swift_env = dict(os.environ)
+    swift_env["NSUnbufferedIO"] = "YES"
+    rc, out = run_cmd(cmd, repo_root, env=swift_env, merge_stderr=True)
     warnings = check_xcodebuild_zero_warnings(out)
     passed = rc == 0 and len(warnings) == 0
     violations: List[str] = []
@@ -3646,8 +3846,13 @@ let package = Package(
         .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
         .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
+        .library(name: "PluginControllerAUSI", targets: ["PluginControllerAUSI"]),
+        .library(name: "PluginControllerBST", targets: ["PluginControllerBST"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
+        .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
+        .library(name: "PluginControllerSuniu", targets: ["PluginControllerSuniu"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -3675,8 +3880,13 @@ let package = Package(
         .target(name: "PluginBatteryXiaohaBLE", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryYanyangBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerAPT", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerAUSI", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerBST", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerFarDriver", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerLingbo", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSPD", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSuniu", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerYanxin", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleNinebot", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleM365", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleOpenCAN", dependencies: ["ERideDomain"]),
@@ -3701,8 +3911,13 @@ let package = Package(
         .testTarget(name: "PluginBatteryXiaohaBLETests", dependencies: ["PluginBatteryXiaohaBLE", "ERideDomain"]),
         .testTarget(name: "PluginBatteryYanyangBMSTests", dependencies: ["PluginBatteryYanyangBMS", "ERideDomain"]),
         .testTarget(name: "PluginControllerAPTTests", dependencies: ["PluginControllerAPT", "ERideDomain"]),
+        .testTarget(name: "PluginControllerAUSITests", dependencies: ["PluginControllerAUSI", "ERideDomain"]),
+        .testTarget(name: "PluginControllerBSTTests", dependencies: ["PluginControllerBST", "ERideDomain"]),
         .testTarget(name: "PluginControllerFarDriverTests", dependencies: ["PluginControllerFarDriver", "ERideDomain"]),
         .testTarget(name: "PluginControllerLingboTests", dependencies: ["PluginControllerLingbo", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSPDTests", dependencies: ["PluginControllerSPD", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSuniuTests", dependencies: ["PluginControllerSuniu", "ERideDomain"]),
+        .testTarget(name: "PluginControllerYanxinTests", dependencies: ["PluginControllerYanxin", "ERideDomain"]),
         .testTarget(name: "PluginVehicleNinebotTests", dependencies: ["PluginVehicleNinebot", "ERideDomain"]),
         .testTarget(name: "PluginVehicleM365Tests", dependencies: ["PluginVehicleM365", "ERideDomain"]),
         .testTarget(name: "PluginVehicleOpenCANTests", dependencies: ["PluginVehicleOpenCAN", "ERideDomain"]),
@@ -4061,8 +4276,13 @@ let package = Package(
         .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
         .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
+        .library(name: "PluginControllerAUSI", targets: ["PluginControllerAUSI"]),
+        .library(name: "PluginControllerBST", targets: ["PluginControllerBST"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
+        .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
+        .library(name: "PluginControllerSuniu", targets: ["PluginControllerSuniu"]),
+        .library(name: "PluginControllerYanxin", targets: ["PluginControllerYanxin"]),
         .library(name: "PluginVehicleNinebot", targets: ["PluginVehicleNinebot"]),
         .library(name: "PluginVehicleM365", targets: ["PluginVehicleM365"]),
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
@@ -4090,8 +4310,13 @@ let package = Package(
         .target(name: "PluginBatteryXiaohaBLE", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryYanyangBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerAPT", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerAUSI", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerBST", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerFarDriver", dependencies: ["ERideDomain"]),
         .target(name: "PluginControllerLingbo", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSPD", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerSuniu", dependencies: ["ERideDomain"]),
+        .target(name: "PluginControllerYanxin", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleNinebot", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleM365", dependencies: ["ERideDomain"]),
         .target(name: "PluginVehicleOpenCAN", dependencies: ["ERideDomain"]),
@@ -4116,8 +4341,13 @@ let package = Package(
         .testTarget(name: "PluginBatteryXiaohaBLETests", dependencies: ["PluginBatteryXiaohaBLE", "ERideDomain"]),
         .testTarget(name: "PluginBatteryYanyangBMSTests", dependencies: ["PluginBatteryYanyangBMS", "ERideDomain"]),
         .testTarget(name: "PluginControllerAPTTests", dependencies: ["PluginControllerAPT", "ERideDomain"]),
+        .testTarget(name: "PluginControllerAUSITests", dependencies: ["PluginControllerAUSI", "ERideDomain"]),
+        .testTarget(name: "PluginControllerBSTTests", dependencies: ["PluginControllerBST", "ERideDomain"]),
         .testTarget(name: "PluginControllerFarDriverTests", dependencies: ["PluginControllerFarDriver", "ERideDomain"]),
         .testTarget(name: "PluginControllerLingboTests", dependencies: ["PluginControllerLingbo", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSPDTests", dependencies: ["PluginControllerSPD", "ERideDomain"]),
+        .testTarget(name: "PluginControllerSuniuTests", dependencies: ["PluginControllerSuniu", "ERideDomain"]),
+        .testTarget(name: "PluginControllerYanxinTests", dependencies: ["PluginControllerYanxin", "ERideDomain"]),
         .testTarget(name: "PluginVehicleNinebotTests", dependencies: ["PluginVehicleNinebot", "ERideDomain"]),
         .testTarget(name: "PluginVehicleM365Tests", dependencies: ["PluginVehicleM365", "ERideDomain"]),
         .testTarget(name: "PluginVehicleOpenCANTests", dependencies: ["PluginVehicleOpenCAN", "ERideDomain"]),
@@ -4155,6 +4385,8 @@ let package = Package(
                 '    "PluginVehicleM365", "PluginVehicleOpenCAN",\n'
                 '    "PluginDisplayZeeho", "PluginDisplayOpenCast",\n'
                 '    "PluginControllerFarDriver", "PluginControllerAPT",\n'
+                '    "PluginControllerSPD", "PluginControllerYanxin", "PluginControllerSuniu",\n'
+                '    "PluginControllerAUSI", "PluginControllerBST",\n'
                 '    "PluginBatteryJKBMS", "PluginBatteryANTBMS", "PluginBatteryDalyBMS", "PluginBatteryJBDBMS",\n'
                 '    "PluginBatteryTianPowerBMS", "PluginBatteryYanyangBMS", "PluginBatteryLanbaoBMS",\n'
                 '    "PluginBatteryLuxingBMS", "PluginBatteryXiaohaBLE",\n'
@@ -4496,12 +4728,15 @@ let package = Package(
                 "        NinebotTelemetrySession.settingsDescriptor, M365VehicleHeadPlugin.settingsDescriptor, OpenCANVehicleHeadPlugin.settingsDescriptor,\n"
                 "        NinebotDisplayPlugin.settingsDescriptor, ZeehoDisplayPlugin.settingsDescriptor, OpenCastDisplayPlugin.settingsDescriptor,\n"
                 "        LingboControllerDriver.settingsDescriptor, FarDriverControllerDriver.settingsDescriptor,\n"
+                "        APTControllerDriver.settingsDescriptor, SPDControllerDriver.settingsDescriptor,\n"
+                "        YanxinControllerDriver.settingsDescriptor, SuniuControllerDriver.settingsDescriptor,\n"
+                "        AUSIControllerDriver.settingsDescriptor, BSTControllerDriver.settingsDescriptor,\n"
                 "        JKBMSDriver.settingsDescriptor, ANTBMSDriver.settingsDescriptor, DalyBMSDriver.settingsDescriptor,\n"
                 "    ]\n"
                 "    static func descriptor(for pluginID: String?) -> PluginSettingsDescriptor? { guard let pluginID else { return nil }; return allDescriptors.first { $0.pluginID == pluginID } }\n"
                 "    static func makeVehicleHead(for id: String) -> Any? { switch id { case M365VehicleHeadPlugin.pluginID: return 1; case OpenCANVehicleHeadPlugin.pluginID: return 2; default: return nil } }\n"
                 "    static func makeDisplayOutput(for id: String) -> Any? { switch id { case ZeehoDisplayPlugin.pluginID: return 1; case OpenCastDisplayPlugin.pluginID: return 2; default: return nil } }\n"
-                "    static func makeControllerDriver(for id: String) -> Any? { switch id { case FarDriverControllerDriver.pluginID: return 1; default: return nil } }\n"
+                "    static func makeControllerDriver(for id: String) -> Any? { switch id { case LingboControllerDriver.pluginID: return 1; case FarDriverControllerDriver.pluginID: return 2; case APTControllerDriver.pluginID: return 3; case SPDControllerDriver.pluginID: return 4; case YanxinControllerDriver.pluginID: return 5; case SuniuControllerDriver.pluginID: return 6; case AUSIControllerDriver.pluginID: return 7; case BSTControllerDriver.pluginID: return 8; default: return nil } }\n"
                 "    static func makeBatteryDriver(for id: String) -> Any? { switch id { case JKBMSDriver.pluginID: return 1; case ANTBMSDriver.pluginID: return 2; case DalyBMSDriver.pluginID: return 3; default: return nil } }\n"
                 "    static func resolveDisplaySettings(for profile: Any) {}\n"
                 "    static func makeDisplayStartConfig(settings: Any) {}\n"
@@ -4519,7 +4754,8 @@ let package = Package(
                 "    func needsHighFrequencyUITick() -> Bool { renderBox.isDisplayDemandActive() }\n"
                 "    func buildCfg() { PluginRegistry.resolveDisplaySettings(for: p); PluginRegistry.makeDisplayStartConfig(settings: s) }\n"
                 "    func refreshCredentialSummary() { _ = SlotPeripheralBindings.decode(); _ = PluginRegistry.descriptor }\n"
-                "    func wire() { capabilityRouter.onAutoParamsDiscovered = { params in logger.log(params) } }\n"
+                "    func wire() { capabilityRouter.onAutoParamsDiscovered = { params in logger.log(params); self.applyDiscoveredAutoParams(params) } }\n"
+                "    func applyDiscoveredAutoParams(_ params: AutoSyncedVehicleParams) { _ = cal.applyingAutoParams(params) }\n"
                 "}\n"
             )
             container.write_text(container_ok, encoding="utf-8")
@@ -4544,13 +4780,21 @@ let package = Package(
 
             (garage / "GarageView.swift").write_text(
                 "struct GarageView {\n"
-                "    func routeForPlugin(pluginID: String, slotKind: Int) -> Route { .genericPlugin(pluginID: pluginID, slotKind: slotKind) }\n"
-                "    func body() { _ = GenericPluginConfigSheetView(); _ = telemetryVM.displayStats.portConflictDetected; _ = .bleScanner(slot: .batteryBMS); _ = (slotKind: .batteryAndRange) }\n"
+                "    func routeForPlugin(pluginID: String, slotKind: Int) -> Route {\n"
+                "        if slotKind == .motorController { return .controllerSlot }\n"
+                "        return .genericPlugin(pluginID: pluginID, slotKind: slotKind)\n"
+                "    }\n"
+                "    func body() { _ = ControllerSlotSheetView(); _ = GenericPluginConfigSheetView(); _ = telemetryVM.displayStats.portConflictDetected; _ = .bleScanner(slot: .batteryBMS); _ = (slotKind: .batteryAndRange) }\n"
                 "}\n",
                 encoding="utf-8",
             )
             (garage / "BatterySlotSheetView.swift").write_text(
                 "struct BatterySlotSheetView { func body() { BLEScannerSheetView(); _ = .batteryBMS; GenericPluginConfigSheetView() } }\n",
+                encoding="utf-8",
+            )
+            controller_sheet = garage / "ControllerSlotSheetView.swift"
+            controller_sheet.write_text(
+                "struct ControllerSlotSheetView { func body() {} }\n",
                 encoding="utf-8",
             )
             generic_sheet = sheets / "GenericPluginConfigSheetView.swift"
@@ -4570,8 +4814,10 @@ let package = Package(
             container.write_text(container_ok.replace("onPullFrameRequested", "onFrameCleared", 1), encoding="utf-8")
             self.assertFalse(check_a9_phase2_host_shell(root).passed)
 
-            # Mutation (c): saveProfile inside onAutoParamsDiscovered
+            # Mutation (c): unguarded saveProfile inside onAutoParamsDiscovered or missing applyingAutoParams guard
             container.write_text(container_ok.replace("logger.log(params)", "logger.log(params); saveProfile()"), encoding="utf-8")
+            self.assertFalse(check_a9_phase2_host_shell(root).passed)
+            container.write_text(container_ok.replace("applyingAutoParams(params)", "mutateDirectly(params)"), encoding="utf-8")
             self.assertFalse(check_a9_phase2_host_shell(root).passed)
             container.write_text(container_ok, encoding="utf-8")
 
@@ -4620,6 +4866,103 @@ let package = Package(
         self.assertIn("Test Case '-[Tier2BoundaryAndErrorTests.AreaA9Phase2HostBoundaryTests test_E2E_T2_F40_03]' failed", extracted)
         self.assertIn("Executed 18 tests, with 1 failure (0 unexpected)", extracted)
         self.assertIn("0 tests in 0 suites", extracted)
+
+    def test_extract_swift_test_failure_details_surfaces_signal_crash_and_unfinished_test_case(self) -> None:
+        sample_out = (
+            "[282/283] Linking ERideKitE2ETestsPackageTests\n"
+            "Build complete! (97.11s)\n"
+            "Test Suite 'Tier3PairwiseCoreTests' started at 2026-12-13 20:00:00.000.\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03]' started.\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03]' passed (0.120 seconds).\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03b]' started.\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_03b]' skipped (0.001 seconds).\n"
+            "Test Case '-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_04]' started.\n"
+            "Fatal error: Unexpectedly found nil while unwrapping an Optional value\n"
+            "error: Exited with unexpected signal code 5\n"
+        )
+        extracted = extract_swift_test_failure_details(sample_out, tail_chars=300)
+        self.assertIn("Unfinished (possibly crashing) test case(s):", extracted)
+        unfinished_block = extracted.split("Failures:", 1)[0]
+        self.assertIn("-[Tier3PairwiseIntegrationTests.Tier3PairwiseCoreTests test_E2E_T3_04]", unfinished_block)
+        self.assertNotIn("test_E2E_T3_03", unfinished_block)
+        self.assertNotIn("test_E2E_T3_03b", unfinished_block)
+        self.assertIn("Fatal error: Unexpectedly found nil", extracted)
+        self.assertIn("error: Exited with unexpected signal code 5", extracted)
+        self.assertIn("Recent test activity:", extracted)
+
+    def test_run_cmd_merge_stderr_and_env(self) -> None:
+        env = dict(os.environ)
+        env["ERIDE_E2E_ENV_CHECK"] = "ok_value"
+        rc, out = run_cmd(
+            [
+                sys.executable,
+                "-c",
+                "import os, sys; print('OUT:' + os.environ.get('ERIDE_E2E_ENV_CHECK', ''), flush=True); "
+                "print('ERR:merged', file=sys.stderr, flush=True)",
+            ],
+            REPO_ROOT,
+            env=env,
+            merge_stderr=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("OUT:ok_value", out)
+        self.assertIn("ERR:merged", out)
+
+    def test_extract_swift_test_failure_details_surfaces_objc_and_libdispatch_crashes(self) -> None:
+        sample_out = (
+            "Test Case '-[Tier4RealWorldScenariosTests.Tier4RealWorldSystemsDisplayTests test_E2E_T4_09]' started.\n"
+            "*** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'bad arg'\n"
+            "BUG IN CLIENT OF LIBDISPATCH: Semaphore object deallocated while in use\n"
+            "error: Exited with unexpected signal code 6\n"
+        )
+        extracted = extract_swift_test_failure_details(sample_out, tail_chars=200)
+        self.assertIn("test_E2E_T4_09", extracted)
+        self.assertIn("NSInvalidArgumentException", extracted)
+        self.assertIn("BUG IN CLIENT OF LIBDISPATCH", extracted)
+        self.assertIn("Recent test activity:", extracted)
+
+    def test_summarize_macos_ips_crash_report_extracts_faulting_thread_and_asi(self) -> None:
+        ips_header = json.dumps({"app_name": "xctest", "bug_type": "309"})
+        filler_threads = [
+            {"triggered": False, "name": f"worker-{i}", "frames": [{"imageIndex": 0, "symbol": f"idle_{i}", "imageOffset": i}]}
+            for i in range(6)
+        ]
+        fault_thread = {
+            "triggered": True,
+            "queue": "com.eridekit.core.controllerclient",
+            "frames": [
+                {"imageIndex": 1, "symbol": "closure #1 in test_E2E_T3_04", "symbolLocation": 44, "sourceFile": "Tier3PairwiseCoreTests.swift", "sourceLine": 560},
+                {"imageIndex": 0, "symbol": "_swift_stdlib_reportFatalError", "symbolLocation": 12},
+            ],
+        }
+        ips_body = json.dumps(
+            {
+                "procName": "xctest",
+                "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
+                "termination": {"code": 5, "namespace": "SIGNAL", "indicator": "Trace/BPT trap: 5"},
+                "asi": {"libswiftCore.dylib": ["Fatal error: Unexpectedly found nil while unwrapping an Optional value"]},
+                "faultingThread": 6,
+                "threads": filler_threads + [fault_thread],
+                "usedImages": [
+                    {"name": "libswiftCore.dylib"},
+                    {"name": "ERideKitE2ETestsPackageTests"},
+                ],
+            },
+            indent=2,
+        )
+        summary = summarize_macos_ips_crash_report(ips_header + "\n" + ips_body)
+        self.assertIn("Process: xctest", summary)
+        self.assertIn("EXC_BREAKPOINT", summary)
+        self.assertIn("Unexpectedly found nil", summary)
+        self.assertIn("Faulting Thread 6 (com.eridekit.core.controllerclient):", summary)
+        self.assertIn("ERideKitE2ETestsPackageTests closure #1 in test_E2E_T3_04 + 44 (Tier3PairwiseCoreTests.swift:560)", summary)
+
+        # Fallback for plain-text legacy .crash files
+        plain = "\n".join(f"line {i}" for i in range(150))
+        plain_summary = summarize_macos_ips_crash_report(plain)
+        self.assertIn("line 0", plain_summary)
+        self.assertIn("line 119", plain_summary)
+        self.assertNotIn("line 120", plain_summary)
 
 
 def run_self_tests() -> int:
