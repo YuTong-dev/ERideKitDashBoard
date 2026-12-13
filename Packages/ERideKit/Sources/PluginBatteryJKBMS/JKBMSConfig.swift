@@ -10,6 +10,7 @@ public struct JKBMSConfig: Codable, Equatable, Sendable {
     public var protocolVariant: JKBMSProtocolVariant
     public var pollIntervalMs: Int
     public var pollCellInfoOnTimer: Bool
+    public var invertCurrentPolarity: Bool
     public var whitelistedNameKeywords: [String]
     public var boundPeripheralName: String?
 
@@ -18,6 +19,7 @@ public struct JKBMSConfig: Codable, Equatable, Sendable {
         case protocolVariant
         case pollIntervalMs
         case pollCellInfoOnTimer
+        case invertCurrentPolarity
         case whitelistedNameKeywords
         case boundPeripheralName
     }
@@ -27,6 +29,7 @@ public struct JKBMSConfig: Codable, Equatable, Sendable {
         protocolVariant: JKBMSProtocolVariant = .auto,
         pollIntervalMs: Int = 1000,
         pollCellInfoOnTimer: Bool = true,
+        invertCurrentPolarity: Bool = false,
         whitelistedNameKeywords: [String] = [],
         boundPeripheralName: String? = nil
     ) {
@@ -34,6 +37,7 @@ public struct JKBMSConfig: Codable, Equatable, Sendable {
         self.protocolVariant = protocolVariant
         self.pollIntervalMs = Self.clampPollInterval(pollIntervalMs)
         self.pollCellInfoOnTimer = pollCellInfoOnTimer
+        self.invertCurrentPolarity = invertCurrentPolarity
         self.whitelistedNameKeywords = Self.sanitizeKeywords(whitelistedNameKeywords)
         self.boundPeripheralName = Self.sanitizeOptionalName(boundPeripheralName)
     }
@@ -45,6 +49,7 @@ public struct JKBMSConfig: Codable, Equatable, Sendable {
         let rawPoll = (try? container.decodeIfPresent(Int.self, forKey: .pollIntervalMs)) ?? 1000
         self.pollIntervalMs = Self.clampPollInterval(rawPoll)
         self.pollCellInfoOnTimer = (try? container.decodeIfPresent(Bool.self, forKey: .pollCellInfoOnTimer)) ?? true
+        self.invertCurrentPolarity = (try? container.decodeIfPresent(Bool.self, forKey: .invertCurrentPolarity)) ?? false
         let rawKeywords = (try? container.decodeIfPresent([String].self, forKey: .whitelistedNameKeywords)) ?? []
         self.whitelistedNameKeywords = Self.sanitizeKeywords(rawKeywords)
         let rawBoundName = try? container.decodeIfPresent(String.self, forKey: .boundPeripheralName)
