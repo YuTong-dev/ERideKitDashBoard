@@ -12,6 +12,7 @@ let erideKitProducts: [Target.Dependency] = [
     .product(name: "PluginBatteryANTBMS", package: "ERideKit"),
     .product(name: "PluginBatteryDalyBMS", package: "ERideKit"),
     .product(name: "PluginBatteryJKBMS", package: "ERideKit"),
+    .product(name: "PluginBatteryXiaohaBLE", package: "ERideKit"),
     .product(name: "PluginControllerAPT", package: "ERideKit"),
     .product(name: "PluginControllerFarDriver", package: "ERideKit"),
     .product(name: "PluginControllerLingbo", package: "ERideKit"),
