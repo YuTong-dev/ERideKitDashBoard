@@ -29,11 +29,15 @@ public final class BSTControllerDriver: MotorControllerDriver, @unchecked Sendab
         "NINEBOT", "SEGWAY",
         "ANT-", "ANT_", "ANT@", "ANTBMS", "ANTBLE",
         "JK-", "JK_", "JIKONG", "JBD", "DALY", "DL-", "DL_", "DLBMS",
-        "FARD", "FARDRIVER", "YUANQU", "CONTROLDM",
-        "LINGBO", "LBMC",
-        "APT", "AUSI", "SUNIU", "速牛", "SPD",
-        "YANXIN", "研新",
-        "ZEEHO", "NIU", "YADEA", "XIAOHA", "LANBAO",
+        "FARD", "FARDRIVER", "YUANQU", "YUNQU", "CONTROLDM",
+        "LINGBO", "LBMC", "凌博",
+        "APT", "ANPEI", "安沛", "NEOPOLO",
+        "AUSI", "玉铖",
+        "SUNIU", "速牛",
+        "SPD", "HW_", "HOBBYWING", "好盈",
+        "YANXIN", "雁鑫", "VITMC", "BLE_VIT",
+        "ZEEHO", "NIU", "YADEA",
+        "XIAOHA", "LANBAO", "蓝宝", "BLUEBABE", "LUXING", "TIANPWR", "TIANPOWER", "YANYANG", "YYBMS",
         "APPLE", "AIRPOD", "HEADPHONE"
     ]
 
@@ -163,6 +167,22 @@ public final class BSTControllerDriver: MotorControllerDriver, @unchecked Sendab
         }
     }
 
+    /// Returns `true` when `raw` matches an excluded sibling brand keyword or a `^LB\d` model prefix.
+    public static func isExcludedDeviceName(_ raw: String) -> Bool {
+        let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !upper.isEmpty else { return false }
+        if excludedNameKeywords.contains(where: { upper.contains($0) }) {
+            return true
+        }
+        if upper.hasPrefix("LB"), upper.count >= 3 {
+            let third = upper.unicodeScalars.dropFirst(2).first
+            if let third, third.value >= 48 && third.value <= 57 {
+                return true
+            }
+        }
+        return false
+    }
+
     public func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int {
         let normalizedServices = Set(peripheral.advertisedServiceUUIDs.map(Self.normalizeServiceUUID))
         if normalizedServices.contains(where: { $0.hasPrefix("6E400001") }) {
@@ -174,8 +194,7 @@ public final class BSTControllerDriver: MotorControllerDriver, @unchecked Sendab
             .filter { !$0.isEmpty }
 
         for name in trimmedNames {
-            let upper = name.uppercased()
-            if Self.excludedNameKeywords.contains(where: { upper.contains($0) }) {
+            if Self.isExcludedDeviceName(name) {
                 return 0
             }
         }

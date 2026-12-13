@@ -846,9 +846,12 @@ final class PluginControllerBSTTests: XCTestCase {
 
         // 0 on excluded vendor / accessory names even if advertising primary service or bound
         for excludedName in [
-            "Ninebot-F90", "Segway-E200P", "SPD-72100", "JK-B2A24S",
-            "ANT-BMS-24S", "DALY-BMS", "JBD-SP04S", "LB260MAX",
-            "FarDriver-ND72450", "APT-F400", "AirPods Pro", "Bluetooth Headphones"
+            "Ninebot-F90", "Segway-E200P", "SPD-72100", "HW_FOC_01", "Hobbywing-72V", "好盈电调",
+            "JK-B2A24S", "ANT-BMS-24S", "DALY-BMS", "JBD-SP04S",
+            "LB260MAX", "LB72200", "Lingbo-FOC", "FarDriver-ND72450",
+            "APT-F400", "ANPEI-A8", "安沛控制器", "AUSI-72", "玉铖电控",
+            "VITMC-01", "BLE_VIT_99", "雁鑫控制器",
+            "AirPods Pro", "Bluetooth Headphones"
         ] {
             let p = BLEDiscoveredPeripheral(
                 id: UUID(),
@@ -877,8 +880,8 @@ final class PluginControllerBSTTests: XCTestCase {
         )
         XCTAssertEqual(driver.matchConfidence(for: exactServiceUnnamed, boundPeripheralID: nil), 95)
 
-        // 85 on ^BST[-_][A-Z0-9]+$ (case-insensitive) or prefix 蓝石
-        for validName in ["BST-01B1", " bst_01b1 ", "BST-A9Z0", "蓝石", "蓝石控制器"] {
+        // 85 on ^BST[-_][A-Z0-9]+$ (case-insensitive) or prefix 蓝石 (including embedded non-prefix "LB")
+        for validName in ["BST-01B1", " bst_01b1 ", "BST-A9Z0", "BST-LB01", "蓝石", "蓝石控制器"] {
             let p = BLEDiscoveredPeripheral(id: UUID(), name: validName, rssi: -55)
             XCTAssertEqual(driver.matchConfidence(for: p, boundPeripheralID: nil), 85, validName)
         }
