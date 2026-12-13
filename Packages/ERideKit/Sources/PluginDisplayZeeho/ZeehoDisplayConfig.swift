@@ -8,43 +8,64 @@ import Foundation
 public enum ZeehoScreenProfiles {
     public static let compact480x272 = DashScreenProfile(
         id: "display.zeeho.480x272", displayName: "极核 4.3 寸屏 (480×272)",
-        width: 480, height: 272, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
-        maxFps: 15, preferredBitrateBps: 800_000
+        width: 480, height: 272, physicalInches: 4.3, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
+        maxFps: 15, preferredBitrateBps: 800_000, platformTags: ["zeeho"]
     )
 
     public static let standard848x480 = DashScreenProfile(
         id: "display.zeeho.848x480", displayName: "极核 5 寸屏 (848×480)",
-        width: 848, height: 480, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
-        maxFps: 30, preferredBitrateBps: 1_500_000
+        width: 848, height: 480, physicalInches: 5.0, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
+        maxFps: 30, preferredBitrateBps: 1_500_000, platformTags: ["zeeho"]
     )
 
     public static let variant800x400 = DashScreenProfile(
         id: "display.zeeho.800x400", displayName: "极核 5 寸宽屏 (800×400)",
-        width: 800, height: 400, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
-        maxFps: 30, preferredBitrateBps: 2_000_000
+        width: 800, height: 400, physicalInches: 5.0, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
+        maxFps: 30, preferredBitrateBps: 2_000_000, platformTags: ["zeeho"]
+    )
+
+    public static let sixTwoInch1024x480 = DashScreenProfile(
+        id: "display.zeeho.1024x480", displayName: "极核 6.2 寸屏 (1024×480)",
+        width: 1024, height: 480, physicalInches: 6.2, insets: DashInsets(),
+        floatingKeepout: nil, extraKeepouts: [],
+        maxFps: 30, preferredBitrateBps: 2_500_000,
+        viewportCrop: ViewportCropSpec(sourceWidth: 848, sourceHeight: 480, cropTop: 48),
+        platformTags: ["zeeho"]
     )
 
     public static let ae6_1024x484 = DashScreenProfile(
         id: "display.zeeho.1024x484", displayName: "极核 AE6 6.2 寸屏 (1024×484)",
-        width: 1024, height: 484, insets: DashInsets(top: 46, left: 0, bottom: 0, right: 0),
+        width: 1024, height: 484, physicalInches: 6.2, insets: DashInsets(top: 46, left: 0, bottom: 0, right: 0),
         floatingKeepout: nil,
         extraKeepouts: [KeepoutZone(id: "zeeho_top_status_bar", anchor: .topBar, x: 0, y: 0, width: 1024, height: 46, label: "顶部状态栏")],
-        maxFps: 30, preferredBitrateBps: 2_500_000
+        maxFps: 30, preferredBitrateBps: 2_500_000,
+        viewportCrop: ViewportCropSpec(sourceWidth: 848, sourceHeight: 480, cropTop: 48),
+        platformTags: ["zeeho"]
+    )
+
+    public static let ae3_1600x770 = DashScreenProfile(
+        id: "display.zeeho.1600x770", displayName: "极核 AE3 5 寸高清屏 (1600×770)",
+        width: 1600, height: 770, physicalInches: 5.0, insets: DashInsets(),
+        floatingKeepout: nil, extraKeepouts: [],
+        maxFps: 30, preferredBitrateBps: 3_500_000,
+        platformTags: ["zeeho"]
     )
 
     public static let wide1024x600 = DashScreenProfile(
         id: "display.zeeho.1024x600", displayName: "极核 7 寸宽屏 (1024×600)",
-        width: 1024, height: 600, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
-        maxFps: 60, preferredBitrateBps: 3_000_000
+        width: 1024, height: 600, physicalInches: 7.0, insets: DashInsets(), floatingKeepout: nil, extraKeepouts: [],
+        maxFps: 60, preferredBitrateBps: 3_000_000, platformTags: ["zeeho"]
     )
 
-    public static let allPresets: [DashScreenProfile] = [compact480x272, standard848x480, variant800x400, ae6_1024x484, wide1024x600]
+    public static let allPresets: [DashScreenProfile] = [compact480x272, standard848x480, variant800x400, sixTwoInch1024x480, ae6_1024x484, ae3_1600x770, wide1024x600]
 
     public static func resolve(id: String?) -> DashScreenProfile {
         switch id?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "" {
         case "display.zeeho.480x272", "screen.480x272", "480x272": return compact480x272
         case "display.zeeho.848x480", "screen.848x480", "848x480": return standard848x480
         case "display.zeeho.800x400", "screen.800x400", "800x400": return variant800x400
+        case "display.zeeho.1024x480", "screen.1024x480", "1024x480", "zeeho_6.2inch": return sixTwoInch1024x480
+        case "display.zeeho.1600x770", "1600x770", "zeeho_ae3": return ae3_1600x770
         case "display.zeeho.1024x600", "screen.1024x600", "1024x600": return wide1024x600
         default: return ae6_1024x484
         }

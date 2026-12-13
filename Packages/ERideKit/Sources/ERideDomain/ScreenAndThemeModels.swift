@@ -25,6 +25,7 @@ public struct DashInsets: Codable, Equatable, Hashable, Sendable {
 
 /// Anchor region for a reserved keepout overlay on the target display.
 public enum KeepoutAnchor: String, Codable, Equatable, Hashable, Sendable {
+    case none
     case topLeft
     case topRight
     case bottomLeft
@@ -39,6 +40,35 @@ public enum KeepoutAnchor: String, Codable, Equatable, Hashable, Sendable {
         let container = try decoder.singleValueContainer()
         let raw = (try? container.decode(String.self)) ?? ""
         self = KeepoutAnchor(rawValue: raw) ?? .unknown
+    }
+}
+
+/// Optional virtual reference-viewport projection (e.g., cropping a top status strip before AspectFit).
+public struct ViewportCropSpec: Codable, Equatable, Hashable, Sendable {
+    public var sourceWidth: Double
+    public var sourceHeight: Double
+    public var cropTop: Double
+    public var cropBottom: Double
+
+    public init(
+        sourceWidth: Double = 848.0,
+        sourceHeight: Double = 480.0,
+        cropTop: Double = 48.0,
+        cropBottom: Double = 0.0
+    ) {
+        self.sourceWidth = max(64.0, sourceWidth.isFinite ? sourceWidth : 848.0)
+        self.sourceHeight = max(64.0, sourceHeight.isFinite ? sourceHeight : 480.0)
+        self.cropTop = max(0.0, cropTop.isFinite ? cropTop : 0.0)
+        self.cropBottom = max(0.0, cropBottom.isFinite ? cropBottom : 0.0)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let sw = container.lossyDecodeFiniteDouble(forKey: .sourceWidth) ?? 848.0
+        let sh = container.lossyDecodeFiniteDouble(forKey: .sourceHeight) ?? 480.0
+        let ct = container.lossyDecodeFiniteDouble(forKey: .cropTop) ?? 0.0
+        let cb = container.lossyDecodeFiniteDouble(forKey: .cropBottom) ?? 0.0
+        self.init(sourceWidth: sw, sourceHeight: sh, cropTop: ct, cropBottom: cb)
     }
 }
 
@@ -88,32 +118,63 @@ public struct DashScreenProfile: Identifiable, Codable, Equatable, Hashable, Sen
     public var displayName: String
     public var width: Int
     public var height: Int
+    public var physicalInches: Double
     public var insets: DashInsets
     public var floatingKeepout: KeepoutZone?
     public var extraKeepouts: [KeepoutZone]
     public var maxFps: Int
     public var preferredBitrateBps: Int
+    /// HiDPI rasterization scale for local phone rendering (`1.0` for vehicle casting profiles).
+    public var backingScale: Double
+    /// Optional data-driven virtual viewport crop applied before AspectFit (restored before boost/overlay pass).
+    public var viewportCrop: ViewportCropSpec?
+    /// Vendor-neutral opaque platform tags supplied by display plugins for market theme compatibility matching.
+    public var platformTags: [String]
+
+    public var normalizedBackingScale: Double {
+        (backingScale.isFinite && backingScale > 0.0) ? min(3.0, max(1.0, backingScale)) : 1.0
+    }
+
+    public var backingPixelWidth: Int {
+        max(64, Int(((Double(width) * normalizedBackingScale) / 2.0).rounded()) * 2)
+    }
+
+    public var backingPixelHeight: Int {
+        max(64, Int(((Double(height) * normalizedBackingScale) / 2.0).rounded()) * 2)
+    }
+
+    public var effectiveFloatingAnchor: KeepoutAnchor {
+        floatingKeepout?.anchor ?? .none
+    }
 
     public init(
         id: String,
         displayName: String,
         width: Int,
         height: Int,
+        physicalInches: Double = 5.0,
         insets: DashInsets = DashInsets(),
         floatingKeepout: KeepoutZone? = nil,
         extraKeepouts: [KeepoutZone] = [],
         maxFps: Int = 30,
-        preferredBitrateBps: Int = 1_500_000
+        preferredBitrateBps: Int = 1_500_000,
+        backingScale: Double = 1.0,
+        viewportCrop: ViewportCropSpec? = nil,
+        platformTags: [String] = []
     ) {
         self.id = id
         self.displayName = displayName
         self.width = max(1, width)
         self.height = max(1, height)
+        self.physicalInches = (physicalInches.isFinite && physicalInches > 1.0) ? physicalInches : 5.0
         self.insets = insets
         self.floatingKeepout = floatingKeepout
         self.extraKeepouts = extraKeepouts
         self.maxFps = max(1, maxFps)
         self.preferredBitrateBps = max(100_000, preferredBitrateBps)
+        self.backingScale = (backingScale.isFinite && backingScale > 0.0) ? min(3.0, max(1.0, backingScale)) : 1.0
+        self.viewportCrop = viewportCrop
+        self.platformTags = platformTags
     }
 
     public init(from decoder: Decoder) throws {
@@ -124,11 +185,63 @@ public struct DashScreenProfile: Identifiable, Codable, Equatable, Hashable, Sen
         let decodedHeight = container.lossyDecode(Int.self, forKey: .height) ?? 480
         self.width = max(1, decodedWidth)
         self.height = max(1, decodedHeight)
+        let decodedInches = container.lossyDecodeFiniteDouble(forKey: .physicalInches) ?? 5.0
+        self.physicalInches = decodedInches > 1.0 ? decodedInches : 5.0
         self.insets = container.lossyDecode(DashInsets.self, forKey: .insets) ?? DashInsets()
         self.floatingKeepout = container.lossyDecode(KeepoutZone.self, forKey: .floatingKeepout)
         self.extraKeepouts = container.lossyDecodeArray(KeepoutZone.self, forKey: .extraKeepouts) ?? []
         self.maxFps = max(1, container.lossyDecode(Int.self, forKey: .maxFps) ?? 30)
         self.preferredBitrateBps = max(100_000, container.lossyDecode(Int.self, forKey: .preferredBitrateBps) ?? 1_500_000)
+        let decodedScale = container.lossyDecodeFiniteDouble(forKey: .backingScale) ?? 1.0
+        self.backingScale = decodedScale > 0.0 ? min(3.0, max(1.0, decodedScale)) : 1.0
+        self.viewportCrop = container.lossyDecode(ViewportCropSpec.self, forKey: .viewportCrop)
+        self.platformTags = container.lossyDecodeArray(String.self, forKey: .platformTags) ?? []
+    }
+
+    /// Full-screen landscape phone dashboard preset (zero hardware overlay keepouts;
+    /// dynamically adapts logical width and safe-area margins with optional HiDPI backingScale up to 1440px).
+    public static func phoneFullScreen(
+        aspectRatio: Double = 16.0 / 9.0,
+        leftSafeFraction: Double = 0.0,
+        rightSafeFraction: Double = 0.0,
+        topSafeFraction: Double = 0.0,
+        bottomSafeFraction: Double = 0.0,
+        targetPixelHeight: Double? = nil
+    ) -> DashScreenProfile {
+        let safeAspect = aspectRatio.isFinite ? aspectRatio : (16.0 / 9.0)
+        let clampedAspect = min(2.25, max(1.55, safeAspect))
+        let baseH = 540.0
+        let evenW = max(840.0, floor((baseH * clampedAspect) / 2.0 + 0.5) * 2.0)
+        let lFrac = min(0.085, max(0.0, leftSafeFraction.isFinite ? leftSafeFraction : 0.0))
+        let rFrac = min(0.085, max(0.0, rightSafeFraction.isFinite ? rightSafeFraction : 0.0))
+        let tFrac = min(0.05, max(0.0, topSafeFraction.isFinite ? topSafeFraction : 0.0))
+        let bFrac = min(0.06, max(0.0, bottomSafeFraction.isFinite ? bottomSafeFraction : 0.0))
+        let leftInset = max(12.0, floor(evenW * lFrac + 0.5))
+        let rightInset = max(12.0, floor(evenW * rFrac + 0.5))
+        let topInset = max(8.0, floor(baseH * tFrac + 0.5))
+        let bottomInset = max(10.0, floor(baseH * bFrac + 0.5))
+        let maxPhonePixelH = 1440.0
+        let resolvedScale: Double
+        if let targetH = targetPixelHeight, targetH.isFinite, targetH > baseH {
+            resolvedScale = min(maxPhonePixelH, targetH) / baseH
+        } else {
+            resolvedScale = 1.0
+        }
+        let pixW = max(64, Int(((evenW * resolvedScale) / 2.0).rounded()) * 2)
+        let pixH = max(64, Int(((baseH * resolvedScale) / 2.0).rounded()) * 2)
+        return DashScreenProfile(
+            id: "phone_full",
+            displayName: "手机全屏仪表 (\(pixW)×\(pixH))",
+            width: Int(evenW),
+            height: Int(baseH),
+            physicalInches: 6.1,
+            insets: DashInsets(top: topInset, left: leftInset, bottom: bottomInset, right: rightInset),
+            floatingKeepout: nil,
+            extraKeepouts: [],
+            maxFps: 60,
+            preferredBitrateBps: 3_000_000,
+            backingScale: resolvedScale
+        )
     }
 
     /// Standard 848x480 widescreen display profile with top and top-right keepout zones.
@@ -186,7 +299,7 @@ public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Send
     }
 }
 
-/// Declarative metadata describing a registered dashboard theme.
+/// Declarative metadata describing a registered dashboard theme (built-in or hot-loaded).
 public struct ThemeDescriptor: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: String
     public var displayName: String
@@ -196,6 +309,15 @@ public struct ThemeDescriptor: Identifiable, Codable, Equatable, Hashable, Senda
     public var supportsEmbeddedTPMS: Bool
     public var hasAmbientAnimation: Bool
     public var isLightAppearance: Bool
+    public var isReactiveLayout: Bool
+    public var supportsCustomWallpaper: Bool
+    public var usesGear: Bool
+    public var hasCustomBoostEffect: Bool
+    public var boostOpaqueTakeover: Bool
+    public var styleTags: [String]
+    public var isHotLoaded: Bool
+    public var author: String?
+    public var version: String?
 
     public init(
         id: String,
@@ -205,7 +327,16 @@ public struct ThemeDescriptor: Identifiable, Codable, Equatable, Hashable, Senda
         supportsEmbeddedNav: Bool = true,
         supportsEmbeddedTPMS: Bool = true,
         hasAmbientAnimation: Bool = false,
-        isLightAppearance: Bool = false
+        isLightAppearance: Bool = false,
+        isReactiveLayout: Bool = false,
+        supportsCustomWallpaper: Bool = false,
+        usesGear: Bool = false,
+        hasCustomBoostEffect: Bool = false,
+        boostOpaqueTakeover: Bool = false,
+        styleTags: [String] = [],
+        isHotLoaded: Bool = false,
+        author: String? = nil,
+        version: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -215,6 +346,15 @@ public struct ThemeDescriptor: Identifiable, Codable, Equatable, Hashable, Senda
         self.supportsEmbeddedTPMS = supportsEmbeddedTPMS
         self.hasAmbientAnimation = hasAmbientAnimation
         self.isLightAppearance = isLightAppearance
+        self.isReactiveLayout = isReactiveLayout
+        self.supportsCustomWallpaper = supportsCustomWallpaper
+        self.usesGear = usesGear
+        self.hasCustomBoostEffect = hasCustomBoostEffect
+        self.boostOpaqueTakeover = boostOpaqueTakeover
+        self.styleTags = styleTags
+        self.isHotLoaded = isHotLoaded
+        self.author = author
+        self.version = version
     }
 
     public init(from decoder: Decoder) throws {
@@ -227,6 +367,15 @@ public struct ThemeDescriptor: Identifiable, Codable, Equatable, Hashable, Senda
         self.supportsEmbeddedTPMS = container.lossyDecode(Bool.self, forKey: .supportsEmbeddedTPMS) ?? true
         self.hasAmbientAnimation = container.lossyDecode(Bool.self, forKey: .hasAmbientAnimation) ?? false
         self.isLightAppearance = container.lossyDecode(Bool.self, forKey: .isLightAppearance) ?? false
+        self.isReactiveLayout = container.lossyDecode(Bool.self, forKey: .isReactiveLayout) ?? false
+        self.supportsCustomWallpaper = container.lossyDecode(Bool.self, forKey: .supportsCustomWallpaper) ?? false
+        self.usesGear = container.lossyDecode(Bool.self, forKey: .usesGear) ?? false
+        self.hasCustomBoostEffect = container.lossyDecode(Bool.self, forKey: .hasCustomBoostEffect) ?? false
+        self.boostOpaqueTakeover = container.lossyDecode(Bool.self, forKey: .boostOpaqueTakeover) ?? false
+        self.styleTags = container.lossyDecodeArray(String.self, forKey: .styleTags) ?? []
+        self.isHotLoaded = container.lossyDecode(Bool.self, forKey: .isHotLoaded) ?? false
+        self.author = container.lossyDecode(String.self, forKey: .author)
+        self.version = container.lossyDecode(String.self, forKey: .version)
     }
 }
 
@@ -260,6 +409,7 @@ public struct RenderSignals: Equatable, Sendable {
 public enum NavigationTravelMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case ebike = "ebike"
     case bike = "bike"
+    case motorcycle = "motorcycle"
 
     public var id: String { rawValue }
 
@@ -267,6 +417,7 @@ public enum NavigationTravelMode: String, CaseIterable, Identifiable, Codable, S
         switch self {
         case .ebike: return "电动车"
         case .bike: return "自行车"
+        case .motorcycle: return "摩托车"
         }
     }
 
@@ -303,7 +454,9 @@ public enum NavigationManeuverKind: String, Codable, Equatable, Sendable {
     case sharpLeft
     case sharpRight
     case uTurn
+    case roundabout
     case destination
+    case unknown
 
     public var title: String {
         switch self {
@@ -315,7 +468,9 @@ public enum NavigationManeuverKind: String, Codable, Equatable, Sendable {
         case .sharpLeft: return "向左后转"
         case .sharpRight: return "向右后转"
         case .uTurn: return "掉头"
+        case .roundabout: return "环岛"
         case .destination: return "到达终点"
+        case .unknown: return "直行"
         }
     }
 
@@ -328,6 +483,7 @@ public enum NavigationManeuverKind: String, Codable, Equatable, Sendable {
     public static func parse(from action: String, instruction: String) -> NavigationManeuverKind {
         let text = action + " " + instruction
         if text.contains("到达") || text.contains("终点") { return .destination }
+        if text.contains("环岛") { return .roundabout }
         if text.contains("掉头") { return .uTurn }
         if text.contains("左后") { return .sharpLeft }
         if text.contains("右后") { return .sharpRight }
@@ -521,6 +677,7 @@ public struct ProjectedRoutePoint: Codable, Equatable, Sendable {
 /// Navigation HUD projection state consumed by rendering themes.
 public struct NavigationHUDState: Equatable, Sendable {
     public var status: NavigationStatus
+    public var travelMode: NavigationTravelMode
     public var simpleMode: Bool
     public var destinationName: String
     public var maneuver: NavigationManeuverKind
@@ -530,12 +687,38 @@ public struct NavigationHUDState: Equatable, Sendable {
     public var remainingDistanceMeters: Double
     public var remainingDurationSeconds: Double
     public var headingDegrees: Double
+    /// Legacy normalized route points in [-1, 1] (+y forward) for backward compatibility.
     public var projectedRoutePoints: [ProjectedRoutePoint]
     public var isRerouting: Bool
+    /// Legacy raw JPEG/PNG map data (retained for backward compatibility; new pipeline uses in-memory CGImage token).
     public var darkMapImageData: Data?
+
+    // Mercator-locked vector route & quantized dark-tile backdrop metadata (pixel offsets relative to rider, -y forward).
+    public var upcomingPoints: [ProjectedRoutePoint]
+    public var passedPoints: [ProjectedRoutePoint]
+    public var hasMapBackdrop: Bool
+    public var mapBackdropOffsetX: Double
+    public var mapBackdropOffsetY: Double
+    public var mapBackdropScale: Double
+    public var mapBackdropTilePx: Double
+    public var mapBackdropToken: Int
+    public var mapHeadingDeg: Double
+    public var riderHeadingDeg: Double
+    public var isNorthUp: Bool
+    public var mapScaleMetersPerPx: Double
+    public var hasNextTurnPoint: Bool
+    public var nextTurnX: Double
+    public var nextTurnY: Double
+    public var hasDestPoint: Bool
+    public var destX: Double
+    public var destY: Double
+    public var routeProgress: Double
+    public var offRouteMeters: Double
+    public var isDemoRoute: Bool
 
     public init(
         status: NavigationStatus = .idle,
+        travelMode: NavigationTravelMode = .ebike,
         simpleMode: Bool = false,
         destinationName: String = "",
         maneuver: NavigationManeuverKind = .straight,
@@ -547,9 +730,31 @@ public struct NavigationHUDState: Equatable, Sendable {
         headingDegrees: Double = 0,
         projectedRoutePoints: [ProjectedRoutePoint] = [],
         isRerouting: Bool = false,
-        darkMapImageData: Data? = nil
+        darkMapImageData: Data? = nil,
+        upcomingPoints: [ProjectedRoutePoint] = [],
+        passedPoints: [ProjectedRoutePoint] = [],
+        hasMapBackdrop: Bool = false,
+        mapBackdropOffsetX: Double = 0,
+        mapBackdropOffsetY: Double = 0,
+        mapBackdropScale: Double = 1.0,
+        mapBackdropTilePx: Double = 512.0,
+        mapBackdropToken: Int = 0,
+        mapHeadingDeg: Double? = nil,
+        riderHeadingDeg: Double? = nil,
+        isNorthUp: Bool = false,
+        mapScaleMetersPerPx: Double = 1.6,
+        hasNextTurnPoint: Bool = false,
+        nextTurnX: Double = 0,
+        nextTurnY: Double = 0,
+        hasDestPoint: Bool = false,
+        destX: Double = 0,
+        destY: Double = 0,
+        routeProgress: Double = 0,
+        offRouteMeters: Double = 0,
+        isDemoRoute: Bool = false
     ) {
         self.status = status
+        self.travelMode = travelMode
         self.simpleMode = simpleMode
         self.destinationName = destinationName
         self.maneuver = maneuver
@@ -562,6 +767,27 @@ public struct NavigationHUDState: Equatable, Sendable {
         self.projectedRoutePoints = projectedRoutePoints
         self.isRerouting = isRerouting
         self.darkMapImageData = darkMapImageData
+        self.upcomingPoints = upcomingPoints
+        self.passedPoints = passedPoints
+        self.hasMapBackdrop = hasMapBackdrop
+        self.mapBackdropOffsetX = mapBackdropOffsetX
+        self.mapBackdropOffsetY = mapBackdropOffsetY
+        self.mapBackdropScale = mapBackdropScale
+        self.mapBackdropTilePx = mapBackdropTilePx
+        self.mapBackdropToken = mapBackdropToken
+        self.mapHeadingDeg = mapHeadingDeg ?? headingDegrees
+        self.riderHeadingDeg = riderHeadingDeg ?? headingDegrees
+        self.isNorthUp = isNorthUp
+        self.mapScaleMetersPerPx = mapScaleMetersPerPx
+        self.hasNextTurnPoint = hasNextTurnPoint
+        self.nextTurnX = nextTurnX
+        self.nextTurnY = nextTurnY
+        self.hasDestPoint = hasDestPoint
+        self.destX = destX
+        self.destY = destY
+        self.routeProgress = routeProgress
+        self.offRouteMeters = offRouteMeters
+        self.isDemoRoute = isDemoRoute
     }
 
     public var formattedManeuverDistance: String {

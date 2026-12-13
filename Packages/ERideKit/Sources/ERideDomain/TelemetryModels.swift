@@ -211,6 +211,200 @@ public struct TirePressureReading: Equatable, Codable, Sendable {
         let rt = rearTemperatureC.flatMap { $0.isFinite ? String(format: " %.0f°C", $0) : nil } ?? ""
         return "前 \(fp)\(ft)  |  后 \(rp)\(rt)"
     }
+
+    public static let samplePreview = TirePressureReading(
+        frontPressureBar: 2.4,
+        frontTemperatureC: 26,
+        rearPressureBar: 2.6,
+        rearTemperatureC: 29
+    )
+}
+
+/// Source domain for vehicle gear / riding-mode readout.
+public enum VehicleGearSource: String, Codable, Equatable, Hashable, Sendable {
+    case none
+    case vehicleHead
+    case externalController
+    case demo
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = VehicleGearSource(rawValue: raw) ?? .none
+    }
+}
+
+/// Real-time vehicle riding-mode / gear reading (e.g., A / E / D / S / X1 / X2).
+public struct VehicleGearReading: Codable, Equatable, Hashable, Sendable {
+    public var rawValue: Int?
+    public var label: String
+    public var source: VehicleGearSource
+    public var isSamplePreview: Bool
+
+    public var hasData: Bool {
+        source != .none && !label.isEmpty
+    }
+
+    public init(
+        rawValue: Int? = nil,
+        label: String = "",
+        source: VehicleGearSource = .none,
+        isSamplePreview: Bool = false
+    ) {
+        self.rawValue = rawValue
+        self.label = label
+        self.source = source
+        self.isSamplePreview = isSamplePreview
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.rawValue = (try? container.decodeIfPresent(Int.self, forKey: .rawValue)) ?? nil
+        self.label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        self.source = (try? container.decodeIfPresent(VehicleGearSource.self, forKey: .source)) ?? .none
+        self.isSamplePreview = (try? container.decodeIfPresent(Bool.self, forKey: .isSamplePreview)) ?? false
+    }
+
+    public static let samplePreview = VehicleGearReading(
+        rawValue: 3,
+        label: "S",
+        source: .demo,
+        isSamplePreview: true
+    )
+}
+
+/// Vendor-neutral boost / overdrive telemetry & visual state (hardware or algorithmic).
+public struct BoostReading: Codable, Equatable, Hashable, Sendable {
+    public var isEnabled: Bool
+    public var hasTank: Bool
+    public var isOpen: Bool
+    public var isActive: Bool
+    public var levelPercent: Double
+    public var intensity: Double
+    public var isHardwareSource: Bool
+    public var colorId: String
+    public var strobeDelaySec: Double
+
+    public init(
+        isEnabled: Bool = false,
+        hasTank: Bool = false,
+        isOpen: Bool = false,
+        isActive: Bool = false,
+        levelPercent: Double = 0,
+        intensity: Double = 0,
+        isHardwareSource: Bool = false,
+        colorId: String = "cyan",
+        strobeDelaySec: Double = 0.0
+    ) {
+        self.isEnabled = isEnabled
+        self.hasTank = hasTank
+        self.isOpen = isOpen
+        self.isActive = isActive
+        self.levelPercent = levelPercent.isFinite ? max(0, min(100, levelPercent)) : 0
+        self.intensity = intensity.isFinite ? max(0, min(1, intensity)) : 0
+        self.isHardwareSource = isHardwareSource
+        self.colorId = colorId.isEmpty ? "cyan" : colorId
+        self.strobeDelaySec = strobeDelaySec.isFinite ? max(0, min(3.0, strobeDelaySec)) : 0.0
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            isEnabled: (try? container.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? false,
+            hasTank: (try? container.decodeIfPresent(Bool.self, forKey: .hasTank)) ?? false,
+            isOpen: (try? container.decodeIfPresent(Bool.self, forKey: .isOpen)) ?? false,
+            isActive: (try? container.decodeIfPresent(Bool.self, forKey: .isActive)) ?? false,
+            levelPercent: (try? container.decodeIfPresent(Double.self, forKey: .levelPercent)) ?? 0,
+            intensity: (try? container.decodeIfPresent(Double.self, forKey: .intensity)) ?? 0,
+            isHardwareSource: (try? container.decodeIfPresent(Bool.self, forKey: .isHardwareSource)) ?? false,
+            colorId: (try? container.decodeIfPresent(String.self, forKey: .colorId)) ?? "cyan",
+            strobeDelaySec: (try? container.decodeIfPresent(Double.self, forKey: .strobeDelaySec)) ?? 0.0
+        )
+    }
+}
+
+/// Read-only per-frame wallpaper presentation parameters exposed to themes.
+public struct WallpaperPresentation: Codable, Equatable, Hashable, Sendable {
+    public var hasWallpaper: Bool
+    public var dimStrength: Double
+    public var imageLuminance: Double
+    public var dynamicRidingVeil: Bool
+
+    public init(
+        hasWallpaper: Bool = false,
+        dimStrength: Double = 0.48,
+        imageLuminance: Double = 0.45,
+        dynamicRidingVeil: Bool = true
+    ) {
+        self.hasWallpaper = hasWallpaper
+        self.dimStrength = dimStrength.isFinite ? max(0.0, min(0.85, dimStrength)) : 0.48
+        self.imageLuminance = imageLuminance.isFinite ? max(0.0, min(1.0, imageLuminance)) : 0.45
+        self.dynamicRidingVeil = dynamicRidingVeil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            hasWallpaper: (try? container.decodeIfPresent(Bool.self, forKey: .hasWallpaper)) ?? false,
+            dimStrength: (try? container.decodeIfPresent(Double.self, forKey: .dimStrength)) ?? 0.48,
+            imageLuminance: (try? container.decodeIfPresent(Double.self, forKey: .imageLuminance)) ?? 0.45,
+            dynamicRidingVeil: (try? container.decodeIfPresent(Bool.self, forKey: .dynamicRidingVeil)) ?? true
+        )
+    }
+}
+
+/// Persisted per-theme static wallpaper framing & readability configuration.
+public struct CustomWallpaperConfig: Codable, Equatable, Hashable, Sendable {
+    public static let minZoom: Double = 1.0
+    public static let maxZoom: Double = 4.0
+
+    public var isEnabled: Bool
+    public var zoom: Double
+    public var offsetX: Double
+    public var offsetY: Double
+    public var dimStrength: Double
+    public var imageLuminance: Double
+    public var dynamicRidingVeil: Bool
+
+    public init(
+        isEnabled: Bool = false,
+        zoom: Double = 1.0,
+        offsetX: Double = 0.0,
+        offsetY: Double = 0.0,
+        dimStrength: Double = 0.48,
+        imageLuminance: Double = 0.45,
+        dynamicRidingVeil: Bool = true
+    ) {
+        self.isEnabled = isEnabled
+        self.zoom = zoom
+        self.offsetX = offsetX
+        self.offsetY = offsetY
+        self.dimStrength = dimStrength
+        self.imageLuminance = imageLuminance
+        self.dynamicRidingVeil = dynamicRidingVeil
+    }
+
+    public func clamped() -> CustomWallpaperConfig {
+        CustomWallpaperConfig(
+            isEnabled: isEnabled,
+            zoom: zoom.isFinite ? max(Self.minZoom, min(Self.maxZoom, zoom)) : 1.0,
+            offsetX: offsetX.isFinite ? max(-1.0, min(1.0, offsetX)) : 0.0,
+            offsetY: offsetY.isFinite ? max(-1.0, min(1.0, offsetY)) : 0.0,
+            dimStrength: dimStrength.isFinite ? max(0.0, min(0.85, dimStrength)) : 0.48,
+            imageLuminance: imageLuminance.isFinite ? max(0.0, min(1.0, imageLuminance)) : 0.45,
+            dynamicRidingVeil: dynamicRidingVeil
+        )
+    }
+
+    public func toPresentation(hasImage: Bool) -> WallpaperPresentation {
+        let c = clamped()
+        return WallpaperPresentation(
+            hasWallpaper: c.isEnabled && hasImage,
+            dimStrength: c.dimStrength,
+            imageLuminance: c.imageLuminance,
+            dynamicRidingVeil: c.dynamicRidingVeil
+        )
+    }
 }
 
 /// Sanitized telemetry observation produced by a single domain plugin or sensor adapter.
@@ -492,6 +686,33 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
     public var navigation: NavigationHUDState?
     public var weather: WeatherReading?
 
+    // Extended Dashboard / Multi-Theme Channels (all defaulted for full backward compatibility)
+    public var vehicleTripDistanceKm: Double?
+    public var vehicleRunningTimeSec: TimeInterval?
+    public var maxLeftLeanDeg: Double
+    public var maxRightLeanDeg: Double
+    public var phoneBatteryLevel: Double?
+    public var phoneIsCharging: Bool
+    public var vehicleGear: VehicleGearReading
+    public var boost: BoostReading
+    public var wallpaper: WallpaperPresentation
+
+    /// Preferred trip distance for display (vehicle-reported trip mileage first, falling back to session distance).
+    public var displayedTripDistanceKm: Double {
+        if let v = vehicleTripDistanceKm, v.isFinite, v >= 0 {
+            return v
+        }
+        return tripDistanceKm.isFinite ? max(0, tripDistanceKm) : 0
+    }
+
+    /// Preferred trip duration for display (vehicle runtime first, falling back to session duration).
+    public var displayedTripDurationSec: TimeInterval {
+        if let v = vehicleRunningTimeSec, v.isFinite, v >= 0 {
+            return v
+        }
+        return tripDurationSec.isFinite ? max(0, tripDurationSec) : 0
+    }
+
     public init(
         timestamp: Date = Date(),
         uptime: TimeInterval = 0,
@@ -547,7 +768,16 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
         vehicleStatusRaw: UInt16? = nil,
         tirePressure: TirePressureReading? = nil,
         navigation: NavigationHUDState? = nil,
-        weather: WeatherReading? = nil
+        weather: WeatherReading? = nil,
+        vehicleTripDistanceKm: Double? = nil,
+        vehicleRunningTimeSec: TimeInterval? = nil,
+        maxLeftLeanDeg: Double = 0,
+        maxRightLeanDeg: Double = 0,
+        phoneBatteryLevel: Double? = nil,
+        phoneIsCharging: Bool = false,
+        vehicleGear: VehicleGearReading = VehicleGearReading(),
+        boost: BoostReading = BoostReading(),
+        wallpaper: WallpaperPresentation = WallpaperPresentation()
     ) {
         self.timestamp = timestamp
         self.uptime = uptime
@@ -604,6 +834,15 @@ public struct UnifiedRideSnapshot: Equatable, Sendable {
         self.tirePressure = tirePressure
         self.navigation = navigation
         self.weather = weather
+        self.vehicleTripDistanceKm = vehicleTripDistanceKm
+        self.vehicleRunningTimeSec = vehicleRunningTimeSec
+        self.maxLeftLeanDeg = maxLeftLeanDeg
+        self.maxRightLeanDeg = maxRightLeanDeg
+        self.phoneBatteryLevel = phoneBatteryLevel
+        self.phoneIsCharging = phoneIsCharging
+        self.vehicleGear = vehicleGear
+        self.boost = boost
+        self.wallpaper = wallpaper
     }
 
     /// Cardinal direction shorthand (N / NE / E / SE / S / SW / W / NW) or `--` if heading is unavailable.

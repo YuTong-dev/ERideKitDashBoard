@@ -17,6 +17,11 @@ public final class AppPreferencesStore: @unchecked Sendable {
         public var navTravelMode: NavigationTravelMode
         public var weatherAlertEnabled: Bool
         public var recentDestinations: [NavigationPOI]
+        public var favoriteThemeIDs: [String]
+        public var phoneDashboardHiDPIEnabled: Bool
+        public var boostEnabled: Bool
+        public var boostColorID: String
+        public var boostStrobeDelaySec: Double
 
         public init(
             appearanceMode: AppAppearanceMode = .system,
@@ -31,7 +36,12 @@ public final class AppPreferencesStore: @unchecked Sendable {
             navSimpleMode: Bool = false,
             navTravelMode: NavigationTravelMode = .ebike,
             weatherAlertEnabled: Bool = true,
-            recentDestinations: [NavigationPOI] = []
+            recentDestinations: [NavigationPOI] = [],
+            favoriteThemeIDs: [String] = [],
+            phoneDashboardHiDPIEnabled: Bool = true,
+            boostEnabled: Bool = false,
+            boostColorID: String = "cyan",
+            boostStrobeDelaySec: Double = 0.0
         ) {
             self.appearanceMode = appearanceMode
             self.selectedThemeID = selectedThemeID
@@ -46,6 +56,11 @@ public final class AppPreferencesStore: @unchecked Sendable {
             self.navTravelMode = navTravelMode
             self.weatherAlertEnabled = weatherAlertEnabled
             self.recentDestinations = recentDestinations
+            self.favoriteThemeIDs = favoriteThemeIDs
+            self.phoneDashboardHiDPIEnabled = phoneDashboardHiDPIEnabled
+            self.boostEnabled = boostEnabled
+            self.boostColorID = boostColorID.isEmpty ? "cyan" : boostColorID
+            self.boostStrobeDelaySec = boostStrobeDelaySec.isFinite ? max(0, min(3.0, boostStrobeDelaySec)) : 0.0
         }
 
         public static func clampPort(_ port: UInt16) -> UInt16 {
@@ -149,6 +164,69 @@ public final class AppPreferencesStore: @unchecked Sendable {
         }
     }
 
+    public var favoriteThemeIDs: [String] {
+        get { lock.withLock { _snapshot.favoriteThemeIDs } }
+        set {
+            var seen = Set<String>()
+            let deduped = newValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+            updateSnapshot {
+                $0.favoriteThemeIDs = deduped
+                defaults.set(deduped, forKey: Key.favoriteThemeIDs)
+            }
+        }
+    }
+
+    public func isFavoriteTheme(_ themeID: String) -> Bool {
+        let key = themeID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lock.withLock { _snapshot.favoriteThemeIDs.contains(key) }
+    }
+
+    @discardableResult
+    public func toggleFavoriteTheme(_ themeID: String) -> Bool {
+        let key = themeID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return false }
+        var isNowFavorite = false
+        updateSnapshot { state in
+            if let idx = state.favoriteThemeIDs.firstIndex(of: key) {
+                state.favoriteThemeIDs.remove(at: idx)
+                isNowFavorite = false
+            } else {
+                state.favoriteThemeIDs.insert(key, at: 0)
+                isNowFavorite = true
+            }
+            defaults.set(state.favoriteThemeIDs, forKey: Key.favoriteThemeIDs)
+        }
+        return isNowFavorite
+    }
+
+    public var phoneDashboardHiDPIEnabled: Bool {
+        get { lock.withLock { _snapshot.phoneDashboardHiDPIEnabled } }
+        set { updateSnapshot { $0.phoneDashboardHiDPIEnabled = newValue; defaults.set(newValue, forKey: Key.phoneDashboardHiDPIEnabled) } }
+    }
+
+    public var boostEnabled: Bool {
+        get { lock.withLock { _snapshot.boostEnabled } }
+        set { updateSnapshot { $0.boostEnabled = newValue; defaults.set(newValue, forKey: Key.boostEnabled) } }
+    }
+
+    public var boostColorID: String {
+        get { lock.withLock { _snapshot.boostColorID } }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let resolved = trimmed.isEmpty ? "cyan" : trimmed
+            updateSnapshot { $0.boostColorID = resolved; defaults.set(resolved, forKey: Key.boostColorID) }
+        }
+    }
+
+    public var boostStrobeDelaySec: Double {
+        get { lock.withLock { _snapshot.boostStrobeDelaySec } }
+        set {
+            let clamped = newValue.isFinite ? max(0, min(3.0, newValue)) : 0.0
+            updateSnapshot { $0.boostStrobeDelaySec = clamped; defaults.set(clamped, forKey: Key.boostStrobeDelaySec) }
+        }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let appearance = AppAppearanceMode(rawValue: defaults.string(forKey: Key.appearanceMode) ?? "") ?? .system
@@ -172,6 +250,14 @@ public final class AppPreferencesStore: @unchecked Sendable {
             destinations = []
         }
 
+        let favorites = (defaults.stringArray(forKey: Key.favoriteThemeIDs) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let phoneHiDPI = defaults.object(forKey: Key.phoneDashboardHiDPIEnabled) as? Bool ?? true
+        let boostOn = defaults.object(forKey: Key.boostEnabled) as? Bool ?? false
+        let boostCol = defaults.string(forKey: Key.boostColorID) ?? "cyan"
+        let boostDelay = defaults.object(forKey: Key.boostStrobeDelaySec) as? Double ?? 0.0
+
         self._snapshot = Snapshot(
             appearanceMode: appearance,
             selectedThemeID: themeID,
@@ -185,7 +271,12 @@ public final class AppPreferencesStore: @unchecked Sendable {
             navSimpleMode: navSimple,
             navTravelMode: travelMode,
             weatherAlertEnabled: weatherAlert,
-            recentDestinations: destinations
+            recentDestinations: destinations,
+            favoriteThemeIDs: favorites,
+            phoneDashboardHiDPIEnabled: phoneHiDPI,
+            boostEnabled: boostOn,
+            boostColorID: boostCol,
+            boostStrobeDelaySec: boostDelay
         )
     }
 
@@ -292,5 +383,10 @@ public final class AppPreferencesStore: @unchecked Sendable {
         static let navTravelMode = "eride.navTravelMode"
         static let weatherAlertEnabled = "eride.weatherAlertEnabled"
         static let recentDestinations = "eride.recentDestinations"
+        static let favoriteThemeIDs = "eride.favoriteThemeIDs"
+        static let phoneDashboardHiDPIEnabled = "eride.phoneDashboardHiDPIEnabled"
+        static let boostEnabled = "eride.boostEnabled"
+        static let boostColorID = "eride.boostColorID"
+        static let boostStrobeDelaySec = "eride.boostStrobeDelaySec"
     }
 }

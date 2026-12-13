@@ -121,7 +121,8 @@ final class PluginDisplayNinebotTests: XCTestCase {
         XCTAssertEqual(plugin.deliveryMode, .pushDriven(targetFps: 15))
         XCTAssertEqual(plugin.currentScreenProfile.width, 848)
         XCTAssertEqual(plugin.currentScreenProfile.height, 480)
-        XCTAssertEqual(plugin.currentScreenProfile.floatingKeepout?.x, 616)
+        XCTAssertEqual(plugin.currentScreenProfile.floatingKeepout?.x, 642)
+        XCTAssertEqual(plugin.currentScreenProfile.insets.top, 44)
 
         XCTAssertTrue(plugin.matchesNetworkContext(LocalNetworkContext(wifiIP: "192.168.1.42")))
         XCTAssertEqual(NinebotDisplayPlugin.suggestedTargetIP(for: LocalNetworkContext(wifiIP: "192.168.1.42")), "192.168.1.1")
@@ -137,10 +138,13 @@ final class PluginDisplayNinebotTests: XCTestCase {
 
         XCTAssertEqual(NinebotDashboardModel.fourThreeInch.screenProfile.width, 480)
         XCTAssertEqual(NinebotDashboardModel.fourThreeInch.screenProfile.height, 272)
-        XCTAssertNil(NinebotDashboardModel.fourThreeInch.screenProfile.floatingKeepout)
+        XCTAssertEqual(NinebotDashboardModel.fourThreeInch.screenProfile.insets.top, 28)
+        XCTAssertEqual(NinebotDashboardModel.fourThreeInch.screenProfile.floatingKeepout?.x, 348)
 
         XCTAssertEqual(NinebotDashboardModel.sevenInch.screenProfile.width, 1024)
         XCTAssertEqual(NinebotDashboardModel.sevenInch.screenProfile.height, 600)
+        XCTAssertEqual(NinebotDashboardModel.sevenInch.screenProfile.insets.top, 58)
+        XCTAssertEqual(NinebotDashboardModel.sevenInch.screenProfile.floatingKeepout?.x, 744)
     }
 
     func testDisplayFrameNativeBufferUnwrapAndPixelDataFallback() throws {

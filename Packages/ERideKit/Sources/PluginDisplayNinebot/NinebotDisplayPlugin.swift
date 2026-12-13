@@ -60,14 +60,15 @@ public enum NinebotDashboardModel: String, CaseIterable, Identifiable, Codable, 
                 displayName: displayName,
                 width: 848,
                 height: 480,
-                insets: DashInsets(top: 46, left: 0, bottom: 0, right: 0),
+                physicalInches: 5.0,
+                insets: DashInsets(top: 44, left: 0, bottom: 0, right: 0),
                 floatingKeepout: KeepoutZone(
                     id: "top_right_overlay",
                     anchor: .topRight,
-                    x: 616,
-                    y: 46,
-                    width: 232,
-                    height: 214,
+                    x: 642,
+                    y: 44,
+                    width: 202,
+                    height: 216,
                     label: "原生浮层"
                 ),
                 extraKeepouts: [
@@ -77,12 +78,13 @@ public enum NinebotDashboardModel: String, CaseIterable, Identifiable, Codable, 
                         x: 0,
                         y: 0,
                         width: 848,
-                        height: 46,
+                        height: 44,
                         label: "顶部状态栏"
                     )
                 ],
                 maxFps: 30,
-                preferredBitrateBps: 1_450_000
+                preferredBitrateBps: 1_450_000,
+                platformTags: ["ninebot"]
             )
         case .fourThreeInch:
             return DashScreenProfile(
@@ -90,11 +92,31 @@ public enum NinebotDashboardModel: String, CaseIterable, Identifiable, Codable, 
                 displayName: displayName,
                 width: 480,
                 height: 272,
-                insets: DashInsets(),
-                floatingKeepout: nil,
-                extraKeepouts: [],
+                physicalInches: 4.3,
+                insets: DashInsets(top: 28, left: 0, bottom: 0, right: 0),
+                floatingKeepout: KeepoutZone(
+                    id: "top_right_overlay_4_3in",
+                    anchor: .topRight,
+                    x: 348,
+                    y: 28,
+                    width: 130,
+                    height: 124,
+                    label: "原生浮层"
+                ),
+                extraKeepouts: [
+                    KeepoutZone(
+                        id: "top_status_bar_4_3in",
+                        anchor: .topBar,
+                        x: 0,
+                        y: 0,
+                        width: 480,
+                        height: 28,
+                        label: "顶部状态栏"
+                    )
+                ],
                 maxFps: 15,
-                preferredBitrateBps: 800_000
+                preferredBitrateBps: 800_000,
+                platformTags: ["ninebot"]
             )
         case .sevenInch:
             return DashScreenProfile(
@@ -102,14 +124,15 @@ public enum NinebotDashboardModel: String, CaseIterable, Identifiable, Codable, 
                 displayName: displayName,
                 width: 1024,
                 height: 600,
-                insets: DashInsets(top: 46, left: 0, bottom: 0, right: 0),
+                physicalInches: 7.0,
+                insets: DashInsets(top: 58, left: 0, bottom: 0, right: 0),
                 floatingKeepout: KeepoutZone(
                     id: "top_right_overlay_7in",
                     anchor: .topRight,
-                    x: 760,
-                    y: 46,
-                    width: 264,
-                    height: 240,
+                    x: 744,
+                    y: 58,
+                    width: 276,
+                    height: 274,
                     label: "原生浮层"
                 ),
                 extraKeepouts: [
@@ -119,12 +142,13 @@ public enum NinebotDashboardModel: String, CaseIterable, Identifiable, Codable, 
                         x: 0,
                         y: 0,
                         width: 1024,
-                        height: 46,
+                        height: 58,
                         label: "顶部状态栏"
                     )
                 ],
                 maxFps: 30,
-                preferredBitrateBps: 2_000_000
+                preferredBitrateBps: 2_000_000,
+                platformTags: ["ninebot"]
             )
         }
     }
