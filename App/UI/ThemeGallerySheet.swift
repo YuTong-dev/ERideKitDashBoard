@@ -37,8 +37,8 @@ struct ThemeGallerySheet: View {
                     physicalInches: 6.2,
                     insets: DashInsets(top: 0, left: 0, bottom: 0, right: 0),
                     floatingKeepout: nil,
-                    viewportCrop: ViewportCropSpec(sourceWidth: 848, sourceHeight: 480, cropTop: 48),
-                    maxFps: 30
+                    maxFps: 30,
+                    viewportCrop: ViewportCropSpec(sourceWidth: 848, sourceHeight: 480, cropTop: 48)
                 )
             case .phoneFull:
                 return DashScreenProfile.phoneFullScreen()

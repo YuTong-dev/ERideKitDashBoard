@@ -74,7 +74,12 @@ jobs:
         run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode swift
 
       - name: E2E Channel C (iOS Simulator Debug + Release Build & Symbol Gate)
-        run: python3 Tests/ERideKitE2ETests/run_e2e.py --mode xcode
+        run: |
+          if ! python3 Tests/ERideKitE2ETests/run_e2e.py --mode xcode; then
+            echo "=== Capturing full Debug xcodebuild diagnostics ==="
+            xcodebuild build -project ERideKitDashBoard.xcodeproj -scheme ERideKitDashBoard -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|warning:|note:" | head -n 120 || true
+            exit 1
+          fi
 
       - name: ERidePreviewCLI Self-Test & Render Visual Snapshots
         run: |

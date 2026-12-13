@@ -55,7 +55,7 @@ private func resolveScreen(_ key: String?) -> ScreenPresetEntry {
 
 private func makeSignals(stateName: String, drawKeepoutOverlay: Bool) -> RenderSignals {
     let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
-    let origin = TelemetryOrigin(slot: .vehicleHead, pluginID: "vehicle.preview", domain: .vehicleHead, label: "预览")
+    let origin = TelemetryOrigin(domain: .vehicleHead, pluginID: "vehicle.preview", displayLabel: "预览")
     let snap: UnifiedRideSnapshot
 
     switch stateName {
@@ -93,7 +93,7 @@ private func makeSignals(stateName: String, drawKeepoutOverlay: Bool) -> RenderS
             primaryOrigin: origin,
             speedKmh: 88.0,
             powerWatts: 5800.0,
-            powerLevel: .high,
+            powerLevel: .boost,
             busVoltageVolts: 74.2,
             lineCurrentAmps: 78.0,
             controllerTempC: 54.0,
@@ -186,7 +186,7 @@ private func makeSignals(stateName: String, drawKeepoutOverlay: Bool) -> RenderS
             primaryOrigin: origin,
             speedKmh: 45.0,
             powerWatts: 1350.0,
-            powerLevel: .medium,
+            powerLevel: .sport,
             batteryPercent: 61.0,
             batteryVoltageVolts: 73.8,
             batteryNominalVoltage: 72.0,
@@ -216,7 +216,7 @@ private func makeSignals(stateName: String, drawKeepoutOverlay: Bool) -> RenderS
             primaryOrigin: origin,
             speedKmh: 62.0,
             powerWatts: 2150.0,
-            powerLevel: .medium,
+            powerLevel: .sport,
             busVoltageVolts: 75.6,
             lineCurrentAmps: 28.4,
             controllerTempC: 42.0,
