@@ -1107,8 +1107,9 @@ final class RendererSnapshotTests: XCTestCase {
             glowColor: rgba(255, 0, 0, 0.5), skew: 1e18, align: .center, kern: 1e18, horizontal: false
         )
         let badReading = CanvasPowerReading(
-            watts: 1200, outputFrac: .nan, regenFrac: .infinity, holdFrac: 0.5,
-            level: .sport, flash: .nan, isOutput: true, outputScale: 2000, regenScale: 1000
+            watts: 1200, outputScale: 2000, regenScale: 1000,
+            outputFrac: .nan, regenFrac: .infinity, holdFrac: 0.5,
+            level: .sport, flash: .nan
         )
         XCTAssertFalse(canvas.tryDrawCachedPowerBar(
             rect: DashRect(x: .nan, y: 10, width: 100, height: 24),
