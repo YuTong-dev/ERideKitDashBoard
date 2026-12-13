@@ -16,6 +16,7 @@ Portions of the dashboard rendering kernel, reactive theme engine, dark map tile
   - `Packages/ERideKit/Sources/ERideRendering/` — `DashCanvas` abstraction, CoreText font/sprite caching, responsive layout solver, Boost/wallpaper overlays, and reactive built-in theme layouts (adapted for `ERideDomain` telemetry snapshots and multi-surface rendering; **zero** third-party game/anime IP artwork or `Firefly` assets are included)
   - `Packages/ERideKit/Sources/ERideNavigation/` — `GeoCoordMath` and `DarkMapTileProcessor` Mercator lockstep dark-tile pipeline
   - `Packages/ERideKit/Sources/PluginControllerAPT/` — APT / APT-F / A8 / V5 / V6 / AUSI BLE controller protocol framing (adapted into ERideKitDashBoard's Slot 3 `MotorControllerDriver` plugin interface)
+  - `Packages/ERideKit/Sources/PluginBattery*` & `ERideCore/BatteryResolver.swift` — Smart BMS protocol framing (`ANT`, `JK`, `Daly`, `JBD`, `TianPower`, `Yanyang`, `Lanbao`, `Luxing`, `Xiaoha BLE`) and hybrid energy-integration / OCV voltage SOC estimator improvements (adapted into ERideKitDashBoard's Slot 4 `SmartBMSDriver` microkernel plugin architecture)
 
 In accordance with GPL-3.0 Sections 5(a) and 7(b)–(e):
 - `ERideKitDashBoard` uses a distinct application name, branding, icons, and bundle identifier, and is clearly identified as an independent modified/adapted work rather than an official `NinebotDash` release.

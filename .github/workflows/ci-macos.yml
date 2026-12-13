@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   static-and-unit-tests:
-    name: 1. Static Guard, Channel A & 20 SwiftPM Test Targets
+    name: 1. Static Guard, Channel A & 26 SwiftPM Test Targets
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -66,7 +66,7 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
 
-      - name: SwiftPM Unit & Fuzz Tests (Packages/ERideKit — 20 test targets)
+      - name: SwiftPM Unit & Fuzz Tests (Packages/ERideKit — 26 test targets)
         run: swift test --package-path Packages/ERideKit
 
   e2e-channel-b:

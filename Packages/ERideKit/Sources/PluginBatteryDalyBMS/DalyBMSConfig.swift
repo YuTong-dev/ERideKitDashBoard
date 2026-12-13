@@ -4,11 +4,12 @@
 import ERideDomain
 import Foundation
 
-/// Wire protocol family selection for Daly Smart BMS (`0xA5` UART vs `0xD2` Modbus-RTU).
+/// Wire protocol family selection for Daly / 100Balance Smart BMS (`0xA5` UART, `0xD2` Modbus-RTU, `0x81` 48S Modbus-RTU).
 public enum DalyBMSProtocolVariant: String, Codable, CaseIterable, Equatable, Sendable {
     case auto = "auto"
     case classicA5 = "classic_a5"
     case modbusD2 = "modbus_d2"
+    case modbus81 = "modbus_81"
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()

@@ -184,7 +184,8 @@ public final class TelemetryHub: @unchecked Sendable {
                 packSpec: packSpec,
                 fieldAuthority: fieldAuthority,
                 rangePolicy: rangePolicy,
-                effectiveWhPerKm: effectiveWh
+                effectiveWhPerKm: effectiveWh,
+                uptime: safeNowUptime
             )
         }
 
@@ -272,7 +273,8 @@ public final class TelemetryHub: @unchecked Sendable {
             vehicleStatusRaw: arb.vehicleStatusRaw,
             tirePressure: arb.tirePressure,
             navigation: navigation,
-            weather: weather
+            weather: weather,
+            bmsSummary: arb.bmsSummary
         )
 
         let ownershipChanged: Bool = lock.withLock {

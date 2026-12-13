@@ -965,4 +965,121 @@ final class BLERadioBrokerTests: XCTestCase {
         XCTAssertTrue(states.values.contains(.connecting(peripheralName: "BoundController", peripheralID: pid)))
         XCTAssertTrue(session.state.isConnected)
     }
+
+    func testMergePerServiceConnectedPeripheralsRecordsOnlyMatchedServices() {
+        let p1 = UUID()
+        let p2 = UUID()
+        let p3 = UUID()
+
+        let merged = BLERadioBroker.mergePerServiceConnectedPeripherals([
+            (
+                serviceUUID: "FFE0",
+                peripherals: [
+                    (id: p1, name: "BMS-A", discoveredServices: []),
+                    (id: p2, name: "BMS-Dual", discoveredServices: [])
+                ]
+            ),
+            (
+                serviceUUID: "FF00",
+                peripherals: [
+                    (id: p2, name: "BMS-Dual", discoveredServices: []),
+                    (id: p3, name: nil, discoveredServices: ["FFF0"])
+                ]
+            )
+        ])
+
+        XCTAssertEqual(merged.count, 3)
+        XCTAssertEqual(merged[0].id, p1)
+        XCTAssertEqual(merged[0].advertisedServiceUUIDs, ["FFE0"])
+        XCTAssertEqual(merged[1].id, p2)
+        XCTAssertEqual(merged[1].advertisedServiceUUIDs, ["FFE0", "FF00"])
+        XCTAssertEqual(merged[2].id, p3)
+        XCTAssertEqual(merged[2].name, p3.uuidString)
+        XCTAssertEqual(merged[2].advertisedServiceUUIDs, ["FF00", "FFF0"])
+    }
+
+    func testMockSessionTryNextChannelWriteModeFlipAndAdditionalChannelScanPlan() async throws {
+        let broker = MockBLERadioBroker()
+        let pid = UUID()
+        broker.simulateDiscover(BLEDiscoveredPeripheral(
+            id: pid,
+            name: "MultiChannelBMS",
+            rssi: -46,
+            advertisedServiceUUIDs: ["FFE0"]
+        ))
+        broker.setSimulatedCharacteristics(
+            [
+                "FFE0": ["FFE1"],
+                "FF00": ["FF01", "FF02"]
+            ],
+            supportsBothWriteModes: true,
+            for: pid
+        )
+
+        let profile = BLELinkProfile(
+            slotID: .batteryBMS,
+            pluginID: "plugin.bms.multichannel",
+            serviceUUIDs: ["FFE0"],
+            notifyCharacteristicUUIDs: ["FFE1"],
+            writeCharacteristicUUIDs: ["FFE1"],
+            silentWriteFlipTimeoutSeconds: 1.0,
+            additionalChannels: [
+                BLEGATTChannel(serviceUUID: "FF00", writeCharacteristicUUID: "FF02", notifyCharacteristicUUID: "FF01")
+            ]
+        )
+
+        // Scan scheduler includes both primary and additional channel service UUIDs
+        broker.startScan(for: .batteryBMS, profile: profile, allowDuplicates: false)
+        XCTAssertEqual(
+            broker.currentScanPlan,
+            .active(serviceUUIDs: ["FF00", "FFE0"], allowDuplicates: false)
+        )
+        broker.stopScan(for: .batteryBMS)
+
+        let session = try XCTUnwrap(
+            try broker.openSession(
+                slot: .batteryBMS,
+                profile: profile,
+                permission: .whitelistedDisplayControl,
+                guardPolicy: AuditFramePolicy(allowedHeaderByte: 0xAA)
+            ) as? MockBLELinkSession
+        )
+
+        let discoveredCount = TestCollector<Int>()
+        let flipEvents = TestCollector<String>()
+        session.onCharacteristicsDiscovered = { map in
+            discoveredCount.append(map.count)
+        }
+        session.onWriteModeFlipped = { charUUID, modeDesc in
+            flipEvents.append("\(charUUID):\(modeDesc)")
+        }
+
+        try await session.connect(peripheralID: pid)
+        XCTAssertEqual(session.activeServiceUUID, "FFE0")
+        XCTAssertEqual(discoveredCount.values.count, 1)
+
+        // Write on channel 0 routes to FFE1, and silent write timeout emits onWriteModeFlipped
+        try session.write(Data([0xAA, 0x01]), to: nil)
+        XCTAssertEqual(session.sentWriteRequests.last?.characteristicUUID, "FFE1")
+        let flipped = session.evaluateSilentWriteTimeout(
+            for: "FFE1",
+            at: ProcessInfo.processInfo.systemUptime + 2.0
+        )
+        XCTAssertEqual(flipped, .withResponse)
+        XCTAssertEqual(flipEvents.values, ["FFE1:withResponse"])
+
+        // Switch to channel 1 (FF00 / FF02 / FF01) on same live connection
+        XCTAssertTrue(session.tryNextChannel())
+        XCTAssertEqual(session.activeServiceUUID, "FF00")
+        XCTAssertEqual(discoveredCount.values.count, 2)
+        XCTAssertTrue(session.lifecycleEvents.contains("setNotify:FFE1:false"))
+        XCTAssertTrue(session.lifecycleEvents.contains("setNotify:FF01:true"))
+
+        // Subsequent write with nil charUUID routes to active channel write characteristic FF02
+        try session.write(Data([0xAA, 0x02]), to: nil)
+        XCTAssertEqual(session.sentWriteRequests.last?.characteristicUUID, "FF02")
+
+        // No further candidate channels remain
+        XCTAssertFalse(session.tryNextChannel())
+    }
 }

@@ -1,6 +1,49 @@
 import XCTest
 @testable import ERideDomain
 
+private final class MinimalBackwardCompatSession: BLELinkSessionProtocol, @unchecked Sendable {
+    let slotID: BLESlotID = .batteryBMS
+    let permission: BLELinkPermission = .readOnlyTelemetry
+    var state: BLELinkSessionState = .idle
+    var connectedPeripheralID: UUID?
+    var connectedPeripheralName: String?
+    var discoveredCharacteristics: [String: [String]] = [:]
+    var onStateChanged: (@Sendable (BLELinkSessionState) -> Void)?
+    var onCharacteristicsDiscovered: (@Sendable ([String: [String]]) -> Void)?
+    var onValueReceived: (@Sendable (_ characteristicUUID: String, _ data: Data) -> Void)?
+    var onWriteFailure: (@Sendable (_ characteristicUUID: String, _ errorMessage: String) -> Void)?
+    var onLog: (@Sendable (String) -> Void)?
+    func connect(peripheralID: UUID) async throws {}
+    func disconnect() {}
+    func write(_ data: Data, auditFrame: Data?, to characteristicUUID: String?) throws {}
+    func readValue(characteristicUUID: String) {}
+    func setNotifyEnabled(_ enabled: Bool, characteristicUUID: String) {}
+}
+
+private struct MinimalBackwardCompatBMSDriver: SmartBMSDriver {
+    let pluginID = "bms.minimal"
+    let displayName = "Minimal BMS"
+    let linkProfile = BLELinkProfile(
+        slotID: .batteryBMS,
+        pluginID: "bms.minimal",
+        serviceUUIDs: ["FFE0"],
+        notifyCharacteristicUUIDs: ["FFE1"],
+        writeCharacteristicUUIDs: ["FFE2"],
+        additionalChannels: [
+            BLEGATTChannel(serviceUUID: "FF00", writeCharacteristicUUID: "FF02", notifyCharacteristicUUID: "FF01")
+        ]
+    )
+    let commandGuard: any CommandGuardPolicy = DenyAllCommandGuardPolicy()
+    let defaultPollIntervalMs = 1000
+    func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int { 0 }
+    func configure(profile: VehicleProfile) {}
+    func initialHandshakeCommands() -> [Data] { [] }
+    func pollCommand(nowUptime: TimeInterval) -> Data? { Data([0x01, 0x02]) }
+    func ingestNotification(data: Data, characteristicUUID: String, timestamp: Date, uptime: TimeInterval) -> [TelemetryObservation] { [] }
+    func ingestAdvertisement(_ peripheral: BLEDiscoveredPeripheral, uptime: TimeInterval) -> TelemetryObservation? { nil }
+    func resetSession() {}
+}
+
 final class LossyPersistenceTests: XCTestCase {
 
     // MARK: - 1. Legacy lingbo_ride_history.json Record Decoding
@@ -693,5 +736,130 @@ final class LossyPersistenceTests: XCTestCase {
         XCTAssertTrue(DisplayWakeState.active(modeID: "standard", rttMs: 18.0).isActive)
         XCTAssertFalse(DisplayWakeState.exitedByVehicle.isActiveOrWaking)
         XCTAssertFalse(DisplayWakeState.failed("timeout").isActiveOrWaking)
+    }
+
+    func testBLEGATTChannelAndLinkProfileAllCandidateServiceUUIDs() throws {
+        let ch1 = BLEGATTChannel(
+            serviceUUID: "0000FFE0-0000-1000-8000-00805F9B34FB",
+            writeCharacteristicUUID: "FFE2",
+            notifyCharacteristicUUID: "FFE1"
+        )
+        let ch2 = BLEGATTChannel(
+            serviceUUID: "FF00",
+            writeCharacteristicUUID: "FF02",
+            notifyCharacteristicUUID: "FF01"
+        )
+        let encoded = try JSONEncoder().encode([ch1, ch2])
+        let decoded = try JSONDecoder().decode([BLEGATTChannel].self, from: encoded)
+        XCTAssertEqual(decoded, [ch1, ch2])
+
+        let defaultProfile = BLELinkProfile(
+            slotID: .batteryBMS,
+            pluginID: "plugin.bms.default",
+            serviceUUIDs: ["FFE0"]
+        )
+        XCTAssertTrue(defaultProfile.additionalChannels.isEmpty)
+        XCTAssertEqual(defaultProfile.allCandidateServiceUUIDs, ["FFE0"])
+
+        let multiProfile = BLELinkProfile(
+            slotID: .batteryBMS,
+            pluginID: "plugin.bms.multi",
+            serviceUUIDs: ["FFE0"],
+            notifyCharacteristicUUIDs: ["FFE1"],
+            writeCharacteristicUUIDs: ["FFE1"],
+            additionalChannels: [ch1, ch2]
+        )
+        XCTAssertEqual(multiProfile.allCandidateServiceUUIDs, ["FFE0", "FF00"])
+    }
+
+    func testBMSTelemetrySummaryCodableLossyDecodingAndObservationDefaults() throws {
+        let summary = BMSTelemetrySummary(
+            cellCount: 20,
+            cellVoltagesVolts: [3.680, 3.695, 3.710, .nan],
+            minCellVolts: 3.680,
+            maxCellVolts: 3.710,
+            deltaCellMillivolts: nil,
+            remainingCapacityAh: 28.4,
+            designCapacityAh: 40.0,
+            cycleCount: 35,
+            sohPercent: 97.5,
+            cellTemperaturesC: [26.0, 29.5, .infinity],
+            mosfetTempC: 34.0,
+            chargeMosfetOn: true,
+            dischargeMosfetOn: true,
+            balancingActive: false,
+            faultCode: 0x04,
+            faultSummary: "单体过温",
+            protocolLabel: "Generic-BMS",
+            deviceModel: "BMS-20S",
+            firmwareVersion: "v2.1"
+        )
+        XCTAssertEqual(summary.cellVoltagesVolts, [3.680, 3.695, 3.710])
+        XCTAssertEqual(summary.cellTemperaturesC, [26.0, 29.5])
+        XCTAssertEqual(summary.resolvedCellCount, 20)
+        XCTAssertEqual(summary.resolvedMinCellVolts ?? 0, 3.680, accuracy: 0.0001)
+        XCTAssertEqual(summary.resolvedMaxCellVolts ?? 0, 3.710, accuracy: 0.0001)
+        XCTAssertEqual(summary.resolvedDeltaCellMillivolts, 30)
+        XCTAssertEqual(summary.maxCellTemperatureC ?? 0, 29.5, accuracy: 0.01)
+        XCTAssertTrue(summary.hasFault)
+
+        let roundTripped = try JSONDecoder().decode(BMSTelemetrySummary.self, from: JSONEncoder().encode(summary))
+        XCTAssertEqual(roundTripped, summary)
+
+        let corruptJSON = """
+        {
+          "cellCount": "twenty",
+          "cellVoltagesVolts": [3.70, "bad", 3.75],
+          "remainingCapacityAh": "full",
+          "cycleCount": true,
+          "cellTemperaturesC": [25.0, null, 28.0],
+          "faultCode": "invalid",
+          "protocolLabel": "Fallback-Proto"
+        }
+        """
+        let lossy = try JSONDecoder().decode(
+            BMSTelemetrySummary.self,
+            from: XCTUnwrap(corruptJSON.data(using: .utf8))
+        )
+        XCTAssertNil(lossy.cellCount)
+        XCTAssertEqual(lossy.resolvedCellCount, 2)
+        XCTAssertEqual(lossy.cellVoltagesVolts, [3.70, 3.75])
+        XCTAssertEqual(lossy.resolvedDeltaCellMillivolts, 50)
+        XCTAssertEqual(lossy.cellTemperaturesC, [25.0, 28.0])
+        XCTAssertEqual(lossy.faultCode, 0)
+        XCTAssertFalse(lossy.hasFault)
+        XCTAssertEqual(lossy.protocolLabel, "Fallback-Proto")
+
+        // Extreme finite cell voltages clamp safely without Int overflow traps
+        let extremeSummary = BMSTelemetrySummary(minCellVolts: 0.0, maxCellVolts: 1e20)
+        XCTAssertEqual(extremeSummary.resolvedDeltaCellMillivolts, Int.max / 2)
+
+        let origin = TelemetryOrigin(domain: .batteryBMS, pluginID: "bms.test", displayLabel: "BMS")
+        let defaultObs = TelemetryObservation(origin: origin, observedUptime: 1.0)
+        XCTAssertNil(defaultObs.bmsSummary)
+        let obsWithSummary = TelemetryObservation(origin: origin, observedUptime: 2.0, bmsSummary: summary)
+        XCTAssertEqual(obsWithSummary.bmsSummary, summary)
+
+        let defaultSnap = UnifiedRideSnapshot()
+        XCTAssertNil(defaultSnap.bmsSummary)
+        let snapWithSummary = UnifiedRideSnapshot(bmsSummary: summary)
+        XCTAssertEqual(snapWithSummary.bmsSummary, summary)
+    }
+
+    func testSmartBMSDriverAndBLELinkSessionProtocolBackwardCompatibleDefaults() {
+        let session: any BLELinkSessionProtocol = MinimalBackwardCompatSession()
+        XCTAssertNil(session.activeServiceUUID)
+        XCTAssertNil(session.onWriteModeFlipped)
+        session.onWriteModeFlipped = { _, _ in }
+        XCTAssertFalse(session.tryNextChannel())
+
+        let driver: any SmartBMSDriver = MinimalBackwardCompatBMSDriver()
+        XCTAssertFalse(driver.passiveAdvertisementOnly)
+        XCTAssertEqual(driver.linkProfile(forDeviceNameHint: "BMS-A"), driver.linkProfile)
+        driver.onSessionConnected(deviceName: "BMS-A", activeServiceUUID: "FFE0")
+        XCTAssertEqual(driver.pollCommands(nowUptime: 10.0), [Data([0x01, 0x02])])
+        XCTAssertTrue(driver.notifyCharacteristicMatches("0000FFE1-0000-1000-8000-00805F9B34FB"))
+        XCTAssertTrue(driver.notifyCharacteristicMatches("FF01"))
+        XCTAssertFalse(driver.notifyCharacteristicMatches("FFF9"))
     }
 }

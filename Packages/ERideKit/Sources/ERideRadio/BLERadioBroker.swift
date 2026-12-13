@@ -162,34 +162,44 @@ public final class BLERadioBroker: NSObject, BLERadioBrokerProtocol, CBCentralMa
     }
 
     public func retrieveSystemConnectedPeripherals(serviceUUIDs: [String]) -> [BLEDiscoveredPeripheral] {
-        guard bluetoothAvailable else {
+        guard bluetoothAvailable, let central else {
             return []
         }
 
-        let cbuuids = serviceUUIDs.compactMap(BLERadioUUID.parseCBUUID)
-        guard !cbuuids.isEmpty, let central else {
+        var uniqueCBUUIDs: [CBUUID] = []
+        var seenServiceKeys = Set<String>()
+        for rawUUID in serviceUUIDs {
+            guard let parsed = BLERadioUUID.parseCBUUID(rawUUID) else { continue }
+            let norm = BLERadioUUID.normalize(parsed.uuidString)
+            if seenServiceKeys.insert(norm).inserted {
+                uniqueCBUUIDs.append(parsed)
+            }
+        }
+        guard !uniqueCBUUIDs.isEmpty else {
             return []
         }
 
-        let connected = central.retrieveConnectedPeripherals(withServices: cbuuids)
-        let now = Date()
-        let mapped: [BLEDiscoveredPeripheral] = connected.map { peripheral in
-            BLEDiscoveredPeripheral(
-                id: peripheral.identifier,
-                name: peripheral.name ?? peripheral.identifier.uuidString,
-                rssi: 0,
-                advertisedServiceUUIDs: serviceUUIDs.map(BLERadioUUID.normalize),
-                manufacturerData: nil,
-                localName: peripheral.name,
-                isSystemConnected: true,
-                lastSeen: now
-            )
+        var peripheralsByID: [UUID: CBPeripheral] = [:]
+        var perServiceResults: [(serviceUUID: String, peripherals: [(id: UUID, name: String?, discoveredServices: [String])])] = []
+
+        for cbuuid in uniqueCBUUIDs {
+            let serviceKey = BLERadioUUID.normalize(cbuuid.uuidString)
+            let matched = central.retrieveConnectedPeripherals(withServices: [cbuuid])
+            var entries: [(id: UUID, name: String?, discoveredServices: [String])] = []
+            for peripheral in matched {
+                peripheralsByID[peripheral.identifier] = peripheral
+                let discovered = (peripheral.services ?? []).map { $0.uuid.uuidString }
+                entries.append((id: peripheral.identifier, name: peripheral.name, discoveredServices: discovered))
+            }
+            perServiceResults.append((serviceUUID: serviceKey, peripherals: entries))
         }
+
+        let mapped = Self.mergePerServiceConnectedPeripherals(perServiceResults, now: Date())
 
         var insertedAny = false
         lock.lock()
-        for peripheral in connected {
-            _cbPeripheralsByID[peripheral.identifier] = peripheral
+        for (id, peripheral) in peripheralsByID {
+            _cbPeripheralsByID[id] = peripheral
         }
         for item in mapped where _discoveredByID[item.id] == nil {
             _discoveredByID[item.id] = item
@@ -209,6 +219,57 @@ public final class BLERadioBroker: NSObject, BLERadioBrokerProtocol, CBCentralMa
         }
 
         return mapped
+    }
+
+    /// Deduplicates per-service system-connected peripheral queries while recording ONLY
+    /// the service UUIDs that actually matched each peripheral (plus any cached GATT services).
+    internal static func mergePerServiceConnectedPeripherals(
+        _ perServiceResults: [(serviceUUID: String, peripherals: [(id: UUID, name: String?, discoveredServices: [String])])],
+        now: Date = Date()
+    ) -> [BLEDiscoveredPeripheral] {
+        var orderedIDs: [UUID] = []
+        var seenIDs = Set<UUID>()
+        var namesByID: [UUID: String] = [:]
+        var servicesByID: [UUID: [String]] = [:]
+
+        func appendUniqueService(_ raw: String, for id: UUID) {
+            let norm = BLERadioUUID.normalize(raw)
+            guard !norm.isEmpty else { return }
+            var list = servicesByID[id] ?? []
+            if !list.contains(where: { BLERadioUUID.matches($0, norm) }) {
+                list.append(norm)
+                servicesByID[id] = list
+            }
+        }
+
+        for batch in perServiceResults {
+            for item in batch.peripherals {
+                if seenIDs.insert(item.id).inserted {
+                    orderedIDs.append(item.id)
+                }
+                if let candidate = item.name, !candidate.isEmpty, namesByID[item.id] == nil {
+                    namesByID[item.id] = candidate
+                }
+                appendUniqueService(batch.serviceUUID, for: item.id)
+                for discovered in item.discoveredServices {
+                    appendUniqueService(discovered, for: item.id)
+                }
+            }
+        }
+
+        return orderedIDs.map { id in
+            let rawName = namesByID[id]
+            return BLEDiscoveredPeripheral(
+                id: id,
+                name: rawName ?? id.uuidString,
+                rssi: 0,
+                advertisedServiceUUIDs: servicesByID[id] ?? [],
+                manufacturerData: nil,
+                localName: rawName,
+                isSystemConnected: true,
+                lastSeen: now
+            )
+        }
     }
 
     public func acquireLease(peripheralID: UUID, for slot: BLESlotID) -> Bool {

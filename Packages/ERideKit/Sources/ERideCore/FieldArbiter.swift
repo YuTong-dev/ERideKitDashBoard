@@ -46,6 +46,7 @@ public enum FieldArbiter {
         public var batteryBMSConnected: Bool
 
         public var powerEvidences: [PowerEvidence]
+        public var bmsSummary: BMSTelemetrySummary?
 
         public init(
             ownership: FieldOwnershipMap = FieldOwnershipMap(),
@@ -81,7 +82,8 @@ public enum FieldArbiter {
             vehicleHeadConnected: Bool = false,
             controllerConnected: Bool = false,
             batteryBMSConnected: Bool = false,
-            powerEvidences: [PowerEvidence] = []
+            powerEvidences: [PowerEvidence] = [],
+            bmsSummary: BMSTelemetrySummary? = nil
         ) {
             self.ownership = ownership
             self.primaryOrigin = primaryOrigin
@@ -117,6 +119,7 @@ public enum FieldArbiter {
             self.controllerConnected = controllerConnected
             self.batteryBMSConnected = batteryBMSConnected
             self.powerEvidences = powerEvidences
+            self.bmsSummary = bmsSummary
         }
     }
 
@@ -280,10 +283,11 @@ public enum FieldArbiter {
             .filter { $0.origin.domain == .phoneSensor }
             .sorted { $0.observedUptime > $1.observedUptime }
             .first
-        let latestBMS = fresh
+        let latestBMSList = fresh
             .filter { $0.origin.domain == .batteryBMS }
             .sorted { $0.observedUptime > $1.observedUptime }
-            .first
+        let latestBMS = latestBMSList.first
+        let latestBMSSummary = latestBMSList.compactMap(\.bmsSummary).first
 
         let resolvedBusVoltage = finiteDouble(powerPick?.observation.busVoltageVolts)
             ?? finiteDouble(latestController?.busVoltageVolts)
@@ -332,7 +336,8 @@ public enum FieldArbiter {
             vehicleHeadConnected: latestVehicleHead != nil,
             controllerConnected: latestController != nil,
             batteryBMSConnected: latestBMS != nil,
-            powerEvidences: freshEvidences
+            powerEvidences: freshEvidences,
+            bmsSummary: latestBMSSummary
         )
     }
 

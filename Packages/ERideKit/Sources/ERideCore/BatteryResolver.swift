@@ -24,14 +24,18 @@ public struct VoltageBatteryEstimate: Equatable, Sendable {
     }
 }
 
-/// Bus-voltage SOC estimator supporting 48V–96V platforms × NCM / LFP / LeadAcid chemistries,
-/// discharge sag compensation, low-pass EMA smoothing, and 18V hysteresis platform auto-lock.
+/// Hybrid bus-voltage + energy-integration SOC estimator supporting 48V–96V platforms × NCM / LFP / LeadAcid
+/// chemistries, capacity-scaled internal-resistance sag compensation, settled rest OCV re-anchoring,
+/// and chemistry-aware auto-platform lock with hysteresis and low-load guard.
 public struct VoltageBatteryEstimator: Sendable {
     public static let minValidVoltage: Double = 20.0
     public static let maxValidVoltage: Double = 135.0
 
     private var lockedAutoNominalVoltage: Double?
     private var filteredPercent: Double?
+    private var filteredVoltage: Double?
+    private var lastUpdateUptime: TimeInterval?
+    private var restSinceUptime: TimeInterval?
     private var lastPlatform: BatteryVoltagePlatform?
     private var lastChemistry: BatteryChemistry?
 
@@ -40,6 +44,9 @@ public struct VoltageBatteryEstimator: Sendable {
     public mutating func reset() {
         lockedAutoNominalVoltage = nil
         filteredPercent = nil
+        filteredVoltage = nil
+        lastUpdateUptime = nil
+        restSinceUptime = nil
         lastPlatform = nil
         lastChemistry = nil
     }
@@ -50,7 +57,8 @@ public struct VoltageBatteryEstimator: Sendable {
         platform: BatteryVoltagePlatform,
         chemistry: BatteryChemistry,
         capacityAh: Double,
-        whPerKm: Double
+        whPerKm: Double,
+        uptime: TimeInterval? = nil
     ) -> VoltageBatteryEstimate {
         guard voltage.isFinite,
               voltage > Self.minValidVoltage,
@@ -67,40 +75,116 @@ public struct VoltageBatteryEstimator: Sendable {
         if lastPlatform != platform || lastChemistry != chemistry {
             lockedAutoNominalVoltage = nil
             filteredPercent = nil
+            filteredVoltage = nil
+            lastUpdateUptime = nil
+            restSinceUptime = nil
             lastPlatform = platform
             lastChemistry = chemistry
         }
+
+        let safeCurrent = currentAmps.isFinite ? currentAmps : 0.0
+        let safeCapacityAh = min(max(capacityAh.isFinite ? capacityAh : 30.0, 5.0), 300.0)
+        let powerWatts = voltage * safeCurrent
+        let absPower = abs(powerWatts)
+        let isLowLoad = absPower < 80.0
+
+        let validUptime = uptime.flatMap { $0.isFinite ? $0 : nil }
+        let dt: Double
+        if let now = validUptime {
+            if let prevUptime = lastUpdateUptime {
+                dt = min(max(now - prevUptime, 0.0), 2.5)
+            } else {
+                dt = 0.0
+            }
+            lastUpdateUptime = now
+            if isLowLoad {
+                if restSinceUptime == nil {
+                    restSinceUptime = now
+                }
+            } else {
+                restSinceUptime = nil
+            }
+        } else {
+            dt = 0.0
+        }
+        let restDuration: Double = {
+            guard let now = validUptime, let since = restSinceUptime else { return 0.0 }
+            return max(0.0, now - since)
+        }()
+
         let prevLocked = lockedAutoNominalVoltage
-        let nominal = resolveNominalVoltage(voltage: voltage, platform: platform)
+        let nominal = resolveNominalVoltage(
+            voltage: voltage,
+            platform: platform,
+            chemistry: chemistry,
+            isLowLoad: isLowLoad
+        )
         if platform == .auto, prevLocked != nil, prevLocked != nominal {
             filteredPercent = nil
-        }
-        let safeCurrent = currentAmps.isFinite ? currentAmps : 0
-
-        let internalResistance: Double
-        switch chemistry {
-        case .ncm:
-            internalResistance = nominal >= 84 ? 0.065 : (nominal >= 72 ? 0.055 : 0.045)
-        case .lfp:
-            internalResistance = nominal >= 84 ? 0.060 : (nominal >= 72 ? 0.050 : 0.040)
-        case .leadAcid:
-            internalResistance = nominal >= 84 ? 0.115 : (nominal >= 72 ? 0.100 : 0.085)
+            filteredVoltage = nil
+            restSinceUptime = validUptime.flatMap { isLowLoad ? $0 : nil }
         }
 
-        let sagCompensation = min(4.5, max(-1.5, safeCurrent * internalResistance))
-        let restVoltage = voltage + sagCompensation
+        // Smooth filtered voltage for clean rest OCV anchoring
+        let filtV: Double
+        if let prevV = filteredVoltage, dt > 0 {
+            let vTau = absPower < 20.0 ? 6.0 : 1.2
+            let vAlpha = 1.0 - exp(-dt / vTau)
+            filtV = prevV + (voltage - prevV) * vAlpha
+        } else {
+            filtV = voltage
+        }
+        filteredVoltage = filtV
+
+        // Capacity-scaled internal resistance sag compensation
+        let rInt = Self.estimatedInternalResistanceOhms(
+            nominalVoltage: nominal,
+            chemistry: chemistry,
+            capacityAh: safeCapacityAh
+        )
+        let maxComp = nominal * 0.125
+        let restVoltage: Double
+        if absPower >= 20.0 || abs(safeCurrent) >= 0.25 {
+            let sagCompensation = min(maxComp, max(-maxComp, safeCurrent * rInt))
+            restVoltage = voltage + sagCompensation
+        } else {
+            restVoltage = filtV
+        }
 
         let rawPercent = Self.lookupPercent(restVoltage: restVoltage, nominal: nominal, chemistry: chemistry)
         let smoothed: Double
         if let prev = filteredPercent {
-            let alpha = abs(safeCurrent) > 5.0 ? 0.04 : 0.14
-            smoothed = prev + (rawPercent - prev) * alpha
+            if validUptime != nil && dt > 0 {
+                // Hybrid energy integration (94% discharge efficiency, 80% regen recovery)
+                let totalWh = max(120.0, nominal * safeCapacityAh)
+                let effectiveWatts = powerWatts >= 0 ? (powerWatts / 0.94) : (powerWatts * 0.80)
+                let deltaWh = effectiveWatts * (dt / 3600.0)
+                let deltaSoc = -(deltaWh / totalWh) * 100.0
+                var soc = min(max(prev + deltaSoc, 0.0), 100.0)
+
+                if isLowLoad && restDuration >= 4.0 {
+                    // Settled at rest: fast upward snap after charging (diff > 8% -> tau 2.5s), gentle drift otherwise
+                    let restOcv = Self.lookupPercent(restVoltage: filtV, nominal: nominal, chemistry: chemistry)
+                    let diff = restOcv - soc
+                    let tau = diff > 8.0 ? 2.5 : 22.0
+                    let alpha = 1.0 - exp(-dt / tau)
+                    soc += diff * alpha
+                } else {
+                    // Under load or unsettled: slow OCV anchor (tau = 180s) to suppress sag swings
+                    let alpha = 1.0 - exp(-dt / 180.0)
+                    soc += (rawPercent - soc) * alpha
+                }
+                smoothed = min(max(soc, 0.0), 100.0)
+            } else {
+                let alpha = abs(safeCurrent) > 5.0 ? 0.04 : 0.14
+                smoothed = min(max(prev + (rawPercent - prev) * alpha, 0.0), 100.0)
+            }
         } else {
-            smoothed = rawPercent
+            smoothed = min(max(rawPercent, 0.0), 100.0)
         }
         filteredPercent = smoothed
 
-        let totalWh = nominal * max(5.0, capacityAh.isFinite ? capacityAh : 30.0)
+        let totalWh = nominal * safeCapacityAh
         let remainingWh = totalWh * (smoothed / 100.0)
         let rangeKm = remainingWh / max(8.0, whPerKm.isFinite ? whPerKm : 28.0)
 
@@ -113,35 +197,109 @@ public struct VoltageBatteryEstimator: Sendable {
         )
     }
 
-    public mutating func resolveNominalVoltage(voltage: Double, platform: BatteryVoltagePlatform) -> Double {
+    /// Capacity-scaled pack internal resistance estimate (Ohms) across 48V–96V and all chemistries.
+    public static func estimatedInternalResistanceOhms(
+        nominalVoltage: Double,
+        chemistry: BatteryChemistry,
+        capacityAh: Double
+    ) -> Double {
+        let safeNominal: Int
+        if nominalVoltage.isFinite {
+            let clamped = min(max(nominalVoltage, 24.0), 120.0)
+            safeNominal = Int(clamped.rounded())
+        } else {
+            safeNominal = 72
+        }
+        let baseAt24Ah: Double
+        switch (safeNominal, chemistry) {
+        case (48, .ncm):      baseAt24Ah = 0.095
+        case (60, .ncm):      baseAt24Ah = 0.120
+        case (72, .ncm):      baseAt24Ah = 0.145
+        case (84, .ncm):      baseAt24Ah = 0.170
+        case (_, .ncm):       baseAt24Ah = 0.195
+        case (48, .lfp):      baseAt24Ah = 0.085
+        case (60, .lfp):      baseAt24Ah = 0.105
+        case (72, .lfp):      baseAt24Ah = 0.130
+        case (84, .lfp):      baseAt24Ah = 0.150
+        case (_, .lfp):       baseAt24Ah = 0.175
+        case (48, .leadAcid): baseAt24Ah = 0.180
+        case (60, .leadAcid): baseAt24Ah = 0.225
+        case (72, .leadAcid): baseAt24Ah = 0.270
+        case (84, .leadAcid): baseAt24Ah = 0.315
+        default:              baseAt24Ah = 0.360
+        }
+        let safeCap = max(10.0, capacityAh.isFinite ? capacityAh : 30.0)
+        return baseAt24Ah * (24.0 / safeCap)
+    }
+
+    /// Pure chemistry-aware 48V–96V nominal voltage classifier.
+    public static func detectNominalVoltage(
+        voltage: Double,
+        chemistry: BatteryChemistry = .ncm
+    ) -> Double {
+        let (cut60, cut72, cut84, cut96) = autoPlatformThresholds(for: chemistry)
+        if voltage >= cut96 { return 96.0 }
+        if voltage >= cut84 { return 84.0 }
+        if voltage >= cut72 { return 72.0 }
+        if voltage >= cut60 { return 60.0 }
+        return 48.0
+    }
+
+    private static func autoPlatformThresholds(
+        for chemistry: BatteryChemistry
+    ) -> (cut60: Double, cut72: Double, cut84: Double, cut96: Double) {
+        switch chemistry {
+        case .ncm:
+            // 13S (39.0..54.6V) | 16S-17S (51.0..71.0V) | 20S (60.0..84.0V) | 23S-24S (70.0..97.5V) | 27S (80.0..111.5V)
+            return (55.5, 68.5, 85.5, 98.0)
+        case .lfp:
+            // 16S (44.8..56.0V) | 20S (56.0..70.0V) | 24S (67.2..84.0V) | 28S (78.4..98.0V) | 32S (89.6..112.0V)
+            return (56.8, 71.0, 85.5, 99.0)
+        case .leadAcid:
+            // 4-block (42.5..52.8V) | 5-block (53.0..66.0V) | 6-block (63.5..79.2V) | 7-block (74.2..92.4V) | 8-block (85.0..105.6V)
+            return (54.5, 67.0, 80.5, 93.5)
+        }
+    }
+
+    private static func upperUnlockThreshold(for lockedNominal: Int, chemistry: BatteryChemistry) -> Double {
+        switch (lockedNominal, chemistry) {
+        case (48, .ncm):      return 57.5
+        case (60, .ncm):      return 73.0
+        case (72, .ncm):      return 85.5
+        case (84, .ncm):      return 98.0
+        case (48, .lfp):      return 58.5
+        case (60, .lfp):      return 73.0
+        case (72, .lfp):      return 86.0
+        case (84, .lfp):      return 99.5
+        case (48, .leadAcid): return 56.0
+        case (60, .leadAcid): return 68.5
+        case (72, .leadAcid): return 82.0
+        case (84, .leadAcid): return 95.0
+        default:              return Self.maxValidVoltage
+        }
+    }
+
+    public mutating func resolveNominalVoltage(
+        voltage: Double,
+        platform: BatteryVoltagePlatform,
+        chemistry: BatteryChemistry = .ncm,
+        isLowLoad: Bool = true
+    ) -> Double {
         if platform != .auto {
             return Double(platform.rawValue)
         }
         if let locked = lockedAutoNominalVoltage {
-            let upperUnlock: Double
-            switch Int(locked) {
-            case 48: upperUnlock = 57.5
-            case 60: upperUnlock = 73.0
-            case 72: upperUnlock = 85.5
-            case 84: upperUnlock = 98.0
-            default: upperUnlock = Self.maxValidVoltage
+            // Low-load guard: never flip a locked platform during active discharge sag or regen spike.
+            if !isLowLoad {
+                return locked
             }
+            let safeLocked = locked.isFinite ? Int(min(max(locked, 0.0), 1000.0).rounded()) : 72
+            let upperUnlock = Self.upperUnlockThreshold(for: safeLocked, chemistry: chemistry)
             if voltage > (locked - 18.0) && voltage < upperUnlock {
                 return locked
             }
         }
-        let detected: Double
-        if voltage >= 98.0 {
-            detected = 96.0
-        } else if voltage >= 85.5 {
-            detected = 84.0
-        } else if voltage >= 66.5 {
-            detected = 72.0
-        } else if voltage >= 55.5 {
-            detected = 60.0
-        } else {
-            detected = 48.0
-        }
+        let detected = Self.detectNominalVoltage(voltage: voltage, chemistry: chemistry)
         lockedAutoNominalVoltage = detected
         return detected
     }
@@ -253,7 +411,8 @@ public struct BatteryResolver: Sendable {
         packSpec: BatteryPackSpec,
         fieldAuthority: FieldAuthorityPolicy,
         rangePolicy: RangePolicy,
-        effectiveWhPerKm: Double
+        effectiveWhPerKm: Double,
+        uptime: TimeInterval? = nil
     ) -> BatteryResolution {
         let validVoltage: Double? = arbitratedVoltage.flatMap {
             ($0.isFinite && $0 > 0.1) ? $0 : nil
@@ -266,7 +425,8 @@ public struct BatteryResolver: Sendable {
                 platform: packSpec.platform,
                 chemistry: packSpec.chemistry,
                 capacityAh: packSpec.capacityAh,
-                whPerKm: effectiveWhPerKm
+                whPerKm: effectiveWhPerKm,
+                uptime: uptime
             )
             return est.isAvailable ? est : nil
         }

@@ -18,26 +18,41 @@ private final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Senda
     private var _connectCalls = 0
     private var _disconnectCalls = 0
     private var _lastConnectMode: BLELinkConnectMode?
+    private var _candidateServices: [String] = []
+    private var _activeServiceIndex: Int = 0
+    private var _tryNextChannelCalls = 0
 
     var onStateChanged: (@Sendable (BLELinkSessionState) -> Void)?
     var onCharacteristicsDiscovered: (@Sendable ([String: [String]]) -> Void)?
     var onValueReceived: (@Sendable (_ characteristicUUID: String, _ data: Data) -> Void)?
     var onWriteFailure: (@Sendable (_ characteristicUUID: String, _ errorMessage: String) -> Void)?
+    var onWriteModeFlipped: (@Sendable (_ characteristicUUID: String, _ newModeDescription: String) -> Void)?
     var onLog: (@Sendable (String) -> Void)?
 
     var state: BLELinkSessionState { lock.withLock { _state } }
     var connectedPeripheralID: UUID? { lock.withLock { _connectedPeripheralID } }
     var connectedPeripheralName: String? { lock.withLock { _connectedPeripheralName } }
     var discoveredCharacteristics: [String: [String]] { lock.withLock { _discoveredCharacteristics } }
+    var activeServiceUUID: String? {
+        lock.withLock {
+            guard _activeServiceIndex < _candidateServices.count else { return nil }
+            return _candidateServices[_activeServiceIndex]
+        }
+    }
     var writtenPayloads: [(data: Data, charUUID: String?)] { lock.withLock { _writtenPayloads } }
     var connectCalls: Int { lock.withLock { _connectCalls } }
     var disconnectCalls: Int { lock.withLock { _disconnectCalls } }
+    var tryNextChannelCalls: Int { lock.withLock { _tryNextChannelCalls } }
     var lastConnectMode: BLELinkConnectMode? { lock.withLock { _lastConnectMode } }
 
     var shouldFailConnect = false
     var connectErrorOverride: (any Error & Sendable)?
     var autoDiscoverOnConnect = true
     var characteristicMap: [String: [String]] = ["FFF0": ["FFF1", "FFF2"]]
+    var candidateServices: [String] {
+        get { lock.withLock { _candidateServices } }
+        set { lock.withLock { _candidateServices = newValue; _activeServiceIndex = 0 } }
+    }
     var connectDelayNanoseconds: UInt64 = 0
     fileprivate weak var broker: MockBLERadioBroker?
 
@@ -129,8 +144,24 @@ private final class MockBLELinkSession: BLELinkSessionProtocol, @unchecked Senda
     func readValue(characteristicUUID: String) {}
     func setNotifyEnabled(_ enabled: Bool, characteristicUUID: String) {}
 
+    func tryNextChannel() -> Bool {
+        let map: [String: [String]]? = lock.withLock {
+            _tryNextChannelCalls += 1
+            guard _activeServiceIndex + 1 < _candidateServices.count else { return nil }
+            _activeServiceIndex += 1
+            return _discoveredCharacteristics
+        }
+        guard let map else { return false }
+        onCharacteristicsDiscovered?(map)
+        return true
+    }
+
     func simulateIncoming(characteristicUUID: String, data: Data) {
         onValueReceived?(characteristicUUID, data)
+    }
+
+    func simulateWriteModeFlipped(characteristicUUID: String, newModeDescription: String) {
+        onWriteModeFlipped?(characteristicUUID, newModeDescription)
     }
 }
 
@@ -398,6 +429,94 @@ private struct MockBMSDriver: SmartBMSDriver {
         )
     }
 
+    func resetSession() {}
+}
+
+private struct PassiveBroadcastBMSDriver: SmartBMSDriver {
+    let pluginID = "plugin.bms.passive"
+    let displayName = "PassiveBroadcastBMS"
+    let linkProfile = BLELinkProfile(
+        slotID: .batteryBMS,
+        pluginID: "plugin.bms.passive",
+        serviceUUIDs: ["FFE0"],
+        requiresUnfilteredForegroundScan: true
+    )
+    let commandGuard: any CommandGuardPolicy = DenyAllCommandGuardPolicy()
+    let defaultPollIntervalMs = 1000
+    let passiveAdvertisementOnly = true
+    let targetID: UUID
+
+    func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int {
+        if let boundPeripheralID { return peripheral.id == boundPeripheralID ? 100 : 0 }
+        return peripheral.id == targetID ? 95 : 0
+    }
+    func configure(profile: VehicleProfile) {}
+    func initialHandshakeCommands() -> [Data] { [] }
+    func pollCommand(nowUptime: TimeInterval) -> Data? { nil }
+    func ingestNotification(data: Data, characteristicUUID: String, timestamp: Date, uptime: TimeInterval) -> [TelemetryObservation] { [] }
+    func ingestAdvertisement(_ peripheral: BLEDiscoveredPeripheral, uptime: TimeInterval) -> TelemetryObservation? {
+        guard let mfg = peripheral.manufacturerData, mfg.count >= 1 else { return nil }
+        let soc = Double([UInt8](mfg)[0])
+        let origin = TelemetryOrigin(domain: .batteryBMS, pluginID: pluginID, displayLabel: displayName)
+        return TelemetryObservation(
+            origin: origin,
+            observedUptime: uptime,
+            batteryPercent: soc,
+            batteryVoltageVolts: 52.8,
+            powerEvidence: PowerEvidence(origin: origin, state: .on, tier: .ignitionSwitched, observedUptime: uptime)
+        )
+    }
+    func resetSession() {}
+}
+
+private final class MultiChannelBMSDriver: SmartBMSDriver, @unchecked Sendable {
+    let pluginID = "plugin.bms.multichannel"
+    let displayName = "MultiChannelBMS"
+    let linkProfile = BLELinkProfile(
+        slotID: .batteryBMS,
+        pluginID: "plugin.bms.multichannel",
+        serviceUUIDs: ["FFE0"],
+        notifyCharacteristicUUIDs: ["FFE1"],
+        writeCharacteristicUUIDs: ["FFE1"],
+        additionalChannels: [
+            BLEGATTChannel(serviceUUID: "FF00", writeCharacteristicUUID: "FF02", notifyCharacteristicUUID: "FF01")
+        ]
+    )
+    let commandGuard: any CommandGuardPolicy = DenyAllCommandGuardPolicy()
+    let defaultPollIntervalMs = 250
+    let targetID: UUID
+
+    private let lock = NSLock()
+    private var _connectedServices: [String] = []
+    var connectedServices: [String] { lock.withLock { _connectedServices } }
+
+    init(targetID: UUID) { self.targetID = targetID }
+
+    func matchConfidence(for peripheral: BLEDiscoveredPeripheral, boundPeripheralID: UUID?) -> Int {
+        peripheral.id == targetID ? 95 : 0
+    }
+    func configure(profile: VehicleProfile) {}
+    func onSessionConnected(deviceName: String, activeServiceUUID: String?) {
+        lock.withLock { _connectedServices.append(activeServiceUUID ?? "nil") }
+    }
+    func initialHandshakeCommands() -> [Data] { [Data([0xAA, 0x01])] }
+    func pollCommand(nowUptime: TimeInterval) -> Data? { nil }
+    func pollCommands(nowUptime: TimeInterval) -> [Data] {
+        [Data([0xBB, 0x01]), Data([0xBB, 0x02])]
+    }
+    func ingestNotification(data: Data, characteristicUUID: String, timestamp: Date, uptime: TimeInterval) -> [TelemetryObservation] {
+        let origin = TelemetryOrigin(domain: .batteryBMS, pluginID: pluginID, displayLabel: displayName)
+        return [
+            TelemetryObservation(
+                origin: origin,
+                observedUptime: uptime,
+                timestamp: timestamp,
+                batteryPercent: 81.0,
+                batteryVoltageVolts: 74.2
+            )
+        ]
+    }
+    func ingestAdvertisement(_ peripheral: BLEDiscoveredPeripheral, uptime: TimeInterval) -> TelemetryObservation? { nil }
     func resetSession() {}
 }
 
@@ -1537,5 +1656,188 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         XCTAssertFalse(singleSession.writtenPayloads.isEmpty)
         XCTAssertTrue(singleSession.writtenPayloads.allSatisfy { $0.charUUID == "FFF2" })
         singleClient.stop()
+    }
+
+    func testGenericBatteryClientPassiveAdvertisementOnlyNeverOpensGATTSession() async throws {
+        let broker = MockBLERadioBroker()
+        let bmsID = UUID()
+        let driver = PassiveBroadcastBMSDriver(targetID: bmsID)
+        let client = GenericBatteryClient(
+            driver: driver,
+            broker: broker,
+            watchdogTimeoutSeconds: 0.20,
+            bindBrokerDiscovery: true
+        )
+        let recorder = ObservationRecorder()
+        client.onObservation = { recorder.append($0) }
+
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(
+                id: bmsID,
+                name: "BroadcastPack",
+                rssi: -52,
+                advertisedServiceUUIDs: ["FFE0"],
+                manufacturerData: Data([87])
+            )
+        ], notify: false)
+
+        client.start()
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        // Never opens GATT session or acquires lease; stays scanning and ingests adv telemetry
+        XCTAssertTrue(broker.openedSessions.isEmpty)
+        XCTAssertNil(broker.leaseHolder(for: bmsID))
+        XCTAssertEqual(client.state, .scanning)
+        let captured = recorder.snapshot()
+        XCTAssertGreaterThanOrEqual(captured.count, 1)
+        XCTAssertEqual(captured.last?.batteryPercent, 87.0)
+        XCTAssertEqual(captured.last?.powerEvidence?.tier, .ineligible)
+
+        // Explicit connect(deviceID:) binds without opening GATT
+        client.connect(deviceID: bmsID)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(broker.openedSessions.isEmpty)
+        XCTAssertEqual(client.boundPeripheralID, bmsID)
+        client.stop()
+    }
+
+    func testGenericBatteryClientMultiChannelSwitchWriteModeFlipReplayAndMultiPollCommands() async throws {
+        let broker = MockBLERadioBroker()
+        let bmsID = UUID()
+        broker.nextSessionConfigurator = { session in
+            session.candidateServices = ["FFE0", "FF00"]
+        }
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(id: bmsID, name: "MultiBMS", rssi: -50, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+
+        let driver = MultiChannelBMSDriver(targetID: bmsID)
+        let client = GenericBatteryClient(
+            driver: driver,
+            broker: broker,
+            watchdogTimeoutSeconds: 0.50,
+            backoffBaseSeconds: 0.20,
+            bindBrokerDiscovery: false
+        )
+        client.start()
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let session = try XCTUnwrap(broker.openedSessions.first)
+        XCTAssertEqual(driver.connectedServices, ["FFE0"])
+        XCTAssertTrue(session.writtenPayloads.allSatisfy { $0.charUUID == nil })
+        let initialHandshakeCount = session.writtenPayloads.filter { $0.data == Data([0xAA, 0x01]) }.count
+        XCTAssertEqual(initialHandshakeCount, 1)
+
+        // Write mode flip before first valid frame replays initialHandshakeCommands()
+        session.simulateWriteModeFlipped(characteristicUUID: "FFE1", newModeDescription: "withResponse")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(session.writtenPayloads.filter { $0.data == Data([0xAA, 0x01]) }.count, 2)
+
+        // Watchdog timeout with zero valid frames calls tryNextChannel() on the same live session (no disconnect)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(broker.openedSessions.count, 1)
+        XCTAssertEqual(session.tryNextChannelCalls, 1)
+        XCTAssertEqual(driver.connectedServices, ["FFE0", "FF00"])
+
+        // Deliver valid frames on channel 2, keeping watchdog fed while waiting for spaced multi-command poll
+        session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
+        try await Task.sleep(nanoseconds: 260_000_000)
+        session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
+        try await Task.sleep(nanoseconds: 220_000_000)
+        XCTAssertTrue(session.writtenPayloads.contains { $0.data == Data([0xBB, 0x01]) })
+        XCTAssertTrue(session.writtenPayloads.contains { $0.data == Data([0xBB, 0x02]) })
+
+        // Write mode flip AFTER valid frame on live session must NOT replay handshake
+        session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
+        let handshakesBeforeLateFlip = session.writtenPayloads.filter { $0.data == Data([0xAA, 0x01]) }.count
+        session.simulateWriteModeFlipped(characteristicUUID: "FF02", newModeDescription: "withoutResponse")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(broker.openedSessions.count, 1)
+        XCTAssertTrue(client.state.isConnected)
+        XCTAssertEqual(session.writtenPayloads.filter { $0.data == Data([0xAA, 0x01]) }.count, handshakesBeforeLateFlip)
+
+        client.stop()
+    }
+
+    func testGenericBatteryClientBackgroundStandbyModeSuspendsAndResumes() async throws {
+        let broker = MockBLERadioBroker()
+        let bmsID = UUID()
+        broker.setDiscovered([
+            BLEDiscoveredPeripheral(id: bmsID, name: "StandbyBMS", rssi: -48, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+
+        let driver = MockBMSDriver(confidenceMap: [bmsID: 95], defaultPollIntervalMs: 120)
+        let client = GenericBatteryClient(
+            driver: driver,
+            broker: broker,
+            watchdogTimeoutSeconds: 0.50,
+            backoffBaseSeconds: 0.08,
+            bindBrokerDiscovery: false
+        )
+        client.start()
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let session = try XCTUnwrap(broker.openedSessions.first)
+        session.simulateIncoming(characteristicUUID: "FFE1", data: Data([0x01]))
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        // Enter background standby -> suspends poll & watchdog so session stays connected past 0.50s watchdog
+        client.setBackgroundStandbyMode(true)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertTrue(client.isInBackgroundStandby)
+        let writesAtStandby = session.writtenPayloads.count
+
+        try await Task.sleep(nanoseconds: 650_000_000)
+        XCTAssertEqual(session.writtenPayloads.count, writesAtStandby, "No poll frames may fire while in background standby")
+        XCTAssertEqual(session.disconnectCalls, 0, "Watchdog must stay suspended during background standby")
+        XCTAssertTrue(client.state.isConnected)
+
+        // Resume foreground -> triggers immediate poll & restores timers
+        client.setBackgroundStandbyMode(false)
+        try await Task.sleep(nanoseconds: 180_000_000)
+        XCTAssertFalse(client.isInBackgroundStandby)
+        XCTAssertGreaterThan(session.writtenPayloads.count, writesAtStandby)
+
+        client.stop()
+    }
+
+    func testFieldArbiterAndTelemetryHubPropagateBMSTelemetrySummary() {
+        let hub = TelemetryHub()
+        let bmsOrigin = TelemetryOrigin(domain: .batteryBMS, pluginID: "plugin.bms.test", displayLabel: "SmartBMS")
+        let summary = BMSTelemetrySummary(
+            cellCount: 16,
+            cellVoltagesVolts: [3.310, 3.325],
+            minCellVolts: 3.310,
+            maxCellVolts: 3.325,
+            deltaCellMillivolts: 15,
+            remainingCapacityAh: 42.0,
+            designCapacityAh: 50.0,
+            cycleCount: 18,
+            sohPercent: 99.0,
+            cellTemperaturesC: [24.0, 26.5],
+            mosfetTempC: 31.0,
+            chargeMosfetOn: true,
+            dischargeMosfetOn: true,
+            balancingActive: false,
+            faultCode: 0,
+            protocolLabel: "TestBMS-16S"
+        )
+
+        hub.publish(TelemetryObservation(
+            origin: bmsOrigin,
+            observedUptime: 20.0,
+            batteryPercent: 84.0,
+            batteryVoltageVolts: 53.1,
+            bmsSummary: summary
+        ))
+
+        let live = hub.produceSnapshot(profile: nil, nowUptime: 22.0)
+        XCTAssertTrue(live.snapshot.batteryBMSConnected)
+        XCTAssertEqual(live.snapshot.bmsSummary, summary)
+
+        // Stale after 8.0s BMS maxAge -> bmsSummary clears to nil
+        let stale = hub.produceSnapshot(profile: nil, nowUptime: 30.0)
+        XCTAssertFalse(stale.snapshot.batteryBMSConnected)
+        XCTAssertNil(stale.snapshot.bmsSummary)
     }
 }

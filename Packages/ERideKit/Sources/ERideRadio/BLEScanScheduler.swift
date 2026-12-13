@@ -73,7 +73,7 @@ public struct BLEScanScheduler: Sendable {
 
         let anyAllowDuplicates = requests.values.contains { $0.allowDuplicates }
         let requiresUnfiltered = requests.values.contains {
-            $0.profile.requiresUnfilteredForegroundScan || $0.profile.serviceUUIDs.isEmpty
+            $0.profile.requiresUnfilteredForegroundScan || $0.profile.allCandidateServiceUUIDs.isEmpty
         }
 
         if requiresUnfiltered {
@@ -82,7 +82,7 @@ public struct BLEScanScheduler: Sendable {
 
         var mergedUUIDs = Set<String>()
         for request in requests.values {
-            for rawUUID in request.profile.serviceUUIDs {
+            for rawUUID in request.profile.allCandidateServiceUUIDs {
                 if let parsed = BLERadioUUID.parseCBUUID(rawUUID) {
                     mergedUUIDs.insert(parsed.uuidString.uppercased())
                 }
