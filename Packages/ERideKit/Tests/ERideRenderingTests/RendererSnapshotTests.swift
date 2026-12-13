@@ -569,13 +569,136 @@ final class RendererSnapshotTests: XCTestCase {
         XCTAssertGreaterThan(cache.totalByteCount, 0)
         XCTAssertEqual(missPixels, hitPixels, "Cache hit must be bit-for-bit identical to cache miss")
 
-        // Pixel parity between cached offscreen composite and direct draw (allowing <=2 LSB premultiply rounding).
-        var maxChannelDiff = 0
-        for i in 0..<directPixels.count {
-            let diff = abs(Int(directPixels[i]) - Int(hitPixels[i]))
-            if diff > maxChannelDiff { maxChannelDiff = diff }
+        // Pixel parity between cached offscreen composite and direct draw (allowing <=3 LSB premultiply rounding).
+        func maxPixelChannelDiff(
+            _ a: [UInt8],
+            _ b: [UInt8],
+            width w: Int
+        ) -> (diff: Int, x: Int, y: Int, ch: Int, av: UInt8, bv: UInt8) {
+            var best = (diff: 0, x: 0, y: 0, ch: 0, av: UInt8(0), bv: UInt8(0))
+            for i in 0..<min(a.count, b.count) {
+                let d = abs(Int(a[i]) - Int(b[i]))
+                if d > best.diff {
+                    let px = i / 4
+                    best = (d, px % w, px / w, i % 4, a[i], b[i])
+                }
+            }
+            return best
         }
-        XCTAssertLessThanOrEqual(maxChannelDiff, 3)
+
+        let combinedDiff = maxPixelChannelDiff(directPixels, hitPixels, width: width)
+        XCTAssertLessThanOrEqual(
+            combinedDiff.diff,
+            3,
+            "Combined cache mismatch at (\(combinedDiff.x),\(combinedDiff.y)) ch=\(combinedDiff.ch): direct=\(combinedDiff.av) cached=\(combinedDiff.bv)"
+        )
+
+        // Verify individual primitives at fractional coordinates AND 2x HiDPI scale.
+        func assertSinglePrimitiveParity(
+            label: String,
+            scale: CGFloat,
+            draw: (CoreGraphicsDashCanvas) -> Void
+        ) throws {
+            let pw = Int(CGFloat(width) * scale)
+            let ph = Int(CGFloat(height) * scale)
+            func renderOne(cache: DashVectorRenderCache?) -> [UInt8] {
+                var pixels = [UInt8](repeating: 0, count: pw * ph * 4)
+                let ok = pixels.withUnsafeMutableBytes { buf -> Bool in
+                    guard let base = buf.baseAddress,
+                          let ctx = CGContext(
+                              data: base,
+                              width: pw,
+                              height: ph,
+                              bitsPerComponent: 8,
+                              bytesPerRow: pw * 4,
+                              space: colorSpace,
+                              bitmapInfo: bitmapInfo
+                          ) else { return false }
+                    ctx.translateBy(x: 0, y: CGFloat(ph))
+                    ctx.scaleBy(x: scale, y: -scale)
+                    ctx.setAllowsAntialiasing(true)
+                    ctx.setShouldAntialias(true)
+                    ctx.setAllowsFontSmoothing(true)
+                    ctx.setShouldSmoothFonts(true)
+                    let canvas = CoreGraphicsDashCanvas(
+                        ctx: ctx,
+                        screen: .standard5Inch,
+                        colorSpace: colorSpace,
+                        vectorCache: cache,
+                        shadowScale: scale
+                    )
+                    canvas.fillRect(rect: DashRect(x: 0, y: 0, width: Double(width), height: Double(height)), color: rgba(0, 0, 0, 1))
+                    draw(canvas)
+                    return true
+                }
+                XCTAssertTrue(ok)
+                return pixels
+            }
+            let localCache = DashVectorRenderCache()
+            let direct = renderOne(cache: nil)
+            let miss = renderOne(cache: localCache)
+            let hit = renderOne(cache: localCache)
+            XCTAssertGreaterThan(localCache.totalEntryCount, 0, "\(label): expected cache population")
+            XCTAssertEqual(miss, hit, "\(label): cache hit must be bit-identical to miss")
+            let delta = maxPixelChannelDiff(direct, hit, width: pw)
+            XCTAssertLessThanOrEqual(
+                delta.diff,
+                3,
+                "\(label) (scale=\(scale)) mismatch at (\(delta.x),\(delta.y)) ch=\(delta.ch): direct=\(delta.av) cached=\(delta.bv)"
+            )
+        }
+
+        try assertSinglePrimitiveParity(label: "gradientText-fractional-1x", scale: 1.0) { canvas in
+            canvas.drawGradientText(
+                text: "88",
+                x: 100.37,
+                y: 62.64,
+                size: 56,
+                colors: [rgba(255, 255, 255, 1), rgba(246, 28, 48, 1)],
+                glowColor: rgba(246, 28, 48, 0.55),
+                skew: 0.08,
+                align: .center,
+                kern: -1.2,
+                horizontal: false
+            )
+        }
+        try assertSinglePrimitiveParity(label: "gradientText-fractional-2x", scale: 2.0) { canvas in
+            canvas.drawGradientText(
+                text: "128",
+                x: 160.25,
+                y: 88.75,
+                size: 48,
+                colors: [rgba(255, 255, 255, 1), rgba(40, 210, 255, 1)],
+                glowColor: rgba(40, 210, 255, 0.50),
+                skew: 0.05,
+                align: .center,
+                kern: -1.0,
+                horizontal: true
+            )
+        }
+        try assertSinglePrimitiveParity(label: "powerBar-fractional-1x", scale: 1.0) { canvas in
+            let pfx = CanvasPowerFXState()
+            let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 45, powerWatts: 1200), nowUptime: 5.0))
+            let reading = computePowerReading(state: pfx, s: snap)
+            drawPowerBar(
+                canvas: canvas,
+                rect: DashRect(x: 20.4, y: 120.7, width: 200, height: 34),
+                segments: 14,
+                reading: reading,
+                dark: true
+            )
+        }
+        try assertSinglePrimitiveParity(label: "chromeBezel-fractional-2x", scale: 2.0) { canvas in
+            ThemeClusterHelpers.drawMachinedChromeBezel(
+                canvas: canvas,
+                cx: 160.35,
+                cy: 90.65,
+                radius: 46,
+                outerWidth: 4.0,
+                withTopBloom: true,
+                alpha: 1.0
+            )
+        }
 
         cache.clear()
         XCTAssertEqual(cache.totalEntryCount, 0)

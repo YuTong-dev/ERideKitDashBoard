@@ -34,20 +34,19 @@ public final class DashVectorRenderCache: @unchecked Sendable {
         let colors: [QuantizedColor]
         let glowColor: QuantizedColor
         let skewMilli: Int
+        let align: DashTextAlign
         let kernTenths: Int
         let horizontal: Bool
-        let pxScaleTwentieths: Int
+        let pxScaleMilli: Int
         let shadowBlurTenths: Int
+        let subPxX64: Int
+        let subPxY64: Int
     }
 
     internal struct GradientTextEntry {
         let image: CGImage
-        let originX: CGFloat
-        let originY: CGFloat
-        let logicalW: CGFloat
-        let logicalH: CGFloat
-        let lineWidth: CGFloat
-        let capHeight: CGFloat
+        let originPxX: Int
+        let originPxY: Int
         let bytes: Int
         var lastTick: UInt64
     }
@@ -66,8 +65,10 @@ public final class DashVectorRenderCache: @unchecked Sendable {
         let outputFracHalfPct: Int
         let regenFracHalfPct: Int
         let flashPct: Int
-        let pxScaleTwentieths: Int
+        let pxScaleMilli: Int
         let shadowScaleTenths: Int
+        let subPxX64: Int
+        let subPxY64: Int
     }
 
     internal struct ChromeBezelKey: Hashable {
@@ -75,22 +76,24 @@ public final class DashVectorRenderCache: @unchecked Sendable {
         let outerWidthTenths: Int
         let withTopBloom: Bool
         let alphaMilli: Int
-        let pxScaleTwentieths: Int
+        let pxScaleMilli: Int
+        let subPxX64: Int
+        let subPxY64: Int
     }
 
     internal struct StaticSpriteKey: Hashable {
         let tag: String
         let design: DashFontDesign
         let halfExtentInt: Int
-        let pxScaleTwentieths: Int
+        let pxScaleMilli: Int
+        let subPxX64: Int
+        let subPxY64: Int
     }
 
     internal struct BitmapEntry {
         let image: CGImage
-        let padX: CGFloat
-        let padY: CGFloat
-        let logicalW: CGFloat
-        let logicalH: CGFloat
+        let originPxX: Int
+        let originPxY: Int
         let bytes: Int
         var lastTick: UInt64
     }
@@ -772,6 +775,7 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         if let cache = vectorCache,
            text.count <= 32,
            let pxScale = alignedUniformPixelScale() {
+            let phase = pixelAnchorPhase(logicalX: CGFloat(x), logicalY: CGFloat(y), pxScale: pxScale)
             let key = DashVectorRenderCache.GradientTextKey(
                 text: text,
                 sizeTenths: Int((size * 10.0).rounded()),
@@ -779,13 +783,16 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
                 colors: colors.map { DashVectorRenderCache.QuantizedColor($0) },
                 glowColor: DashVectorRenderCache.QuantizedColor(glowColor),
                 skewMilli: Int((safeSkew * 1000.0).rounded()),
+                align: align,
                 kernTenths: Int((safeKern * 10.0).rounded()),
                 horizontal: horizontal,
-                pxScaleTwentieths: Int((pxScale * 20.0).rounded()),
-                shadowBlurTenths: Int((blurPx * 10.0).rounded())
+                pxScaleMilli: Int((pxScale * 1000.0).rounded()),
+                shadowBlurTenths: Int((blurPx * 10.0).rounded()),
+                subPxX64: phase.subKeyX,
+                subPxY64: phase.subKeyY
             )
             if let hit = cache.lookupGradientText(key) {
-                blitGradientTextEntry(hit, x: CGFloat(x), y: CGFloat(y), align: align)
+                blitPixelAlignedImage(hit.image, phase: phase, originPxX: hit.originPxX, originPxY: hit.originPxY)
                 return
             }
             if let rendered = renderGradientTextBitmap(
@@ -794,13 +801,14 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
                 colors: colors,
                 glowColor: glowColor,
                 safeSkew: safeSkew,
+                align: align,
                 safeKern: safeKern,
                 horizontal: horizontal,
-                pxScale: pxScale,
+                phase: phase,
                 blurPx: blurPx
             ) {
                 cache.storeGradientText(key, entry: rendered)
-                blitGradientTextEntry(rendered, x: CGFloat(x), y: CGFloat(y), align: align)
+                blitPixelAlignedImage(rendered.image, phase: phase, originPxX: rendered.originPxX, originPxY: rendered.originPxY)
                 return
             }
         }
@@ -919,6 +927,7 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         let lit = reading.isOutput ? iMin(safeSegments, iMax(1, ceilInt(reading.outputFrac * toDouble(safeSegments)))) : 0
         let holdIdx = reading.holdFrac > 0.01 ? iMin(safeSegments - 1, ceilInt(reading.holdFrac * toDouble(safeSegments)) - 1) : -1
 
+        let phase = pixelAnchorPhase(logicalX: CGFloat(rect.x), logicalY: CGFloat(rect.y), pxScale: pxScale)
         let key = DashVectorRenderCache.PowerBarKey(
             wTenths: Int((rect.width * 10.0).rounded()),
             hTenths: Int((rect.height * 10.0).rounded()),
@@ -933,12 +942,14 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             outputFracHalfPct: Int((reading.outputFrac * 200.0).rounded()),
             regenFracHalfPct: Int((reading.regenFrac * 200.0).rounded()),
             flashPct: Int((reading.flash * 100.0).rounded()),
-            pxScaleTwentieths: Int((pxScale * 20.0).rounded()),
-            shadowScaleTenths: Int((shadowScale * 10.0).rounded())
+            pxScaleMilli: Int((pxScale * 1000.0).rounded()),
+            shadowScaleTenths: Int((shadowScale * 10.0).rounded()),
+            subPxX64: phase.subKeyX,
+            subPxY64: phase.subKeyY
         )
 
         if let hit = cache.lookupPowerBar(key) {
-            blitBitmapEntry(hit, atX: CGFloat(rect.x), atY: CGFloat(rect.y))
+            blitPixelAlignedImage(hit.image, phase: phase, originPxX: hit.originPxX, originPxY: hit.originPxY)
             return true
         }
 
@@ -950,10 +961,12 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             shadowPadLogical = ceil(max(6.0, abs(skew) + 4.0))
         }
 
-        let logicalW = rect.width + shadowPadLogical * 2.0
-        let logicalH = rect.height + shadowPadLogical * 2.0
-        let pixelW = Int(ceil(logicalW * Double(pxScale)))
-        let pixelH = Int(ceil(logicalH * Double(pxScale)))
+        let originPxX = Int(floor(phase.subPxX + CGFloat(-shadowPadLogical) * pxScale))
+        let endPxX = Int(ceil(phase.subPxX + CGFloat(rect.width + shadowPadLogical) * pxScale))
+        let originPxY = Int(floor(phase.subPxY + CGFloat(-shadowPadLogical) * pxScale))
+        let endPxY = Int(ceil(phase.subPxY + CGFloat(rect.height + shadowPadLogical) * pxScale))
+        let pixelW = endPxX - originPxX
+        let pixelH = endPxY - originPxY
         guard pixelW > 0, pixelH > 0, pixelW <= 1600, pixelH <= 512,
               let offCtx = makeOffscreenYDownContext(pixelW: pixelW, pixelH: pixelH, pxScale: pxScale) else {
             return false
@@ -976,9 +989,11 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             vectorCache: nil,
             shadowScale: shadowScale
         )
+        let offRectX = Double((phase.subPxX - CGFloat(originPxX)) / pxScale)
+        let offRectY = Double((phase.subPxY - CGFloat(originPxY)) / pxScale)
         drawPowerBarVector(
             canvas: subCanvas,
-            rect: DashRect(x: shadowPadLogical, y: shadowPadLogical, width: rect.width, height: rect.height),
+            rect: DashRect(x: offRectX, y: offRectY, width: rect.width, height: rect.height),
             segments: safeSegments,
             reading: reading,
             dark: dark,
@@ -989,15 +1004,13 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
 
         let entry = DashVectorRenderCache.BitmapEntry(
             image: image,
-            padX: CGFloat(shadowPadLogical),
-            padY: CGFloat(shadowPadLogical),
-            logicalW: CGFloat(pixelW) / pxScale,
-            logicalH: CGFloat(pixelH) / pxScale,
-            bytes: pixelW * pixelH * 4,
+            originPxX: originPxX,
+            originPxY: originPxY,
+            bytes: max(image.bytesPerRow * image.height, pixelW * pixelH * 4),
             lastTick: 0
         )
         cache.storePowerBar(key, entry: entry)
-        blitBitmapEntry(entry, atX: CGFloat(rect.x), atY: CGFloat(rect.y))
+        blitPixelAlignedImage(entry.image, phase: phase, originPxX: entry.originPxX, originPxY: entry.originPxY)
         return true
     }
 
@@ -1018,30 +1031,37 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
 
         let lw = dMax(1.4, outerWidth)
         let halfExtent = ceil(radius + lw * (withTopBloom ? 4.4 : 1.3) + 2.0)
-        let pixelDim = Int(ceil(halfExtent * 2.0 * Double(pxScale)))
-        guard pixelDim > 8, pixelDim <= 1400 else { return false }
+        let phase = pixelAnchorPhase(logicalX: CGFloat(cx), logicalY: CGFloat(cy), pxScale: pxScale)
+        let originPxX = Int(floor(phase.subPxX - CGFloat(halfExtent) * pxScale))
+        let endPxX = Int(ceil(phase.subPxX + CGFloat(halfExtent) * pxScale))
+        let originPxY = Int(floor(phase.subPxY - CGFloat(halfExtent) * pxScale))
+        let endPxY = Int(ceil(phase.subPxY + CGFloat(halfExtent) * pxScale))
+        let pixelW = endPxX - originPxX
+        let pixelH = endPxY - originPxY
+        guard pixelW > 8, pixelH > 8, pixelW <= 1400, pixelH <= 1400 else { return false }
 
         let key = DashVectorRenderCache.ChromeBezelKey(
             radiusTenths: Int((radius * 10.0).rounded()),
             outerWidthTenths: Int((lw * 10.0).rounded()),
             withTopBloom: withTopBloom,
             alphaMilli: Int((dClamp(alpha, 0.0, 1.0) * 1000.0).rounded()),
-            pxScaleTwentieths: Int((pxScale * 20.0).rounded())
+            pxScaleMilli: Int((pxScale * 1000.0).rounded()),
+            subPxX64: phase.subKeyX,
+            subPxY64: phase.subKeyY
         )
         if let hit = cache.lookupChromeBezel(key) {
-            blitBitmapEntry(hit, atX: CGFloat(cx), atY: CGFloat(cy))
+            blitPixelAlignedImage(hit.image, phase: phase, originPxX: hit.originPxX, originPxY: hit.originPxY)
             return true
         }
 
-        guard let offCtx = makeOffscreenYDownContext(pixelW: pixelDim, pixelH: pixelDim, pxScale: pxScale) else {
+        guard let offCtx = makeOffscreenYDownContext(pixelW: pixelW, pixelH: pixelH, pxScale: pxScale) else {
             return false
         }
-        let logicalDim = Double(pixelDim) / Double(pxScale)
         let subScreen = CanvasScreenProfile(
             id: screen.id,
             displayName: screen.displayName,
-            width: logicalDim,
-            height: logicalDim,
+            width: Double(pixelW) / Double(pxScale),
+            height: Double(pixelH) / Double(pxScale),
             physicalInches: screen.physicalInches,
             backingScale: Double(pxScale)
         )
@@ -1054,10 +1074,12 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             vectorCache: nil,
             shadowScale: shadowScale
         )
+        let offCx = Double((phase.subPxX - CGFloat(originPxX)) / pxScale)
+        let offCy = Double((phase.subPxY - CGFloat(originPxY)) / pxScale)
         ThemeClusterHelpers.drawMachinedChromeBezelVector(
             canvas: subCanvas,
-            cx: halfExtent,
-            cy: halfExtent,
+            cx: offCx,
+            cy: offCy,
             radius: radius,
             outerWidth: lw,
             withTopBloom: withTopBloom,
@@ -1067,15 +1089,13 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
 
         let entry = DashVectorRenderCache.BitmapEntry(
             image: image,
-            padX: CGFloat(halfExtent),
-            padY: CGFloat(halfExtent),
-            logicalW: CGFloat(pixelDim) / pxScale,
-            logicalH: CGFloat(pixelDim) / pxScale,
-            bytes: pixelDim * pixelDim * 4,
+            originPxX: originPxX,
+            originPxY: originPxY,
+            bytes: max(image.bytesPerRow * image.height, pixelW * pixelH * 4),
             lastTick: 0
         )
         cache.storeChromeBezel(key, entry: entry)
-        blitBitmapEntry(entry, atX: CGFloat(cx), atY: CGFloat(cy))
+        blitPixelAlignedImage(entry.image, phase: phase, originPxX: entry.originPxX, originPxY: entry.originPxY)
         return true
     }
 
@@ -1097,8 +1117,14 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         }
 
         let safeExtent = ceil(halfExtent)
-        let pixelDim = Int(ceil(safeExtent * 2.0 * Double(pxScale)))
-        guard pixelDim > 8, pixelDim <= 1400 else {
+        let phase = pixelAnchorPhase(logicalX: CGFloat(cx), logicalY: CGFloat(cy), pxScale: pxScale)
+        let originPxX = Int(floor(phase.subPxX - CGFloat(safeExtent) * pxScale))
+        let endPxX = Int(ceil(phase.subPxX + CGFloat(safeExtent) * pxScale))
+        let originPxY = Int(floor(phase.subPxY - CGFloat(safeExtent) * pxScale))
+        let endPxY = Int(ceil(phase.subPxY + CGFloat(safeExtent) * pxScale))
+        let pixelW = endPxX - originPxX
+        let pixelH = endPxY - originPxY
+        guard pixelW > 8, pixelH > 8, pixelW <= 1400, pixelH <= 1400 else {
             draw(self, cx, cy)
             return
         }
@@ -1107,23 +1133,24 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             tag: cacheKey,
             design: currentFontDesign,
             halfExtentInt: Int(safeExtent),
-            pxScaleTwentieths: Int((pxScale * 20.0).rounded())
+            pxScaleMilli: Int((pxScale * 1000.0).rounded()),
+            subPxX64: phase.subKeyX,
+            subPxY64: phase.subKeyY
         )
         if let hit = cache.lookupStaticSprite(key) {
-            blitBitmapEntry(hit, atX: CGFloat(cx), atY: CGFloat(cy))
+            blitPixelAlignedImage(hit.image, phase: phase, originPxX: hit.originPxX, originPxY: hit.originPxY)
             return
         }
 
-        guard let offCtx = makeOffscreenYDownContext(pixelW: pixelDim, pixelH: pixelDim, pxScale: pxScale) else {
+        guard let offCtx = makeOffscreenYDownContext(pixelW: pixelW, pixelH: pixelH, pxScale: pxScale) else {
             draw(self, cx, cy)
             return
         }
-        let logicalDim = Double(pixelDim) / Double(pxScale)
         let subScreen = CanvasScreenProfile(
             id: screen.id,
             displayName: screen.displayName,
-            width: logicalDim,
-            height: logicalDim,
+            width: Double(pixelW) / Double(pxScale),
+            height: Double(pixelH) / Double(pxScale),
             physicalInches: screen.physicalInches,
             backingScale: Double(pxScale)
         )
@@ -1137,7 +1164,9 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             shadowScale: shadowScale
         )
         subCanvas.setFontDesign(design: currentFontDesign)
-        draw(subCanvas, safeExtent, safeExtent)
+        let offCx = Double((phase.subPxX - CGFloat(originPxX)) / pxScale)
+        let offCy = Double((phase.subPxY - CGFloat(originPxY)) / pxScale)
+        draw(subCanvas, offCx, offCy)
         guard let image = offCtx.makeImage() else {
             draw(self, cx, cy)
             return
@@ -1145,18 +1174,26 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
 
         let entry = DashVectorRenderCache.BitmapEntry(
             image: image,
-            padX: CGFloat(safeExtent),
-            padY: CGFloat(safeExtent),
-            logicalW: CGFloat(pixelDim) / pxScale,
-            logicalH: CGFloat(pixelDim) / pxScale,
-            bytes: pixelDim * pixelDim * 4,
+            originPxX: originPxX,
+            originPxY: originPxY,
+            bytes: max(image.bytesPerRow * image.height, pixelW * pixelH * 4),
             lastTick: 0
         )
         cache.storeStaticSprite(key, entry: entry)
-        blitBitmapEntry(entry, atX: CGFloat(cx), atY: CGFloat(cy))
+        blitPixelAlignedImage(entry.image, phase: phase, originPxX: entry.originPxX, originPxY: entry.originPxY)
     }
 
     // MARK: - Gradient Text & Offscreen Bitmap Helpers
+
+    private struct PixelAnchorPhase {
+        let intDevX: CGFloat
+        let intDevYUp: CGFloat
+        let subPxX: CGFloat
+        let subPxY: CGFloat
+        let subKeyX: Int
+        let subKeyY: Int
+        let pxScale: CGFloat
+    }
 
     private func alignedUniformPixelScale() -> CGFloat? {
         guard !hasActiveShadow else { return nil }
@@ -1164,8 +1201,41 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         guard abs(ctm.b) < 1e-4, abs(ctm.c) < 1e-4, ctm.a > 0, ctm.d < 0 else { return nil }
         let sx = ctm.a
         let sy = -ctm.d
-        guard sx.isFinite, sy.isFinite, sx >= 0.25, sy >= 0.25, abs(sx - sy) < 0.05 else { return nil }
-        return min(4.0, max(0.25, (sx + sy) * 0.5))
+        guard sx.isFinite, sy.isFinite, sx >= 0.25, sx <= 4.0, abs(sx - sy) < 1e-4 else { return nil }
+        return sx
+    }
+
+    private func pixelAnchorPhase(logicalX: CGFloat, logicalY: CGFloat, pxScale: CGFloat) -> PixelAnchorPhase {
+        let ctm = ctx.ctm
+        let devX = pxScale * logicalX + ctm.tx
+        var intDevX = floor(devX)
+        var subPxX = devX - intDevX
+        var subKeyX = Int((subPxX * 64.0).rounded())
+        if subKeyX >= 64 {
+            intDevX += 1.0
+            subPxX = 0.0
+            subKeyX = 0
+        }
+
+        let devYUp = ctm.ty - pxScale * logicalY
+        var intDevYUp = ceil(devYUp)
+        var subPxY = intDevYUp - devYUp
+        var subKeyY = Int((subPxY * 64.0).rounded())
+        if subKeyY >= 64 {
+            intDevYUp -= 1.0
+            subPxY = 0.0
+            subKeyY = 0
+        }
+
+        return PixelAnchorPhase(
+            intDevX: intDevX,
+            intDevYUp: intDevYUp,
+            subPxX: subPxX,
+            subPxY: subPxY,
+            subKeyX: subKeyX,
+            subKeyY: subKeyY,
+            pxScale: pxScale
+        )
     }
 
     private func makeOffscreenYDownContext(pixelW: Int, pixelH: Int, pxScale: CGFloat) -> CGContext? {
@@ -1188,37 +1258,21 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         return offCtx
     }
 
-    private func blitBitmapEntry(_ entry: DashVectorRenderCache.BitmapEntry, atX: CGFloat, atY: CGFloat) {
-        let destX = atX - entry.padX
-        let destY = atY - entry.padY
-        ctx.saveGState()
-        ctx.interpolationQuality = .high
-        ctx.translateBy(x: destX, y: destY + entry.logicalH)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(entry.image, in: CGRect(x: 0, y: 0, width: entry.logicalW, height: entry.logicalH))
-        ctx.restoreGState()
-    }
-
-    private func blitGradientTextEntry(
-        _ entry: DashVectorRenderCache.GradientTextEntry,
-        x: CGFloat,
-        y: CGFloat,
-        align: DashTextAlign
+    private func blitPixelAlignedImage(
+        _ image: CGImage,
+        phase: PixelAnchorPhase,
+        originPxX: Int,
+        originPxY: Int
     ) {
-        let x0: CGFloat
-        switch align {
-        case .left:   x0 = x
-        case .center: x0 = x - entry.lineWidth * 0.5
-        case .right:  x0 = x - entry.lineWidth
-        }
-        let baseline = y + entry.capHeight * 0.5
-        let destX = x0 + entry.originX
-        let destY = baseline + entry.originY
+        let destDevX = phase.intDevX + CGFloat(originPxX)
+        let destDevYUpTop = phase.intDevYUp - CGFloat(originPxY)
+        let w = CGFloat(image.width)
+        let h = CGFloat(image.height)
+        let inv = ctx.ctm.inverted()
         ctx.saveGState()
+        ctx.concatenate(inv)
         ctx.interpolationQuality = .high
-        ctx.translateBy(x: destX, y: destY + entry.logicalH)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(entry.image, in: CGRect(x: 0, y: 0, width: entry.logicalW, height: entry.logicalH))
+        ctx.draw(image, in: CGRect(x: destDevX, y: destDevYUpTop - h, width: w, height: h))
         ctx.restoreGState()
     }
 
@@ -1264,9 +1318,10 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         colors: [DashColor],
         glowColor: DashColor,
         safeSkew: CGFloat,
+        align: DashTextAlign,
         safeKern: Double,
         horizontal: Bool,
-        pxScale: CGFloat,
+        phase: PixelAnchorPhase,
         blurPx: CGFloat
     ) -> DashVectorRenderCache.GradientTextEntry? {
         let font = fontCache.font(size: CGFloat(size), weight: .heavy, monoDigits: true, design: currentFontDesign)
@@ -1290,8 +1345,16 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             width -= CGFloat(safeKern)
         }
         let cap = CTFontGetCapHeight(font)
-        let glyphPath = buildGlyphOutlinePath(line: line, x0: 0, baseline: 0, safeSkew: safeSkew)
 
+        let offsetX: CGFloat
+        switch align {
+        case .left:   offsetX = 0
+        case .center: offsetX = -width * 0.5
+        case .right:  offsetX = -width
+        }
+        let offsetY = cap * 0.5
+
+        let measurePath = buildGlyphOutlinePath(line: line, x0: 0, baseline: 0, safeSkew: safeSkew)
         let skewPad = abs(safeSkew) * max(ascent, descent)
         var unionRect = CGRect(
             x: -skewPad,
@@ -1299,64 +1362,48 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
             width: max(1, width) + skewPad * 2.0,
             height: max(1, ascent + descent)
         )
-        if !glyphPath.isEmpty {
-            let gBox = glyphPath.boundingBoxOfPath
+        if !measurePath.isEmpty {
+            let gBox = measurePath.boundingBoxOfPath
             if !gBox.isNull && !gBox.isInfinite {
                 unionRect = unionRect.union(gBox)
             }
         }
 
+        let pxScale = phase.pxScale
         let padLogical: CGFloat = blurPx > 0 ? ((blurPx * 2.0 + 4.0) / pxScale) : (4.0 / pxScale)
-        let originX = floor(unionRect.minX - padLogical)
-        let originY = floor(unionRect.minY - padLogical)
-        let maxX = ceil(unionRect.maxX + padLogical)
-        let maxY = ceil(unionRect.maxY + padLogical)
-        let logicalW = maxX - originX
-        let logicalH = maxY - originY
-        let pixelW = Int(ceil(logicalW * pxScale))
-        let pixelH = Int(ceil(logicalH * pxScale))
+        let originPxX = Int(floor(phase.subPxX + (offsetX + unionRect.minX - padLogical) * pxScale))
+        let endPxX = Int(ceil(phase.subPxX + (offsetX + unionRect.maxX + padLogical) * pxScale))
+        let originPxY = Int(floor(phase.subPxY + (offsetY + unionRect.minY - padLogical) * pxScale))
+        let endPxY = Int(ceil(phase.subPxY + (offsetY + unionRect.maxY + padLogical) * pxScale))
+        let pixelW = endPxX - originPxX
+        let pixelH = endPxY - originPxY
         guard pixelW > 0, pixelH > 0, pixelW <= 1600, pixelH <= 640,
               let offCtx = makeOffscreenYDownContext(pixelW: pixelW, pixelH: pixelH, pxScale: pxScale) else {
             return nil
         }
 
-        offCtx.translateBy(x: -originX, y: -originY)
-
-        // Pass 1: Exact glow halo (zero blur reduction)
-        let matrix = CGAffineTransform(a: 1, b: 0, c: safeSkew, d: -1, tx: 0, ty: 0)
-        offCtx.saveGState()
-        if glowColor.a > 0.001 {
-            offCtx.setShadow(offset: .zero, blur: blurPx, color: cgColor(glowColor))
-        }
-        offCtx.textMatrix = matrix
-        offCtx.textPosition = .zero
-        CTLineDraw(line, offCtx)
-        offCtx.restoreGState()
-
-        // Pass 2: Exact glyph outline clip + linear gradient fill
-        if colors.count >= 2 && !glyphPath.isEmpty {
-            let cgColors = colors.map { cgColor($0) } as CFArray
-            if let grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil) {
-                offCtx.saveGState()
-                offCtx.addPath(glyphPath)
-                offCtx.clip()
-                let start = horizontal ? CGPoint(x: 0, y: 0) : CGPoint(x: 0, y: -cap)
-                let end = horizontal ? CGPoint(x: width, y: 0) : CGPoint(x: 0, y: 0)
-                offCtx.drawLinearGradient(grad, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                offCtx.restoreGState()
-            }
-        }
+        let offX0 = (phase.subPxX - CGFloat(originPxX)) / pxScale + offsetX
+        let offBaseline = (phase.subPxY - CGFloat(originPxY)) / pxScale + offsetY
+        renderGradientTextPasses(
+            into: offCtx,
+            line: line,
+            width: width,
+            cap: cap,
+            x0: offX0,
+            baseline: offBaseline,
+            colors: colors,
+            glowColor: glowColor,
+            safeSkew: safeSkew,
+            horizontal: horizontal,
+            blurPx: blurPx
+        )
 
         guard let image = offCtx.makeImage() else { return nil }
         return DashVectorRenderCache.GradientTextEntry(
             image: image,
-            originX: originX,
-            originY: originY,
-            logicalW: CGFloat(pixelW) / pxScale,
-            logicalH: CGFloat(pixelH) / pxScale,
-            lineWidth: width,
-            capHeight: cap,
-            bytes: pixelW * pixelH * 4,
+            originPxX: originPxX,
+            originPxY: originPxY,
+            bytes: max(image.bytesPerRow * image.height, pixelW * pixelH * 4),
             lastTick: 0
         )
     }
@@ -1402,10 +1449,41 @@ public final class CoreGraphicsDashCanvas: DashCanvas {
         case .right:  x0 = x - width
         }
         let baseline = y + cap * 0.5
+        renderGradientTextPasses(
+            into: targetCtx,
+            line: line,
+            width: width,
+            cap: cap,
+            x0: x0,
+            baseline: baseline,
+            colors: colors,
+            glowColor: glowColor,
+            safeSkew: safeSkew,
+            horizontal: horizontal,
+            blurPx: blurPx
+        )
+    }
+
+    private func renderGradientTextPasses(
+        into targetCtx: CGContext,
+        line: CTLine,
+        width: CGFloat,
+        cap: CGFloat,
+        x0: CGFloat,
+        baseline: CGFloat,
+        colors: [DashColor],
+        glowColor: DashColor,
+        safeSkew: CGFloat,
+        horizontal: Bool,
+        blurPx: CGFloat
+    ) {
         let matrix = CGAffineTransform(a: 1, b: 0, c: safeSkew, d: -1, tx: 0, ty: 0)
 
-        // Pass 1: Glow halo
+        // Pass 1: Exact glow halo (disable macOS opaque-only LCD font smoothing so transparent offscreen cache
+        // and direct opaque canvas render identical grayscale glyph coverage; iOS already ignores font smoothing).
         targetCtx.saveGState()
+        targetCtx.setAllowsFontSmoothing(false)
+        targetCtx.setShouldSmoothFonts(false)
         if glowColor.a > 0.001 {
             targetCtx.setShadow(offset: .zero, blur: blurPx, color: cgColor(glowColor))
         }
