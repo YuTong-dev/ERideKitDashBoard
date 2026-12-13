@@ -9,9 +9,10 @@ import Foundation
 /// Decoded live battery status reading from either `7E A1` (`0x11`) or legacy `AA 55 AA FF` frames.
 ///
 /// Polarity Convention:
-/// - `rawCurrentAmps` / `rawReportedPowerWatts`: ANT BMS wire polarity (`+` = charging, `-` = discharging).
+/// - `rawCurrentAmps` / `rawReportedPowerWatts`: Real ANT BMS wire polarity (`+` = discharging, `-` = charging/regen).
 /// - `dischargeCurrentAmps` / `dischargePowerWatts`: ERideKit `TelemetryObservation` polarity
-///   (`+` = discharging/propulsion, `-` = charging/regen), inverted if `invertCurrentPolarity` is enabled.
+///   (`+` = discharging/propulsion, `-` = charging/regen), matching ANT wire polarity natively by default
+///   and inverted when `invertCurrentPolarity` is enabled.
 public struct ANTBMSStatusReading: Equatable, Sendable {
     public var protocolVariant: ANTBMSProtocolVariant
     public var cellCount: Int
@@ -29,6 +30,8 @@ public struct ANTBMSStatusReading: Equatable, Sendable {
     public var chargeMOSFETStatus: UInt8?
     public var dischargeMOSFETStatus: UInt8?
     public var balanceStatus: UInt8?
+    public var faultCode: UInt64
+    public var faultSummary: String?
     public var totalCapacityAh: Double?
     public var remainingCapacityAh: Double?
     public var cycleCapacityAh: Double?
@@ -48,7 +51,8 @@ public struct ANTBMSStatusReading: Equatable, Sendable {
         packVoltageVolts: Double? = nil, rawCurrentAmps: Double? = nil, dischargeCurrentAmps: Double? = nil,
         dischargePowerWatts: Double? = nil, rawReportedPowerWatts: Double? = nil, socPercent: Double? = nil,
         sohPercent: Double? = nil, chargeMOSFETStatus: UInt8? = nil, dischargeMOSFETStatus: UInt8? = nil,
-        balanceStatus: UInt8? = nil, totalCapacityAh: Double? = nil, remainingCapacityAh: Double? = nil,
+        balanceStatus: UInt8? = nil, faultCode: UInt64 = 0, faultSummary: String? = nil,
+        totalCapacityAh: Double? = nil, remainingCapacityAh: Double? = nil,
         cycleCapacityAh: Double? = nil, runtimeSeconds: UInt32? = nil, balancedCellMask: UInt32? = nil,
         maxCellVoltageVolts: Double? = nil, maxCellIndex: Int? = nil, minCellVoltageVolts: Double? = nil,
         minCellIndex: Int? = nil, deltaCellVoltageVolts: Double? = nil, averageCellVoltageVolts: Double? = nil,
@@ -61,6 +65,7 @@ public struct ANTBMSStatusReading: Equatable, Sendable {
         self.dischargePowerWatts = dischargePowerWatts; self.rawReportedPowerWatts = rawReportedPowerWatts
         self.socPercent = socPercent; self.sohPercent = sohPercent
         self.chargeMOSFETStatus = chargeMOSFETStatus; self.dischargeMOSFETStatus = dischargeMOSFETStatus; self.balanceStatus = balanceStatus
+        self.faultCode = faultCode; self.faultSummary = faultSummary
         self.totalCapacityAh = totalCapacityAh; self.remainingCapacityAh = remainingCapacityAh; self.cycleCapacityAh = cycleCapacityAh
         self.runtimeSeconds = runtimeSeconds; self.balancedCellMask = balancedCellMask
         self.maxCellVoltageVolts = maxCellVoltageVolts; self.maxCellIndex = maxCellIndex
@@ -106,7 +111,14 @@ public enum ANTBMSProtocol {
     public static let serviceUUIDString = "0000FFE0-0000-1000-8000-00805F9B34FB"
     public static let ffe1UUIDString = "0000FFE1-0000-1000-8000-00805F9B34FB"
     public static let ffe2UUIDString = "0000FFE2-0000-1000-8000-00805F9B34FB"
+    public static let ffe3UUIDString = "0000FFE3-0000-1000-8000-00805F9B34FB"
     public static let ffe4UUIDString = "0000FFE4-0000-1000-8000-00805F9B34FB"
+    public static let ffe5UUIDString = "0000FFE5-0000-1000-8000-00805F9B34FB"
+    public static let fff0UUIDString = "0000FFF0-0000-1000-8000-00805F9B34FB"
+    public static let fff1UUIDString = "0000FFF1-0000-1000-8000-00805F9B34FB"
+    public static let fff2UUIDString = "0000FFF2-0000-1000-8000-00805F9B34FB"
+    public static let fff3UUIDString = "0000FFF3-0000-1000-8000-00805F9B34FB"
+    public static let fff4UUIDString = "0000FFF4-0000-1000-8000-00805F9B34FB"
 
     public static let excludedNordicNUSServiceUUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
     public static let excludedNinebotNUSServiceUUID = "6E400001-0000-0000-006E-696E65626F74"
@@ -282,7 +294,7 @@ public enum ANTBMSProtocol {
         invertCurrentPolarity: Bool
     ) -> ANTBMSStatusReading? {
         let payloadEnd = bytes.count - 4
-        guard payloadEnd >= 50 else { return nil }
+        guard payloadEnd >= 50, bytes[3] == 0x00, bytes[4] == 0x00 else { return nil }
 
         let tempCount = Int(bytes[8])
         let cellCount = Int(bytes[9])
@@ -303,7 +315,8 @@ public enum ANTBMSProtocol {
         var computedMinMv: Int?
         var computedMaxMv: Int?
         for i in 0..<cellCount {
-            let mv = Int(u16LE(bytes, offset: cellOffset + i * 2))
+            // Mask upper 3 bits used for active cell balance flags on real ANT 7E A1 firmware.
+            let mv = Int(u16LE(bytes, offset: cellOffset + i * 2) & 0x1FFF)
             guard (500...5500).contains(mv) else { continue }
             let v = Double(mv) * 0.001
             guard v.isFinite else { continue }
@@ -351,9 +364,13 @@ public enum ANTBMSProtocol {
         let rawSOH = u16LE(bytes, offset: tailOffset + 10)
         let sohPercent: Double? = rawSOH <= 100 ? Double(rawSOH) : nil
 
-        let chgMOS = bytes[tailOffset + 12]
-        let dsgMOS = bytes[tailOffset + 13]
+        // Real ANT 7E A1 byte layout: tailOffset + 12 (dynStart + 46) = discharge MOSFET,
+        // tailOffset + 13 (dynStart + 47) = charge MOSFET, tailOffset + 14 (dynStart + 48) = balance status.
+        let dsgMOS = bytes[tailOffset + 12]
+        let chgMOS = bytes[tailOffset + 13]
         let balStatus = bytes[tailOffset + 14]
+        let faultCode = computeModernProblemCode(dischargeStatus: dsgMOS, chargeStatus: chgMOS)
+        let faultSummary = formatFaultSummary(faultCode)
 
         let totalCapacityAh: Double? = payloadEnd >= tailOffset + 20
             ? sanitizeCapacityAh(u32LE(bytes, offset: tailOffset + 16), scale: 1e-6)
@@ -446,6 +463,8 @@ public enum ANTBMSProtocol {
             chargeMOSFETStatus: chgMOS,
             dischargeMOSFETStatus: dsgMOS,
             balanceStatus: balStatus,
+            faultCode: faultCode,
+            faultSummary: faultSummary,
             totalCapacityAh: totalCapacityAh,
             remainingCapacityAh: remainingCapacityAh,
             cycleCapacityAh: cycleCapacityAh,
@@ -558,6 +577,8 @@ public enum ANTBMSProtocol {
         let chgMOS = bytes[103]
         let dsgMOS = bytes[104]
         let balStatus = bytes[105]
+        let faultCode = computeLegacyProblemCode(dischargeStatus: dsgMOS, chargeStatus: chgMOS)
+        let faultSummary = formatFaultSummary(faultCode)
 
         let rawPwr = i32BE(bytes, offset: 111)
         let rawReportedPowerWatts: Double? = (rawPwr != Int32.min && rawPwr != Int32.max && abs(Double(rawPwr)) <= 200_000.0)
@@ -598,6 +619,8 @@ public enum ANTBMSProtocol {
             chargeMOSFETStatus: chgMOS,
             dischargeMOSFETStatus: dsgMOS,
             balanceStatus: balStatus,
+            faultCode: faultCode,
+            faultSummary: faultSummary,
             totalCapacityAh: totalCapacityAh,
             remainingCapacityAh: remainingCapacityAh,
             cycleCapacityAh: cycleCapacityAh,
@@ -613,10 +636,61 @@ public enum ANTBMSProtocol {
         )
     }
 
+    /// Encodes modern `7E A1` discharge/charge MOSFET protection states into a unified problem bitfield.
+    /// High byte (`bits 8...15`) holds charge protection state; low byte (`bits 0...7`) holds discharge protection state.
+    public static func computeModernProblemCode(dischargeStatus: UInt8, chargeStatus: UInt8) -> UInt64 {
+        let chgPart: UInt16 = (chargeStatus == 0x00 || chargeStatus == 0x01 || chargeStatus == 0x04 || chargeStatus == 0x0D)
+            ? 0 : (UInt16(chargeStatus) << 8)
+        let disPart: UInt16 = (dischargeStatus <= 0x01 || dischargeStatus == 0x0B)
+            ? 0 : UInt16(dischargeStatus)
+        return UInt64(chgPart | disPart)
+    }
+
+    /// Encodes legacy `140B` (`AA 55 AA FF`) discharge/charge MOSFET protection states into a unified problem bitfield.
+    public static func computeLegacyProblemCode(dischargeStatus: UInt8, chargeStatus: UInt8) -> UInt64 {
+        let chgPart: UInt16 = (chargeStatus == 0x00 || chargeStatus == 0x01 || chargeStatus == 0x04)
+            ? 0 : (UInt16(chargeStatus & 0x0F) << 8)
+        let disPart: UInt16 = (dischargeStatus == 0x00 || dischargeStatus == 0x01 || dischargeStatus == 0x04 || dischargeStatus == 0x0B)
+            ? 0 : UInt16(dischargeStatus & 0x0F)
+        return UInt64(chgPart | disPart)
+    }
+
+    /// Decodes a unified ANT BMS problem code into a human-readable Chinese fault summary.
+    public static func formatFaultSummary(_ code: UInt64) -> String? {
+        guard code != 0 else { return nil }
+        var tags: [String] = []
+        let dis = UInt8(truncatingIfNeeded: code & 0xFF)
+        let chg = UInt8(truncatingIfNeeded: (code >> 8) & 0xFF)
+        switch dis {
+        case 0x02: tags.append("单体欠压")
+        case 0x03, 0x04: tags.append("放电过流")
+        case 0x05, 0x10: tags.append("总压欠压")
+        case 0x06, 0x0A: tags.append("放电过温")
+        case 0x07: tags.append("MOS 过温")
+        case 0x0C: tags.append("短路保护")
+        case 0x0F: tags.append("放电 MOS 锁定")
+        case 0x11: tags.append("放电低温")
+        case 0x12: tags.append("压差过大")
+        case 0: break
+        default: tags.append(String(format: "放电保护 0x%02X", dis))
+        }
+        switch chg {
+        case 0x02, 0x0F: tags.append("单体过压")
+        case 0x03: tags.append("充电过流")
+        case 0x05: tags.append("总压过压")
+        case 0x06: tags.append("充电过温")
+        case 0x0E: tags.append("充电 MOS 锁定")
+        case 0x10: tags.append("充电低温")
+        case 0: break
+        default: tags.append(String(format: "充电保护 0x%02X", chg))
+        }
+        return tags.isEmpty ? nil : tags.joined(separator: " / ")
+    }
+
     private static func applyPolarity(_ rawAmps: Double?, invertPolarity: Bool) -> Double? {
         guard let rawAmps else { return nil }
         if rawAmps == 0.0 { return 0.0 }
-        return invertPolarity ? rawAmps : -rawAmps
+        return invertPolarity ? -rawAmps : rawAmps
     }
 
     private static func computeDischargePower(packVoltageVolts: Double?, dischargeCurrentAmps: Double?) -> Double? {

@@ -12,7 +12,7 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
         pluginID: pluginID,
         slotKind: .batteryAndRange,
         displayName: "ANT / 蚂蚁智能 BMS",
-        summary: "FFE0 7E A1 / AA 55 只读电芯与 SOC 遥测（支持特征值预设）",
+        summary: "7E A1 / AA 55 多通道只读电芯、SOC 与故障遥测（支持特征值预设）",
         supportsBLEScanning: true,
         supportsDedicatedSettingsSheet: false
     )
@@ -25,8 +25,64 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
     ]
 
     public static let defaultWhitelistedNameKeywords: [String] = [
-        "ANT-BMS", "ANT-BLE", "ANT-", "ANT_", "ANTBMS"
+        "ANT-BMS", "ANT-BLE", "ANT_BLE", "ANT-", "ANT_", "ANTBMS", "蚂蚁"
     ]
+
+    /// Real-hardware fallback GATT channels probed automatically via `BLELinkSession.tryNextChannel()`.
+    public static let additionalChannels: [BLEGATTChannel] = [
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.ffe2UUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe3UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe3UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.ffe4UUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe5UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe5UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.serviceUUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe2UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe3UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.serviceUUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe3UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe2UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.serviceUUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe4UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe5UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.serviceUUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe5UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe4UUIDString),
+        // Preserve FFE0 split FFE2-write / FFE1-notify fallback under default .ffe1Shared preset.
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.serviceUUIDString, writeCharacteristicUUID: ANTBMSProtocol.ffe2UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.ffe1UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff3UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff4UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff4UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff3UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff3UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff3UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff4UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff4UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff2UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff1UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff1UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff2UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff0UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff1UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff1UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff3UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff4UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff4UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff3UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff3UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff4UUIDString),
+        BLEGATTChannel(serviceUUID: ANTBMSProtocol.fff3UUIDString, writeCharacteristicUUID: ANTBMSProtocol.fff4UUIDString, notifyCharacteristicUUID: ANTBMSProtocol.fff3UUIDString)
+    ]
+
+    private static let candidateServiceUUIDs: Set<String> = [
+        ANTBMSProtocol.serviceUUIDString,
+        ANTBMSProtocol.ffe2UUIDString,
+        ANTBMSProtocol.ffe4UUIDString,
+        ANTBMSProtocol.fff0UUIDString,
+        ANTBMSProtocol.fff3UUIDString
+    ]
+
+    /// Returns `true` for authentic ANT BMS broadcast names (`ANT-BLE*`, `ANT_BLE*`, `ANTBMS*`, `ANT-*`, `ANT_*`,
+    /// `ANT<digit>*`, or names containing `蚂蚁`) while rejecting unrelated words such as `ANTENNA` or `PLANT-01`.
+    public static func looksLikeANTDeviceName(_ rawName: String) -> Bool {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.contains("蚂蚁") {
+            return true
+        }
+        let upper = trimmed.uppercased()
+        if upper.hasPrefix("ANT-BMS")
+            || upper.hasPrefix("ANT-BLE")
+            || upper.hasPrefix("ANT_BLE")
+            || upper.hasPrefix("ANTBMS")
+            || upper.hasPrefix("ANT-")
+            || upper.hasPrefix("ANT_") {
+            return true
+        }
+        if upper.hasPrefix("ANT"), upper.count >= 4 {
+            let fourth = upper[upper.index(upper.startIndex, offsetBy: 3)]
+            if fourth.isASCII && fourth.isNumber {
+                return true
+            }
+        }
+        return false
+    }
 
     public let pluginID: String = ANTBMSDriver.pluginID
     public let displayName: String = "ANT / 蚂蚁智能 BMS"
@@ -34,6 +90,7 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
 
     private struct SessionState {
         var detectedVariant: ANTBMSProtocolVariant?
+        var preferLegacyFirst: Bool = false
         var autoPollLegacyNext: Bool = false
         var latestStatus: ANTBMSStatusReading?
         var latestDeviceInfo: ANTBMSDeviceInfoReading?
@@ -99,7 +156,8 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
             isAlwaysPowered: false,
             gattSettleDelaySeconds: 0.1,
             requiresUnfilteredForegroundScan: false,
-            silentWriteFlipTimeoutSeconds: 2.5
+            silentWriteFlipTimeoutSeconds: 2.5,
+            additionalChannels: Self.additionalChannels
         )
     }
 
@@ -109,11 +167,12 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
             return 0
         }
 
-        let candidateNames = [peripheral.name, peripheral.localName ?? ""]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+        let rawCandidateNames = [peripheral.name, peripheral.localName ?? ""]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let upperCandidateNames = rawCandidateNames.map { $0.uppercased() }
 
-        for upper in candidateNames {
+        for upper in upperCandidateNames {
             if Self.excludedNameKeywords.contains(where: { upper.contains($0) }) {
                 return 0
             }
@@ -124,17 +183,19 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
         }
 
         let customKeywords = lock.withLock { config.whitelistedNameKeywords }
-        let whitelist = Self.defaultWhitelistedNameKeywords + customKeywords
-        let matchesWhitelist = candidateNames.contains { upper in
-            whitelist.contains { !$0.isEmpty && upper.contains($0) }
+        let matchesName = rawCandidateNames.contains { raw in
+            if Self.looksLikeANTDeviceName(raw) {
+                return true
+            }
+            let upper = raw.uppercased()
+            return customKeywords.contains { !$0.isEmpty && upper.contains($0) }
         }
-        guard matchesWhitelist else {
+        guard matchesName else {
             return 0
         }
 
-        let hasFFE0 = normalizedServices.contains(ANTBMSProtocol.serviceUUIDString)
-            || normalizedServices.contains("FFE0")
-        return hasFFE0 ? 90 : 80
+        let hasCandidateService = !normalizedServices.isDisjoint(with: Self.candidateServiceUUIDs)
+        return hasCandidateService ? 90 : 80
     }
 
     public func configure(profile: VehicleProfile) {
@@ -144,8 +205,27 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
         }
     }
 
+    public func onSessionConnected(deviceName: String, activeServiceUUID: String?) {
+        _ = activeServiceUUID
+        let upper = deviceName.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let legacyHint = upper.hasPrefix("ANT-BLE0")
+            || upper.hasPrefix("ANT-BLE1")
+            || upper.hasPrefix("ANT-BLE22")
+            || upper.hasPrefix("ANT_BLE0")
+            || upper.hasPrefix("ANT_BLE1")
+            || upper.hasPrefix("ANT_BLE22")
+        lock.withLock {
+            accumulator.reset()
+            sessionState.detectedVariant = nil
+            sessionState.preferLegacyFirst = legacyHint
+            sessionState.autoPollLegacyNext = legacyHint
+        }
+    }
+
     public func initialHandshakeCommands() -> [Data] {
-        let (variant, detected) = lock.withLock { (config.protocolVariant, sessionState.detectedVariant) }
+        let (variant, detected, preferLegacyFirst) = lock.withLock {
+            (config.protocolVariant, sessionState.detectedVariant, sessionState.preferLegacyFirst)
+        }
         switch variant {
         case .new7EA1:
             return [ANTBMSProtocol.query7EA1DeviceInfo, ANTBMSProtocol.query7EA1Status]
@@ -158,6 +238,13 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
             case .legacyAA55:
                 return [ANTBMSProtocol.queryLegacyStatus]
             case .auto, nil:
+                if preferLegacyFirst {
+                    return [
+                        ANTBMSProtocol.queryLegacyStatus,
+                        ANTBMSProtocol.query7EA1DeviceInfo,
+                        ANTBMSProtocol.query7EA1Status
+                    ]
+                }
                 return [
                     ANTBMSProtocol.query7EA1DeviceInfo,
                     ANTBMSProtocol.query7EA1Status,
@@ -192,15 +279,11 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
         timestamp: Date,
         uptime: TimeInterval
     ) -> [TelemetryObservation] {
-        let (expectedNotifyUUID, snapshotCfg) = lock.withLock {
-            (config.characteristicPreset.notifyCharacteristicUUID, config)
-        }
-        let normalizedChar = Self.normalizeServiceUUID(characteristicUUID)
-        if !normalizedChar.isEmpty,
-           normalizedChar != expectedNotifyUUID {
+        guard notifyCharacteristicMatches(characteristicUUID) else {
             return []
         }
 
+        let snapshotCfg = lock.withLock { config }
         let frames = lock.withLock {
             accumulator.feed(data, variant: snapshotCfg.protocolVariant)
         }
@@ -257,6 +340,7 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
                     return makeSettingsObservation(
                         settings: settings,
                         latestStatus: sessionState.latestStatus,
+                        latestDeviceInfo: sessionState.latestDeviceInfo,
                         preset: snapshotCfg.characteristicPreset,
                         origin: origin,
                         timestamp: timestamp,
@@ -307,8 +391,8 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
             "ant.activeCells": "\(reading.cellCount)",
             "ant.preset": preset.rawValue,
             "ant.polarityConvention": invertPolarity
-                ? "lineCurrentAmps:+charge/-discharge(inverted);ant.rawCurrentAmps:+charge/-discharge"
-                : "lineCurrentAmps:+discharge/-charge;ant.rawCurrentAmps:+charge/-discharge"
+                ? "lineCurrentAmps:+charge/-discharge(inverted);ant.rawCurrentAmps:+discharge/-charge"
+                : "lineCurrentAmps:+discharge/-charge;ant.rawCurrentAmps:+discharge/-charge"
         ]
         if let rawCurrent = reading.rawCurrentAmps {
             diag["ant.rawCurrentAmps"] = String(format: "%.1f", rawCurrent)
@@ -363,16 +447,25 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
         if let bal = reading.balanceStatus {
             diag["ant.balanceStatus"] = "\(bal)"
         }
+        if reading.faultCode != 0 {
+            diag["ant.faultCode"] = String(format: "0x%04llX", reading.faultCode)
+        }
+        if let faultSummary = reading.faultSummary, !faultSummary.isEmpty {
+            diag["ant.faultSummary"] = faultSummary
+        }
         if let info = deviceInfo {
             if !info.deviceModel.isEmpty { diag["ant.deviceModel"] = info.deviceModel }
             if !info.softwareVersion.isEmpty { diag["ant.swVersion"] = info.softwareVersion }
         }
 
+        let summary = makeBMSSummary(reading: reading, deviceInfo: deviceInfo)
+
         return TelemetryObservation(
             origin: origin, observedUptime: uptime, timestamp: timestamp,
             lineCurrentAmps: reading.dischargeCurrentAmps, powerWatts: reading.dischargePowerWatts,
             controllerTempC: reading.mosfetTempC, batteryPercent: reading.socPercent,
-            batteryVoltageVolts: reading.packVoltageVolts, powerEvidence: nil, diagnostics: diag
+            batteryVoltageVolts: reading.packVoltageVolts, powerEvidence: nil, diagnostics: diag,
+            bmsSummary: summary
         )
     }
 
@@ -389,16 +482,19 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
         if !info.deviceModel.isEmpty { diag["ant.deviceModel"] = info.deviceModel }
         if !info.softwareVersion.isEmpty { diag["ant.swVersion"] = info.softwareVersion }
 
+        let summary = makeBMSSummary(reading: latestStatus, deviceInfo: info)
+
         return TelemetryObservation(
             origin: origin, observedUptime: uptime, timestamp: timestamp,
             lineCurrentAmps: latestStatus?.dischargeCurrentAmps, powerWatts: latestStatus?.dischargePowerWatts,
             controllerTempC: latestStatus?.mosfetTempC, batteryPercent: latestStatus?.socPercent,
-            batteryVoltageVolts: latestStatus?.packVoltageVolts, powerEvidence: nil, diagnostics: diag
+            batteryVoltageVolts: latestStatus?.packVoltageVolts, powerEvidence: nil, diagnostics: diag,
+            bmsSummary: summary
         )
     }
 
     private func makeSettingsObservation(
-        settings: ANTBMSSettingsReading, latestStatus: ANTBMSStatusReading?,
+        settings: ANTBMSSettingsReading, latestStatus: ANTBMSStatusReading?, latestDeviceInfo: ANTBMSDeviceInfoReading?,
         preset: ANTBMSCharacteristicPreset, origin: TelemetryOrigin, timestamp: Date, uptime: TimeInterval
     ) -> TelemetryObservation {
         let diag: [String: String] = [
@@ -409,11 +505,88 @@ public final class ANTBMSDriver: SmartBMSDriver, @unchecked Sendable {
             "ant.preset": preset.rawValue
         ]
 
+        let summary: BMSTelemetrySummary? = (latestStatus != nil || latestDeviceInfo != nil)
+            ? makeBMSSummary(reading: latestStatus, deviceInfo: latestDeviceInfo)
+            : nil
+
         return TelemetryObservation(
             origin: origin, observedUptime: uptime, timestamp: timestamp,
             lineCurrentAmps: latestStatus?.dischargeCurrentAmps, powerWatts: latestStatus?.dischargePowerWatts,
             controllerTempC: latestStatus?.mosfetTempC, batteryPercent: latestStatus?.socPercent,
-            batteryVoltageVolts: latestStatus?.packVoltageVolts, powerEvidence: nil, diagnostics: diag
+            batteryVoltageVolts: latestStatus?.packVoltageVolts, powerEvidence: nil, diagnostics: diag,
+            bmsSummary: summary
+        )
+    }
+
+    private func makeBMSSummary(
+        reading: ANTBMSStatusReading?,
+        deviceInfo: ANTBMSDeviceInfoReading?
+    ) -> BMSTelemetrySummary {
+        let model = deviceInfo.flatMap { $0.deviceModel.isEmpty ? nil : $0.deviceModel }
+        let firmware = deviceInfo.flatMap { $0.softwareVersion.isEmpty ? nil : $0.softwareVersion }
+        guard let reading else {
+            return BMSTelemetrySummary(
+                protocolLabel: "蚂蚁 BMS (新协议 7E A1)",
+                deviceModel: model,
+                firmwareVersion: firmware
+            )
+        }
+
+        let minV = reading.minCellVoltageVolts ?? reading.cellVoltagesVolts.min()
+        let maxV = reading.maxCellVoltageVolts ?? reading.cellVoltagesVolts.max()
+        let deltaMv: Int?
+        if let deltaV = reading.deltaCellVoltageVolts, deltaV.isFinite {
+            let scaled = deltaV * 1000.0
+            if scaled <= 0 {
+                deltaMv = 0
+            } else if scaled >= Double(Int.max / 2) {
+                deltaMv = Int.max / 2
+            } else {
+                deltaMv = Int(scaled.rounded())
+            }
+        } else if let minV, let maxV, maxV >= minV {
+            let scaled = (maxV - minV) * 1000.0
+            if !scaled.isFinite {
+                deltaMv = nil
+            } else if scaled <= 0 {
+                deltaMv = 0
+            } else if scaled >= Double(Int.max / 2) {
+                deltaMv = Int.max / 2
+            } else {
+                deltaMv = Int(scaled.rounded())
+            }
+        } else {
+            deltaMv = nil
+        }
+
+        let protocolLabel: String
+        switch reading.protocolVariant {
+        case .legacyAA55:
+            protocolLabel = "蚂蚁 BMS (旧协议 140B)"
+        case .new7EA1, .auto:
+            protocolLabel = "蚂蚁 BMS (新协议 7E A1)"
+        }
+
+        return BMSTelemetrySummary(
+            cellCount: reading.cellCount > 0 ? reading.cellCount : (reading.cellVoltagesVolts.isEmpty ? nil : reading.cellVoltagesVolts.count),
+            cellVoltagesVolts: reading.cellVoltagesVolts,
+            minCellVolts: minV,
+            maxCellVolts: maxV,
+            deltaCellMillivolts: deltaMv,
+            remainingCapacityAh: reading.remainingCapacityAh,
+            designCapacityAh: reading.totalCapacityAh,
+            cycleCount: nil,
+            sohPercent: reading.sohPercent,
+            cellTemperaturesC: reading.temperatureSensorsC.compactMap { $0 },
+            mosfetTempC: reading.mosfetTempC,
+            chargeMosfetOn: reading.chargeMOSFETStatus.map { $0 == 0x01 },
+            dischargeMosfetOn: reading.dischargeMOSFETStatus.map { $0 == 0x01 },
+            balancingActive: reading.balanceStatus.map { ($0 & 0x04) != 0 },
+            faultCode: reading.faultCode,
+            faultSummary: reading.faultSummary,
+            protocolLabel: protocolLabel,
+            deviceModel: model,
+            firmwareVersion: firmware
         )
     }
 
