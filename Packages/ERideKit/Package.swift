@@ -26,6 +26,7 @@ let package = Package(
         .library(name: "PluginBatteryXiaohaBLE", targets: ["PluginBatteryXiaohaBLE"]),
         .library(name: "PluginBatteryYanyangBMS", targets: ["PluginBatteryYanyangBMS"]),
         .library(name: "PluginControllerAPT", targets: ["PluginControllerAPT"]),
+        .library(name: "PluginControllerAUSI", targets: ["PluginControllerAUSI"]),
         .library(name: "PluginControllerFarDriver", targets: ["PluginControllerFarDriver"]),
         .library(name: "PluginControllerLingbo", targets: ["PluginControllerLingbo"]),
         .library(name: "PluginControllerSPD", targets: ["PluginControllerSPD"]),
@@ -116,6 +117,10 @@ let package = Package(
         ),
         .target(
             name: "PluginControllerAPT",
+            dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "PluginControllerAUSI",
             dependencies: ["ERideDomain"]
         ),
         .target(
@@ -227,6 +232,10 @@ let package = Package(
         .testTarget(
             name: "PluginControllerAPTTests",
             dependencies: ["PluginControllerAPT", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginControllerAUSITests",
+            dependencies: ["PluginControllerAUSI", "ERideDomain"]
         ),
         .testTarget(
             name: "PluginControllerFarDriverTests",
