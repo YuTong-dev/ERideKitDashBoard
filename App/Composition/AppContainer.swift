@@ -6,6 +6,7 @@ import ERideNavigation
 import ERidePreviewServer
 import ERideRadio
 import ERideRendering
+import ERideThemeEngine
 import Foundation
 import PluginControllerLingbo
 import PluginDisplayNinebot
@@ -35,6 +36,8 @@ final class AppContainer: ObservableObject {
     let telemetryAnimator = DisplayTelemetryAnimator()
     let boostEngine = BoostEngine()
     let renderer = DashboardRenderer()
+    let hotThemeStore = HotThemeStore(dialects: PluginRegistry.themeMarketDialects)
+    let themeRegistryClient = ThemeRegistryClient(dialects: PluginRegistry.themeMarketDialects)
     private let fullscreenSurface = RenderSurfaceContext()
     let httpServer = HTTPPreviewServer(availableThemes: ThemeRegistry.allDescriptors)
     let amapClient: AmapWebServiceClient
@@ -365,6 +368,25 @@ final class AppContainer: ObservableObject {
         self.navigationEngine.onMapBackdropUpdated = { img, _ in
             rendererForMap.setDynamicMapBackdrop(img)
         }
+        self.renderer.hotThemeDelegate = self.hotThemeStore
+        let hotStoreForSprites = self.hotThemeStore
+        self.renderer.spriteCache.setAssetURLResolver { key in
+            hotStoreForSprites.resolveAssetURL(scopedKey: key)
+        }
+        self.hotThemeStore.onChange = { [weak self] installId in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.renderer.evictHotThemeSprites(installId: installId)
+                self.httpServer.setAvailableThemes(self.availableThemes)
+                self.sessionVM.bumpHotThemesRevision()
+                let cur = self.preferences.selectedThemeID
+                if cur.hasPrefix(ThemeSelection.hotPrefix), !self.hotThemeStore.isInstalled(cur) {
+                    self.selectTheme(ThemeRegistry.defaultThemeID)
+                }
+                self.renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+        self.httpServer.setAvailableThemes(self.availableThemes)
         UIDevice.current.isBatteryMonitoringEnabled = true
 
         // Wire ViewModels <-> Container
@@ -412,9 +434,12 @@ final class AppContainer: ObservableObject {
             keyPrefix: "lingbo",
             themeAliasMap: ["bmw": "motopro"]
         )
-        let canonical = ThemeRegistry.canonicalID(preferences.selectedThemeID)
-        if canonical != preferences.selectedThemeID {
-            preferences.selectedThemeID = canonical
+        let savedTheme = preferences.selectedThemeID
+        if !(savedTheme.hasPrefix(ThemeSelection.hotPrefix) && hotThemeStore.isInstalled(savedTheme)) {
+            let canonical = ThemeRegistry.canonicalID(savedTheme)
+            if canonical != savedTheme {
+                preferences.selectedThemeID = canonical
+            }
         }
 
         // Migrate Amap global key from legacy Keychain if new ScopedKeychainStore is unconfigured
@@ -620,9 +645,11 @@ final class AppContainer: ObservableObject {
             self?.logger.exportText() ?? ""
         }
         let box = renderBox
+        let hotStore = hotThemeStore
         httpServer.statusProvider = {
             let (themeID, snap, stats) = box.statusSnapshot()
-            let desc = ThemeRegistry.resolvedDescriptor(forID: themeID)
+            let desc = hotStore.descriptor(forInstallID: themeID)
+                ?? ThemeRegistry.resolvedDescriptor(forID: themeID)
             return HTTPPreviewServer.StatusPayload(
                 theme: desc.id,
                 themeName: desc.displayName,
@@ -1855,7 +1882,57 @@ final class AppContainer: ObservableObject {
     // MARK: - Theme & Global Preferences
 
     var availableThemes: [ThemeDescriptor] {
-        ThemeRegistry.allDescriptors
+        ThemeRegistry.allDescriptors + hotThemeStore.allHotDescriptors()
+    }
+
+    func uninstallHotTheme(_ installId: String) {
+        let name = hotThemeStore.installedTheme(for: installId)?.manifest.name ?? installId
+        hotThemeStore.uninstall(installId: installId)
+        logger.log("已卸载热加载主题：\(name) (\(installId))", category: "THEME")
+        sessionVM.bannerNotice = "已卸载主题「\(name)」"
+    }
+
+    @discardableResult
+    func importHotThemeFromLocalFile(_ url: URL) throws -> InstalledHotTheme {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+        let ext = url.pathExtension.lowercased()
+        let record: InstalledHotTheme
+        if ext == "swift" {
+            let data = try Data(contentsOf: url)
+            let name = url.lastPathComponent
+            record = try hotThemeStore.installFromFileMap(
+                [name: data],
+                sourceKind: .zip,
+                sourceURL: url.lastPathComponent,
+                ownerSlug: "local"
+            )
+        } else {
+            let data = try Data(contentsOf: url)
+            record = try hotThemeStore.installFromZipData(
+                data,
+                sourceKind: .zip,
+                sourceURL: url.lastPathComponent,
+                ownerSlug: "local"
+            )
+        }
+        selectTheme(record.installId)
+        logger.log("已导入本地热加载主题：\(record.manifest.name) (\(record.installId))", category: "THEME")
+        sessionVM.bannerNotice = "已导入并应用主题「\(record.manifest.name)」"
+        return record
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        guard ext == "ndtheme" || ext == "eridetheme" || ext == "zip" || ext == "swift" else { return }
+        do {
+            _ = try importHotThemeFromLocalFile(url)
+        } catch {
+            logger.log("导入外部主题文件失败：\(error.localizedDescription)", category: "THEME")
+            sessionVM.bannerNotice = "导入主题失败：\(error.localizedDescription)"
+        }
     }
 
     func canonicalThemeID(_ rawThemeID: String) -> String {
@@ -2059,7 +2136,7 @@ final class AppContainer: ObservableObject {
         fx.powerFraction = max(0, min(1, (sample.powerWatts ?? 0) / max(500, signals.maxPowerWatts)))
         let rc = DashRenderContext(screenProfile: screenProfile, signals: signals, fx: fx)
         let dashRenderer = renderer
-        let descriptors = ThemeRegistry.allDescriptors
+        let descriptors = availableThemes
 
         renderQueue.async {
             for desc in descriptors {

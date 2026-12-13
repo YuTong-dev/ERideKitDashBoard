@@ -2,8 +2,8 @@
 """Static architecture guard for ERideKitDashBoard (pure Python 3, zero external deps).
 
 Enforces all 7 architecture & compliance rules:
-  1. Kernel zero-vendor-names (ERideDomain, ERideCore, ERideRadio, ERideRendering, ERideNavigation, ERidePreviewServer)
-  2. Core zero-UI / CoreBluetooth / CoreGraphics leak (ERideDomain, ERideCore) + no UIKit/SwiftUI in ERideRendering/ERideNavigation/ERidePreviewServer/Plugin* + CBCentralManager only in ERideRadio
+  1. Kernel zero-vendor-names (ERideDomain, ERideCore, ERideRadio, ERideRendering, ERideNavigation, ERidePreviewServer, ERideThemeEngine)
+  2. Core zero-UI / CoreBluetooth / CoreGraphics leak (ERideDomain, ERideCore) + no UIKit/SwiftUI in ERideRendering/ERideNavigation/ERidePreviewServer/ERideThemeEngine/Plugin* + CBCentralManager only in ERideRadio
   3. Non-test crash ban (precondition, preconditionFailure, fatalError, try!; opt-out: // arch-guard:allow)
   4. Plugin* Data integer subscript ban (scope-aware Data vs [UInt8] shadowing, [Data]/[K: Data] for-in & closures)
   5. Non-test DispatchQueue / queue.sync ban
@@ -29,12 +29,14 @@ KERNEL_MODULES = [
     "ERideRendering",
     "ERideNavigation",
     "ERidePreviewServer",
+    "ERideThemeEngine",
 ]
 CORE_MODULES = ["ERideDomain", "ERideCore"]
 NO_UI_MODULES = [
     "ERideRendering",
     "ERideNavigation",
     "ERidePreviewServer",
+    "ERideThemeEngine",
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
     "PluginBatteryJKBMS",
@@ -47,6 +49,7 @@ NO_UI_MODULES = [
     "PluginDisplayNinebot",
     "PluginDisplayZeeho",
     "PluginDisplayOpenCast",
+    "PluginThemeMarketNinebot",
 ]
 
 

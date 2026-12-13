@@ -63,6 +63,7 @@ struct ThemeGallerySheet: View {
     @State private var scenario: PreviewScenario = .ble
     @State private var screenChoice: ScreenPresetChoice = .fiveInch
     @State private var showKeepoutOverlay: Bool = false
+    @State private var showThemeMarket: Bool = false
     @State private var filter: ThemeFilter = .all
     @State private var liveStageImage: CGImage?
     @State private var thumbnails: [String: CGImage] = [:]
@@ -110,8 +111,14 @@ struct ThemeGallerySheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("完成") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("应用此主题") {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        AppHaptics.selection()
+                        showThemeMarket = true
+                    } label: {
+                        Label("主题市场", systemImage: "storefront")
+                    }
+                    Button("应用") {
                         AppHaptics.notify(.success)
                         sessionVM.selectTheme(previewThemeID)
                         dismiss()
@@ -120,10 +127,26 @@ struct ThemeGallerySheet: View {
                     .disabled(previewThemeID == sessionVM.selectedThemeID)
                 }
             }
+            .sheet(isPresented: $showThemeMarket) {
+                ThemeMarketSheet(sessionVM: sessionVM)
+            }
+            .onChange(of: sessionVM.hotThemesRevision) { _ in
+                if !sessionVM.availableThemes.contains(where: { $0.id == previewThemeID }) {
+                    previewThemeID = sessionVM.selectedThemeID
+                }
+                sessionVM.renderAllThumbnailsAsync { id, img in
+                    thumbnails[id] = img
+                }
+            }
             .onAppear {
                 previewThemeID = sessionVM.selectedThemeID
                 showKeepoutOverlay = sessionVM.keepoutDebugOverlay
                 galleryRenderer.hotThemeDelegate = sessionVM.container?.renderer.hotThemeDelegate
+                if let store = sessionVM.hotThemeStore {
+                    galleryRenderer.spriteCache.setAssetURLResolver { [weak store] key in
+                        store?.resolveAssetURL(scopedKey: key)
+                    }
+                }
                 startLivePreviewLoop()
                 if thumbnails.count < sessionVM.availableThemes.count {
                     sessionVM.renderAllThumbnailsAsync { id, img in
@@ -314,6 +337,17 @@ struct ThemeGallerySheet: View {
                             .foregroundStyle(.white)
                         }
                         Spacer()
+                        if desc.isHotLoaded {
+                            Button(role: .destructive) {
+                                AppHaptics.selection()
+                                sessionVM.uninstallHotTheme(desc.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red.opacity(0.85))
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Text(desc.shortBadge)
                             .font(.caption2.bold().monospaced())
                             .foregroundStyle(.secondary)

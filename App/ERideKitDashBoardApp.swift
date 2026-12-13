@@ -49,6 +49,9 @@ struct ERideKitDashBoardApp: App {
                 .onChange(of: scenePhase) { newPhase in
                     container.handleScenePhase(newPhase)
                 }
+                .onOpenURL { url in
+                    container.handleIncomingURL(url)
+                }
         }
     }
 }

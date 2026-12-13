@@ -26,6 +26,7 @@ ERIDEKIT_PRODUCTS = [
     "ERideRendering",
     "ERideNavigation",
     "ERidePreviewServer",
+    "ERideThemeEngine",
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
     "PluginBatteryJKBMS",
@@ -38,6 +39,7 @@ ERIDEKIT_PRODUCTS = [
     "PluginDisplayNinebot",
     "PluginDisplayZeeho",
     "PluginDisplayOpenCast",
+    "PluginThemeMarketNinebot",
 ]
 
 

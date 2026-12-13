@@ -42,6 +42,7 @@ EXPECTED_LIBS = [
     "ERideRendering",
     "ERideNavigation",
     "ERidePreviewServer",
+    "ERideThemeEngine",
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
     "PluginBatteryJKBMS",
@@ -54,6 +55,7 @@ EXPECTED_LIBS = [
     "PluginDisplayNinebot",
     "PluginDisplayZeeho",
     "PluginDisplayOpenCast",
+    "PluginThemeMarketNinebot",
 ]
 
 EXPECTED_TEST_TARGETS = [
@@ -63,6 +65,7 @@ EXPECTED_TEST_TARGETS = [
     "ERideRenderingTests",
     "ERideNavigationTests",
     "ERidePreviewServerTests",
+    "ERideThemeEngineTests",
     "PluginBatteryANTBMSTests",
     "PluginBatteryDalyBMSTests",
     "PluginBatteryJKBMSTests",
@@ -75,6 +78,7 @@ EXPECTED_TEST_TARGETS = [
     "PluginDisplayNinebotTests",
     "PluginDisplayZeehoTests",
     "PluginDisplayOpenCastTests",
+    "PluginThemeMarketNinebotTests",
 ]
 
 KERNEL_MODULES = [
@@ -84,6 +88,7 @@ KERNEL_MODULES = [
     "ERideRendering",
     "ERideNavigation",
     "ERidePreviewServer",
+    "ERideThemeEngine",
 ]
 
 STREAMING_FILES = [
@@ -338,12 +343,12 @@ def check_core_domain_no_ui_ble(repo_root: pathlib.Path) -> List[str]:
                 if m:
                     violations.append(f"{path}:{lineno}: forbidden 'import {m.group(1)}' in '{mod}'")
 
-    # ERideRendering, ERideNavigation, ERidePreviewServer, and all Plugin* modules must not import UIKit/SwiftUI
+    # ERideRendering, ERideNavigation, ERidePreviewServer, ERideThemeEngine, and all Plugin* modules must not import UIKit/SwiftUI
     forbidden_ui = re.compile(import_prefix + r"(UIKit|SwiftUI)\b")
     plugin_mods = sorted(
         p.name for p in packages_sources.glob("Plugin*") if p.is_dir()
     )
-    for mod in ("ERideRendering", "ERideNavigation", "ERidePreviewServer", *plugin_mods):
+    for mod in ("ERideRendering", "ERideNavigation", "ERidePreviewServer", "ERideThemeEngine", *plugin_mods):
         mod_dir = packages_sources / mod
         for path in iter_swift_files(mod_dir):
             stripped = strip_swift_comments(path.read_text(encoding="utf-8", errors="replace"), strip_strings=True)
@@ -1598,6 +1603,7 @@ def check_f1_swiftpm_topology(repo_root: pathlib.Path) -> CheckResult:
         "ERideRendering": ["ERideDomain"],
         "ERideNavigation": ["ERideDomain"],
         "ERidePreviewServer": ["ERideDomain"],
+        "ERideThemeEngine": ["ERideDomain", "ERideRendering"],
         "PluginBatteryANTBMS": ["ERideDomain"],
         "PluginBatteryDalyBMS": ["ERideDomain"],
         "PluginBatteryJKBMS": ["ERideDomain"],
@@ -1610,6 +1616,7 @@ def check_f1_swiftpm_topology(repo_root: pathlib.Path) -> CheckResult:
         "PluginDisplayNinebot": ["CKCP", "ERideDomain"],
         "PluginDisplayZeeho": ["ERideDomain"],
         "PluginDisplayOpenCast": ["ERideDomain"],
+        "PluginThemeMarketNinebot": ["ERideDomain"],
     }
     for target_name, expected_deps in expected_target_deps.items():
         if target_name not in targets_by_name:
@@ -3604,6 +3611,7 @@ let package = Package(
         .library(name: "ERideRendering", targets: ["ERideRendering"]),
         .library(name: "ERideNavigation", targets: ["ERideNavigation"]),
         .library(name: "ERidePreviewServer", targets: ["ERidePreviewServer"]),
+        .library(name: "ERideThemeEngine", targets: ["ERideThemeEngine"]),
         .library(name: "PluginBatteryANTBMS", targets: ["PluginBatteryANTBMS"]),
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
@@ -3616,6 +3624,7 @@ let package = Package(
         .library(name: "PluginDisplayNinebot", targets: ["PluginDisplayNinebot"]),
         .library(name: "PluginDisplayZeeho", targets: ["PluginDisplayZeeho"]),
         .library(name: "PluginDisplayOpenCast", targets: ["PluginDisplayOpenCast"]),
+        .library(name: "PluginThemeMarketNinebot", targets: ["PluginThemeMarketNinebot"]),
     ],
     targets: [
         .target(name: "CKCP", path: "Sources/CKCP", resources: [.copy("KCP-LICENSE.txt")], publicHeadersPath: "include"),
@@ -3625,6 +3634,7 @@ let package = Package(
         .target(name: "ERideRendering", dependencies: ["ERideDomain"]),
         .target(name: "ERideNavigation", dependencies: ["ERideDomain"]),
         .target(name: "ERidePreviewServer", dependencies: ["ERideDomain"]),
+        .target(name: "ERideThemeEngine", dependencies: ["ERideDomain", "ERideRendering"]),
         .target(name: "PluginBatteryANTBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryDalyBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryJKBMS", dependencies: ["ERideDomain"]),
@@ -3637,12 +3647,14 @@ let package = Package(
         .target(name: "PluginDisplayNinebot", dependencies: ["ERideDomain", "CKCP"]),
         .target(name: "PluginDisplayZeeho", dependencies: ["ERideDomain"]),
         .target(name: "PluginDisplayOpenCast", dependencies: ["ERideDomain"]),
+        .target(name: "PluginThemeMarketNinebot", dependencies: ["ERideDomain"]),
         .testTarget(name: "ERideDomainTests", dependencies: ["ERideDomain"]),
         .testTarget(name: "ERideRadioTests", dependencies: ["ERideRadio", "ERideDomain"]),
         .testTarget(name: "ERideCoreTests", dependencies: ["ERideCore", "ERideDomain"]),
         .testTarget(name: "ERideRenderingTests", dependencies: ["ERideRendering", "ERideDomain"]),
         .testTarget(name: "ERideNavigationTests", dependencies: ["ERideNavigation", "ERideDomain"]),
         .testTarget(name: "ERidePreviewServerTests", dependencies: ["ERidePreviewServer", "ERideDomain"]),
+        .testTarget(name: "ERideThemeEngineTests", dependencies: ["ERideThemeEngine", "ERideRendering", "ERideDomain", "PluginThemeMarketNinebot"]),
         .testTarget(name: "PluginBatteryANTBMSTests", dependencies: ["PluginBatteryANTBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryDalyBMSTests", dependencies: ["PluginBatteryDalyBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryJKBMSTests", dependencies: ["PluginBatteryJKBMS", "ERideDomain"]),
@@ -3655,6 +3667,7 @@ let package = Package(
         .testTarget(name: "PluginDisplayNinebotTests", dependencies: ["PluginDisplayNinebot", "ERideDomain", "CKCP"]),
         .testTarget(name: "PluginDisplayZeehoTests", dependencies: ["PluginDisplayZeeho", "ERideDomain"]),
         .testTarget(name: "PluginDisplayOpenCastTests", dependencies: ["PluginDisplayOpenCast", "ERideDomain"]),
+        .testTarget(name: "PluginThemeMarketNinebotTests", dependencies: ["PluginThemeMarketNinebot", "ERideDomain"]),
     ]
 )
 """,
@@ -3995,6 +4008,7 @@ let package = Package(
         .library(name: "ERideRendering", targets: ["ERideRendering"]),
         .library(name: "ERideNavigation", targets: ["ERideNavigation"]),
         .library(name: "ERidePreviewServer", targets: ["ERidePreviewServer"]),
+        .library(name: "ERideThemeEngine", targets: ["ERideThemeEngine"]),
         .library(name: "PluginBatteryANTBMS", targets: ["PluginBatteryANTBMS"]),
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
@@ -4007,6 +4021,7 @@ let package = Package(
         .library(name: "PluginDisplayNinebot", targets: ["PluginDisplayNinebot"]),
         .library(name: "PluginDisplayZeeho", targets: ["PluginDisplayZeeho"]),
         .library(name: "PluginDisplayOpenCast", targets: ["PluginDisplayOpenCast"]),
+        .library(name: "PluginThemeMarketNinebot", targets: ["PluginThemeMarketNinebot"]),
     ],
     targets: [
         .target(name: "CKCP", path: "Sources/CKCP", resources: [.copy("KCP-LICENSE.txt")], publicHeadersPath: "include"),
@@ -4016,6 +4031,7 @@ let package = Package(
         .target(name: "ERideRendering", dependencies: ["ERideDomain"]),
         .target(name: "ERideNavigation", dependencies: ["ERideDomain"]),
         .target(name: "ERidePreviewServer", dependencies: ["ERideDomain"]),
+        .target(name: "ERideThemeEngine", dependencies: ["ERideDomain", "ERideRendering"]),
         .target(name: "PluginBatteryANTBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryDalyBMS", dependencies: ["ERideDomain"]),
         .target(name: "PluginBatteryJKBMS", dependencies: ["ERideDomain"]),
@@ -4028,12 +4044,14 @@ let package = Package(
         .target(name: "PluginDisplayNinebot", dependencies: ["ERideDomain", "CKCP"]),
         .target(name: "PluginDisplayZeeho", dependencies: ["ERideDomain"]),
         .target(name: "PluginDisplayOpenCast", dependencies: ["ERideDomain"]),
+        .target(name: "PluginThemeMarketNinebot", dependencies: ["ERideDomain"]),
         .testTarget(name: "ERideDomainTests", dependencies: ["ERideDomain"]),
         .testTarget(name: "ERideRadioTests", dependencies: ["ERideRadio", "ERideDomain"]),
         .testTarget(name: "ERideCoreTests", dependencies: ["ERideCore", "ERideDomain"]),
         .testTarget(name: "ERideRenderingTests", dependencies: ["ERideRendering", "ERideDomain"]),
         .testTarget(name: "ERideNavigationTests", dependencies: ["ERideNavigation", "ERideDomain"]),
         .testTarget(name: "ERidePreviewServerTests", dependencies: ["ERidePreviewServer", "ERideDomain"]),
+        .testTarget(name: "ERideThemeEngineTests", dependencies: ["ERideThemeEngine", "ERideRendering", "ERideDomain", "PluginThemeMarketNinebot"]),
         .testTarget(name: "PluginBatteryANTBMSTests", dependencies: ["PluginBatteryANTBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryDalyBMSTests", dependencies: ["PluginBatteryDalyBMS", "ERideDomain"]),
         .testTarget(name: "PluginBatteryJKBMSTests", dependencies: ["PluginBatteryJKBMS", "ERideDomain"]),
@@ -4046,6 +4064,7 @@ let package = Package(
         .testTarget(name: "PluginDisplayNinebotTests", dependencies: ["PluginDisplayNinebot", "ERideDomain", "CKCP"]),
         .testTarget(name: "PluginDisplayZeehoTests", dependencies: ["PluginDisplayZeeho", "ERideDomain"]),
         .testTarget(name: "PluginDisplayOpenCastTests", dependencies: ["PluginDisplayOpenCast", "ERideDomain"]),
+        .testTarget(name: "PluginThemeMarketNinebotTests", dependencies: ["PluginThemeMarketNinebot", "ERideDomain"]),
     ]
 )
 """,

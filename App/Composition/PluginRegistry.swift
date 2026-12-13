@@ -11,6 +11,7 @@ import PluginControllerLingbo
 import PluginDisplayNinebot
 import PluginDisplayOpenCast
 import PluginDisplayZeeho
+import PluginThemeMarketNinebot
 import PluginVehicleM365
 import PluginVehicleNinebot
 import PluginVehicleOpenCAN
@@ -64,6 +65,12 @@ enum PluginRegistry {
         JKBMSDriver.settingsDescriptor,
         ANTBMSDriver.settingsDescriptor,
         DalyBMSDriver.settingsDescriptor
+    ]
+
+    /// Theme-market compatibility dialect plugins (separate from the 4 hardware slots so
+    /// `ERideThemeEngine` remains strictly vendor-neutral while supporting third-party theme markets).
+    static let themeMarketDialects: [any ThemeMarketDialectPlugin] = [
+        NinebotThemeMarketDialect()
     ]
 
     static func descriptors(for slot: PluginSlotKind) -> [PluginSettingsDescriptor] {

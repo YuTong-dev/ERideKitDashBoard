@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "ERideRendering", targets: ["ERideRendering"]),
         .library(name: "ERideNavigation", targets: ["ERideNavigation"]),
         .library(name: "ERidePreviewServer", targets: ["ERidePreviewServer"]),
+        .library(name: "ERideThemeEngine", targets: ["ERideThemeEngine"]),
         .library(name: "PluginBatteryANTBMS", targets: ["PluginBatteryANTBMS"]),
         .library(name: "PluginBatteryDalyBMS", targets: ["PluginBatteryDalyBMS"]),
         .library(name: "PluginBatteryJKBMS", targets: ["PluginBatteryJKBMS"]),
@@ -26,7 +27,8 @@ let package = Package(
         .library(name: "PluginVehicleOpenCAN", targets: ["PluginVehicleOpenCAN"]),
         .library(name: "PluginDisplayNinebot", targets: ["PluginDisplayNinebot"]),
         .library(name: "PluginDisplayZeeho", targets: ["PluginDisplayZeeho"]),
-        .library(name: "PluginDisplayOpenCast", targets: ["PluginDisplayOpenCast"])
+        .library(name: "PluginDisplayOpenCast", targets: ["PluginDisplayOpenCast"]),
+        .library(name: "PluginThemeMarketNinebot", targets: ["PluginThemeMarketNinebot"])
     ],
     targets: [
         .target(
@@ -62,6 +64,10 @@ let package = Package(
         .target(
             name: "ERidePreviewServer",
             dependencies: ["ERideDomain"]
+        ),
+        .target(
+            name: "ERideThemeEngine",
+            dependencies: ["ERideDomain", "ERideRendering"]
         ),
         .target(
             name: "PluginBatteryANTBMS",
@@ -111,6 +117,10 @@ let package = Package(
             name: "PluginDisplayOpenCast",
             dependencies: ["ERideDomain"]
         ),
+        .target(
+            name: "PluginThemeMarketNinebot",
+            dependencies: ["ERideDomain"]
+        ),
         .testTarget(
             name: "ERideDomainTests",
             dependencies: ["ERideDomain"]
@@ -134,6 +144,10 @@ let package = Package(
         .testTarget(
             name: "ERidePreviewServerTests",
             dependencies: ["ERidePreviewServer", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "ERideThemeEngineTests",
+            dependencies: ["ERideThemeEngine", "ERideRendering", "ERideDomain", "PluginThemeMarketNinebot"]
         ),
         .testTarget(
             name: "PluginBatteryANTBMSTests",
@@ -182,6 +196,10 @@ let package = Package(
         .testTarget(
             name: "PluginDisplayOpenCastTests",
             dependencies: ["PluginDisplayOpenCast", "ERideDomain"]
+        ),
+        .testTarget(
+            name: "PluginThemeMarketNinebotTests",
+            dependencies: ["PluginThemeMarketNinebot", "ERideDomain"]
         )
     ]
 )

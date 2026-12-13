@@ -9,6 +9,7 @@ let erideKitProducts: [Target.Dependency] = [
     .product(name: "ERideRendering", package: "ERideKit"),
     .product(name: "ERideNavigation", package: "ERideKit"),
     .product(name: "ERidePreviewServer", package: "ERideKit"),
+    .product(name: "ERideThemeEngine", package: "ERideKit"),
     .product(name: "PluginBatteryANTBMS", package: "ERideKit"),
     .product(name: "PluginBatteryDalyBMS", package: "ERideKit"),
     .product(name: "PluginBatteryJKBMS", package: "ERideKit"),
@@ -21,6 +22,7 @@ let erideKitProducts: [Target.Dependency] = [
     .product(name: "PluginDisplayNinebot", package: "ERideKit"),
     .product(name: "PluginDisplayZeeho", package: "ERideKit"),
     .product(name: "PluginDisplayOpenCast", package: "ERideKit"),
+    .product(name: "PluginThemeMarketNinebot", package: "ERideKit"),
 ]
 
 let package = Package(

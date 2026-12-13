@@ -2,6 +2,7 @@ import CoreGraphics
 import ERideCore
 import ERideDomain
 import ERideRendering
+import ERideThemeEngine
 import Foundation
 
 /// 会话生命周期、五态自动骑行、投屏与手动行程控制、全局偏好 ViewModel。
@@ -38,9 +39,34 @@ final class SessionViewModel: ObservableObject {
     @Published private(set) var httpBoundPort: UInt16 = 0
     @Published private(set) var httpSessionToken: String = ""
     @Published private(set) var preferredLocalIP: String?
+    @Published private(set) var hotThemesRevision: Int = 0
     @Published var bannerNotice: String?
 
     weak var container: AppContainer?
+
+    var hotThemeStore: HotThemeStore? {
+        container?.hotThemeStore
+    }
+
+    var themeRegistryClient: ThemeRegistryClient? {
+        container?.themeRegistryClient
+    }
+
+    func bumpHotThemesRevision() {
+        hotThemesRevision &+= 1
+    }
+
+    func uninstallHotTheme(_ installId: String) {
+        container?.uninstallHotTheme(installId)
+    }
+
+    @discardableResult
+    func importHotThemeFile(url: URL) throws -> InstalledHotTheme {
+        guard let container else {
+            throw HotThemePackageError.missingSwiftSource
+        }
+        return try container.importHotThemeFromLocalFile(url)
+    }
 
     var availableThemes: [ThemeDescriptor] {
         container?.availableThemes ?? ThemeRegistry.allDescriptors

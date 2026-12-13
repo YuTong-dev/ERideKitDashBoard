@@ -1,0 +1,604 @@
+import CryptoKit
+import ERideDomain
+import ERideRendering
+import ERideThemeEngine
+import Foundation
+import PluginThemeMarketNinebot
+import XCTest
+
+final class FluxVMAndSecurityTests: XCTestCase {
+
+    // MARK: - Test Helpers
+
+    private final class RecordingDashCanvas: DashCanvas {
+        var screen: CanvasScreenProfile
+        var hasCustomWallpaper: Bool = false
+        var drawnTexts: [String] = []
+        var drawnImageKeys: [String] = []
+        var clipKeepoutsCount: Int = 0
+        var saveCount: Int = 0
+        var restoreCount: Int = 0
+        var fillRectCount: Int = 0
+        var strokePathCount: Int = 0
+
+        init(screen: CanvasScreenProfile = .standard5Inch) {
+            self.screen = screen
+        }
+
+        func save() { saveCount += 1 }
+        func restore() { restoreCount += 1 }
+        func translate(dx: Double, dy: Double) {}
+        func scale(sx: Double, sy: Double) {}
+        func clipRect(rect: DashRect) {}
+        func clipPath(path: DashPath, evenOdd: Bool) {}
+        func clipStrokedPath(path: DashPath, lineWidth: Double, cap: DashLineCap, join: DashLineJoin) {}
+        func clipOutKeepouts() { clipKeepoutsCount += 1 }
+        func setShadow(blur: Double, color: DashColor) {}
+        func clearShadow() {}
+        func setFontDesign(design: DashFontDesign) {}
+        func fillRect(rect: DashRect, color: DashColor) { fillRectCount += 1 }
+        func fillPath(path: DashPath, color: DashColor) {}
+        func strokePath(path: DashPath, color: DashColor, lineWidth: Double, cap: DashLineCap, join: DashLineJoin, dash: [Double]?) {
+            strokePathCount += 1
+        }
+        func fillCircle(cx: Double, cy: Double, radius: Double, color: DashColor) {}
+        func drawLine(x1: Double, y1: Double, x2: Double, y2: Double, color: DashColor, width: Double, cap: DashLineCap) {}
+        func drawArc(cx: Double, cy: Double, radius: Double, startDeg: Double, endDeg: Double, color: DashColor, lineWidth: Double, cap: DashLineCap) {}
+        func drawPill(rect: DashRect, fill: DashColor, stroke: DashColor, radius: Double) {}
+        func drawSolidCard(rect: DashRect, fill: DashColor, stroke: DashColor, radius: Double) {}
+        func drawGlassCard(rect: DashRect) {}
+        func fillLinearGradient(rect: DashRect, x1: Double, y1: Double, x2: Double, y2: Double, colors: [DashColor], locations: [Double]?) {}
+        func drawRadialGlow(cx: Double, cy: Double, radius: Double, innerColor: DashColor, outerColor: DashColor) {}
+        func drawRadialGradient(cx: Double, cy: Double, radius: Double, colors: [DashColor], locations: [Double]) {}
+        func drawText(text: String, x: Double, y: Double, size: Double, weight: DashFontWeight, color: DashColor, align: DashTextAlign, monoDigits: Bool, glowColor: DashColor?, skew: Double, kern: Double, strokeColor: DashColor?, strokeWidthPercent: Double) {
+            drawnTexts.append(text)
+        }
+        func drawGradientText(text: String, x: Double, y: Double, size: Double, colors: [DashColor], glowColor: DashColor, skew: Double, align: DashTextAlign, kern: Double, horizontal: Bool) {
+            drawnTexts.append(text)
+        }
+        func drawImage(name: String, cx: Double, cy: Double, width: Double, height: Double, anchorX: Double, anchorY: Double, rotationDeg: Double, scaleX: Double, scaleY: Double, alpha: Double, additive: Bool) {
+            drawnImageKeys.append(name)
+        }
+        func drawCustomWallpaper(rect: DashRect) {}
+    }
+
+    /// Minimal valid 1x1 RGBA PNG header + IHDR + IDAT + IEND for deterministic offline tests.
+    private static func makeMinimalPNGData() -> Data {
+        // 1x1 red pixel PNG (67 bytes, valid CRC)
+        let bytes: [UInt8] = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+            0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+            0x44, 0xAE, 0x42, 0x60, 0x82
+        ]
+        return Data(bytes)
+    }
+
+    private struct ZipEntrySpec {
+        let name: String
+        let data: Data
+        let versionMadeBy: UInt16
+        let externalAttr: UInt32
+        let overrideCRC: UInt32?
+
+        init(
+            name: String,
+            data: Data,
+            versionMadeBy: UInt16 = 0x031E,
+            externalAttr: UInt32 = 0x81A4_0000,
+            overrideCRC: UInt32? = nil
+        ) {
+            self.name = name
+            self.data = data
+            self.versionMadeBy = versionMadeBy
+            self.externalAttr = externalAttr
+            self.overrideCRC = overrideCRC
+        }
+    }
+
+    /// Pure-Swift Store (method 0) ZIP builder for deterministic offline security & integration tests.
+    private static func buildStoreZip(entries: [ZipEntrySpec]) -> Data {
+        func appendU16(_ buf: inout Data, _ v: UInt16) {
+            var le = v.littleEndian
+            buf.append(Data(bytes: &le, count: 2))
+        }
+        func appendU32(_ buf: inout Data, _ v: UInt32) {
+            var le = v.littleEndian
+            buf.append(Data(bytes: &le, count: 4))
+        }
+
+        var body = Data()
+        var central = Data()
+
+        for entry in entries {
+            let nameData = Data(entry.name.utf8)
+            let crc = entry.overrideCRC ?? SafeZipExtractor.crc32(entry.data)
+            let size = UInt32(entry.data.count)
+            let localOffset = UInt32(body.count)
+
+            // Local file header
+            appendU32(&body, 0x04034b50)
+            appendU16(&body, 20)
+            appendU16(&body, 0)
+            appendU16(&body, 0) // Store
+            appendU16(&body, 0)
+            appendU16(&body, 0)
+            appendU32(&body, crc)
+            appendU32(&body, size)
+            appendU32(&body, size)
+            appendU16(&body, UInt16(nameData.count))
+            appendU16(&body, 0)
+            body.append(nameData)
+            body.append(entry.data)
+
+            // Central directory header
+            appendU32(&central, 0x02014b50)
+            appendU16(&central, entry.versionMadeBy)
+            appendU16(&central, 20)
+            appendU16(&central, 0)
+            appendU16(&central, 0) // Store
+            appendU16(&central, 0)
+            appendU16(&central, 0)
+            appendU32(&central, crc)
+            appendU32(&central, size)
+            appendU32(&central, size)
+            appendU16(&central, UInt16(nameData.count))
+            appendU16(&central, 0)
+            appendU16(&central, 0)
+            appendU16(&central, 0)
+            appendU16(&central, 0)
+            appendU32(&central, entry.externalAttr)
+            appendU32(&central, localOffset)
+            central.append(nameData)
+        }
+
+        let cdOffset = UInt32(body.count)
+        let cdSize = UInt32(central.count)
+
+        var out = Data()
+        out.append(body)
+        out.append(central)
+
+        // EOCD
+        appendU32(&out, 0x06054b50)
+        appendU16(&out, 0)
+        appendU16(&out, 0)
+        appendU16(&out, UInt16(entries.count))
+        appendU16(&out, UInt16(entries.count))
+        appendU32(&out, cdSize)
+        appendU32(&out, cdOffset)
+        appendU16(&out, 0)
+        return out
+    }
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ERideThemeEngineTests_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    // MARK: - 1. End-to-End NinebotDash Dialect Compatibility + Store + DashboardRenderer
+
+    func testNinebotDialectEndToEndInstallCacheAndRender() throws {
+        let tempDir = try makeTempDir()
+        let dialect = NinebotThemeMarketDialect()
+        let store = HotThemeStore(baseDirectory: tempDir, dialects: [dialect])
+
+        let manifestJSON = """
+        {
+          "schemaVersion": 1,
+          "engine": "flux-swift-v1",
+          "id": "orbital_post",
+          "name": "Orbital Post",
+          "subtitle": "Community dialect compatibility test",
+          "version": "1.2.3",
+          "author": "community",
+          "entryFile": "theme.swift",
+          "entry": "drawOrbitalTheme",
+          "nitroEntry": "drawOrbitalBoost",
+          "assets": ["assets/badge.png"],
+          "capabilities": {
+            "requiresNinebotBLE": true,
+            "supportsMap": false,
+            "supportsNitro": true,
+            "supportsWallpaper": false
+          }
+        }
+        """
+
+        let themeSwift = """
+        // @ninebot-theme id=orbital_post name="Orbital Post"
+        func drawOrbitalTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let layout = computeDashboardLayout(screen: canvas.screen)
+            let topBar = NINEBOT_TOP_BAR
+            let rightBox = NINEBOT_RIGHT_BOX
+            let leftBox = NINEBOT_LEFT_NAV_BOX
+            canvas.save()
+            canvas.clipOutNinebotKeepouts()
+            canvas.fillRect(rect: layout.bounds, color: rgba(8.0, 12.0, 20.0, 1.0))
+
+            let screenLabel = canvas.screen.id == "5inch" ? "SCREEN_5INCH_OK" : canvas.screen.id
+            canvas.drawText(text: screenLabel, x: topBar.midX, y: 20.0, size: 16.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .center)
+
+            let gearTag = s.vehicleGear.source == .ninebotBLE ? "GEAR_BLE_OK" : "GEAR_OTHER"
+            canvas.drawText(text: gearTag, x: rightBox.midX, y: 80.0, size: 14.0, weight: .semibold, color: rgba(0.0, 220.0, 255.0, 1.0), align: .center)
+
+            let batTag = s.batterySourceKind == BatterySourceKind.xiaohaBLE ? "BAT_PASSIVE_OK" : "BAT_OTHER"
+            canvas.drawText(text: batTag, x: leftBox.midX, y: 80.0, size: 14.0, weight: .semibold, color: rgba(120.0, 255.0, 160.0, 1.0), align: .center)
+
+            let pwrText = TelemetrySnapshot.formatPower(s.vehiclePowerWatts, compact: true)
+            canvas.drawText(text: pwrText, x: 424.0, y: 200.0, size: 24.0, weight: .heavy, color: rgba(255.0, 180.0, 40.0, 1.0), align: .center)
+
+            canvas.drawImage(name: "badge", cx: 200.0, cy: 200.0, width: 32.0, height: 32.0)
+            canvas.restore()
+        }
+
+        func drawOrbitalBoost(canvas: DashCanvas, ctx: NitroEffectContext) {
+            let label = ctx.nitro.isActive ? "BOOST_CUSTOM_ACTIVE" : "BOOST_IDLE"
+            canvas.drawText(text: label, x: 424.0, y: 360.0, size: 22.0, weight: .heavy, color: rgba(0.0, 255.0, 220.0, 1.0), align: .center)
+        }
+        """
+
+        let zipData = Self.buildStoreZip(entries: [
+            ZipEntrySpec(name: "orbital-post-main/theme.json", data: Data(manifestJSON.utf8)),
+            ZipEntrySpec(name: "orbital-post-main/theme.swift", data: Data(themeSwift.utf8)),
+            ZipEntrySpec(name: "orbital-post-main/assets/badge.png", data: Self.makeMinimalPNGData())
+        ])
+
+        let installed = try store.installFromZipData(
+            zipData,
+            sourceKind: .zip,
+            sourceURL: "https://github.com/community/orbital-post",
+            ownerSlug: "community"
+        )
+        XCTAssertEqual(installed.installId, "hot.community.orbital_post")
+        XCTAssertTrue(installed.manifest.capabilities.requiresVehicleTelemetry)
+        XCTAssertTrue(installed.manifest.capabilities.supportsBoost)
+
+        // Verify descriptor and sprite URL resolver
+        let desc = installed.toThemeDescriptor()
+        XCTAssertEqual(desc.id, "hot.community.orbital_post")
+        XCTAssertTrue(desc.hasCustomBoostEffect)
+        let scopedKey = "__hot__/\(installed.installId)/badge"
+        let resolvedAsset = store.resolveAssetURL(scopedKey: scopedKey)
+        XCTAssertNotNil(resolvedAsset)
+
+        // Reload from disk in a fresh HotThemeStore to verify .fluxbc bytecode cache
+        let reloadedStore = HotThemeStore(baseDirectory: tempDir, dialects: [dialect])
+        XCTAssertEqual(reloadedStore.installedThemes().count, 1)
+        XCTAssertNotNil(reloadedStore.executable(for: installed.installId))
+
+        // Render end-to-end through DashboardRenderer + RecordingDashCanvas
+        let renderer = DashboardRenderer()
+        renderer.hotThemeDelegate = reloadedStore
+        renderer.spriteCache.setAssetURLResolver { key in
+            reloadedStore.resolveAssetURL(scopedKey: key)
+        }
+
+        let ride = UnifiedRideSnapshot(
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+            uptime: 42.0,
+            speedKmh: 62.0,
+            powerWatts: 2400.0,
+            batteryPercent: 84.0,
+            vehicleHeadConnected: true,
+            vehicleGear: VehicleGearReading(rawValue: 3, label: "S", source: .vehicleHead),
+            boost: BoostReading(isEnabled: true, hasTank: true, isOpen: true, isActive: true, levelPercent: 80.0, intensity: 0.9, isHardwareSource: false, colorId: "cyan", strobeDelaySec: 0.0)
+        )
+        let signals = RenderSignals(snapshot: ride, nowUptime: 42.0)
+
+        let canvas = RecordingDashCanvas(screen: CanvasScreenProfile(from: .standard848x480))
+        renderer.renderCanvasTheme(themeID: installed.installId, canvas: canvas, signals: signals)
+
+        XCTAssertGreaterThanOrEqual(canvas.clipKeepoutsCount, 1)
+        XCTAssertTrue(canvas.drawnTexts.contains("SCREEN_5INCH_OK"), "Expected dialect screen.id='5inch', got \(canvas.drawnTexts)")
+        XCTAssertTrue(canvas.drawnTexts.contains("GEAR_BLE_OK"), "Expected VehicleGearSource.ninebotBLE -> .vehicleHead, got \(canvas.drawnTexts)")
+        XCTAssertTrue(canvas.drawnTexts.contains("2.4kW"), "Expected TelemetrySnapshot.formatPower compact output, got \(canvas.drawnTexts)")
+        XCTAssertTrue(canvas.drawnTexts.contains("BOOST_CUSTOM_ACTIVE"), "Expected custom nitroEntry execution, got \(canvas.drawnTexts)")
+        XCTAssertTrue(canvas.drawnImageKeys.contains(scopedKey), "Expected scoped sprite key \(scopedKey), got \(canvas.drawnImageKeys)")
+        XCTAssertEqual(canvas.saveCount, canvas.restoreCount)
+
+        // Verify actual CoreGraphics CGImage + PNG export succeeds with zero errors
+        let cgImage = renderer.renderCGImage(themeID: installed.installId, signals: signals, screenProfile: .standard848x480)
+        XCTAssertNotNil(cgImage)
+        if let cgImage {
+            let png = DashboardRenderer.encodePNG(cgImage)
+            XCTAssertNotNil(png)
+            XCTAssertGreaterThan(png?.count ?? 0, 100)
+        }
+    }
+
+    // MARK: - 2. Header Markers, Monorepo Detection & Reserved ID Checks
+
+    func testHeaderMarkerRequiresMatchingDialectAndReservedIdRejected() throws {
+        let singleFileNinebot = """
+        // @ninebot-theme id=community_asuka name="Asuka" version="1.0.0" author="fan"
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 100.0, height: 100.0), color: rgba(0.0, 0.0, 0.0, 1.0))
+        }
+        """
+
+        // Without Ninebot dialect registered, // @ninebot-theme is rejected
+        XCTAssertThrowsError(try HotThemePackageParser.parse(files: ["asuka.swift": Data(singleFileNinebot.utf8)], dialects: []))
+
+        // With Ninebot dialect registered, community ID "community_asuka" (and "asuka") is accepted
+        let parsed = try HotThemePackageParser.parse(
+            files: ["asuka.swift": Data(singleFileNinebot.utf8)],
+            dialects: [NinebotThemeMarketDialect()]
+        )
+        XCTAssertEqual(parsed.manifest.id, "community_asuka")
+
+        // Reserved built-in IDs ("cockpit", "bmw") MUST be rejected
+        for reserved in ["cockpit", "bmw", "minimal", "aurora", "track"] {
+            let src = """
+            // @eride-theme id=\(reserved) name="Conflict"
+            func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
+            """
+            XCTAssertThrowsError(try HotThemePackageParser.parse(files: ["theme.swift": Data(src.utf8)])) { err in
+                XCTAssertEqual(err as? HotThemePackageError, .reservedThemeId(reserved))
+            }
+        }
+
+        // Community IDs like "asuka" or "firefly" are NOT reserved by ERideKitDashBoard
+        let communitySrc = """
+        // @eride-theme id=asuka name="Community Theme"
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
+        """
+        let communityParsed = try HotThemePackageParser.parse(files: ["theme.swift": Data(communitySrc.utf8)])
+        XCTAssertEqual(communityParsed.manifest.id, "asuka")
+    }
+
+    func testMonorepoIndexDetectionAndSubpathSlicing() throws {
+        let indexJSON = #"{"themes": ["themes/alpha", "themes/beta"]}"#
+        let alphaSwift = """
+        // @eride-theme id=alpha_dash name="Alpha"
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {}
+        """
+        let files: [String: Data] = [
+            "ninebot-themes.json": Data(indexJSON.utf8),
+            "themes/alpha/theme.swift": Data(alphaSwift.utf8)
+        ]
+
+        XCTAssertThrowsError(
+            try HotThemePackageParser.parse(files: files, dialects: [NinebotThemeMarketDialect()])
+        ) { err in
+            XCTAssertEqual(err as? HotThemePackageError, .monorepoRequiresSelection(["themes/alpha", "themes/beta"]))
+        }
+
+        let parsed = try HotThemePackageParser.parse(
+            files: files,
+            subpath: "themes/alpha",
+            dialects: [NinebotThemeMarketDialect()]
+        )
+        XCTAssertEqual(parsed.manifest.id, "alpha_dash")
+    }
+
+    // MARK: - 3. ZIP Sandbox Security Gates
+
+    func testSafeZipBlocksZipSlipSymlinksFontsAndCRCMismatch() {
+        // 1. Zip-Slip traversal
+        let slipZip = Self.buildStoreZip(entries: [
+            ZipEntrySpec(name: "../evil.swift", data: Data("print(1)".utf8))
+        ])
+        XCTAssertThrowsError(try SafeZipExtractor.extractFiles(from: slipZip)) { err in
+            guard case SafeZipError.unsafePath = err else {
+                XCTFail("Expected unsafePath, got \(err)")
+                return
+            }
+        }
+
+        // 2. Unix Symlink (S_IFLNK = 0xA000 << 16)
+        let symlinkZip = Self.buildStoreZip(entries: [
+            ZipEntrySpec(name: "theme.swift", data: Data("/etc/passwd".utf8), versionMadeBy: 0x031E, externalAttr: 0xA1FF_0000)
+        ])
+        XCTAssertThrowsError(try SafeZipExtractor.extractFiles(from: symlinkZip)) { err in
+            guard case SafeZipError.symlinkRejected = err else {
+                XCTFail("Expected symlinkRejected, got \(err)")
+                return
+            }
+        }
+
+        // 3. Forbidden font extension (.ttf / .otf)
+        let fontZip = Self.buildStoreZip(entries: [
+            ZipEntrySpec(name: "assets/custom.ttf", data: Data([0x00, 0x01, 0x00, 0x00]))
+        ])
+        XCTAssertThrowsError(try SafeZipExtractor.extractFiles(from: fontZip)) { err in
+            guard case SafeZipError.forbiddenFileType = err else {
+                XCTFail("Expected forbiddenFileType, got \(err)")
+                return
+            }
+        }
+
+        // 4. CRC-32 corruption
+        let badCrcZip = Self.buildStoreZip(entries: [
+            ZipEntrySpec(name: "theme.swift", data: Data("hello".utf8), overrideCRC: 0xDEADBEEF)
+        ])
+        XCTAssertThrowsError(try SafeZipExtractor.extractFiles(from: badCrcZip)) { err in
+            guard case SafeZipError.crcMismatch = err else {
+                XCTFail("Expected crcMismatch, got \(err)")
+                return
+            }
+        }
+    }
+
+    // MARK: - 4. FluxVM Resource Quotas, Save-Depth Unwinding & Fail-Safe HUD
+
+    func testFluxVMBudgetCapsAndSaveUnwindingFailSafeHUD() throws {
+        // 1. Infinite loop hits instruction fuel cap, unwinds unbalanced saves, and draws fail-safe HUD
+        let infiniteLoopSrc = """
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            canvas.save()
+            canvas.save()
+            var i = 0
+            while true {
+                i = i + 1
+            }
+        }
+        """
+        let loopProgram = try FluxCompiler.compile(source: infiniteLoopSrc, entryName: "drawTheme")
+        let loopInst = try FluxRuntime.instantiate(program: loopProgram)
+        let canvas = RecordingDashCanvas()
+        let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 52.0), nowUptime: 1.0))
+
+        let err = FluxRuntime.renderTheme(
+            instance: loopInst,
+            installId: "hot.test.loop",
+            canvas: canvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNotNil(err)
+        XCTAssertEqual(canvas.saveCount, canvas.restoreCount, "Unbalanced saves MUST be unwound on VM fault")
+        XCTAssertTrue(canvas.drawnTexts.contains("52"), "Fail-safe HUD should render fallback speed")
+
+        // 2. Recursion depth > 32 triggers callDepthExceeded
+        let recurseSrc = """
+        func dive(_ n: Int) -> Int {
+            return dive(n + 1)
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let _ = dive(0)
+        }
+        """
+        let recProgram = try FluxCompiler.compile(source: recurseSrc, entryName: "drawTheme")
+        let recInst = try FluxRuntime.instantiate(program: recProgram)
+        let recCanvas = RecordingDashCanvas()
+        let recErr = FluxRuntime.renderTheme(
+            instance: recInst,
+            installId: "hot.test.rec",
+            canvas: recCanvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertEqual(recErr, .callDepthExceeded(limit: FluxRuntime.maxCallDepth))
+
+        // 3. Draw call limit caps excessive fillRect calls at maxDrawCallsPerFrame (8192)
+        let scoped = ScopedHotDashCanvas(base: RecordingDashCanvas(), installId: "hot.test.cap", maxDrawCalls: 50)
+        for _ in 0..<80 {
+            scoped.fillRect(rect: DashRect(x: 0, y: 0, width: 10, height: 10), color: rgba(255, 0, 0, 1))
+        }
+        XCTAssertTrue(scoped.hitDrawLimit)
+        XCTAssertGreaterThan(scoped.drawCallCount, 50)
+    }
+
+    // MARK: - 5. GitRepoLocator & ThemeArchiveFetcher Security (HTML Hijack + SHA-256 + Failover)
+
+    func testGitRepoLocatorAndArchiveFetcherFailoverAndSHA256() async throws {
+        // GitRepoLocator URL & shorthand parsing
+        let gh = try GitRepoLocator.parse("zyfzsi/NinebotDash-Themes@registry-dist#themes/cyber")
+        XCTAssertEqual(gh.platform, .github)
+        XCTAssertEqual(gh.owner, "zyfzsi")
+        XCTAssertEqual(gh.repo, "NinebotDash-Themes")
+        XCTAssertEqual(gh.ref, "registry-dist")
+        XCTAssertEqual(gh.subpath, "themes/cyber")
+
+        let gitee = try GitRepoLocator.parse("https://gitee.com/demo/my-themes/tree/main/pack1")
+        XCTAssertEqual(gitee.platform, .gitee)
+        XCTAssertEqual(gitee.ref, "main")
+        XCTAssertEqual(gitee.subpath, "pack1")
+
+        let direct = try GitRepoLocator.parse("https://example.com/releases/custom.ndtheme")
+        XCTAssertEqual(direct.platform, .directArchive)
+
+        XCTAssertThrowsError(try GitRepoLocator.parse("https://github.com/a/b/tree/main/../../etc"))
+
+        // ThemeArchiveFetcher: node 1 returns HTML captive portal (HTTP 200), node 2 returns wrong SHA-256, node 3 succeeds
+        let goodPayload = Data(#"{"schemaVersion":1,"themes":[]}"#.utf8)
+        let goodHash = ThemeArchiveFetcher.sha256Hex(goodPayload)
+        let wrongPayload = Data(#"{"schemaVersion":1,"themes":["tampered"]}"#.utf8)
+        let htmlHijack = Data("<!DOCTYPE html><html><body>Captive Portal</body></html>".utf8)
+
+        let fetcher = ThemeArchiveFetcher(transport: { url, _ in
+            if url.absoluteString.contains("node1") {
+                return (htmlHijack, 200)
+            }
+            if url.absoluteString.contains("node2") {
+                return (wrongPayload, 200)
+            }
+            return (goodPayload, 200)
+        })
+
+        let url1 = try XCTUnwrap(URL(string: "https://node1.example/index.json"))
+        let url2 = try XCTUnwrap(URL(string: "https://node2.example/index.json"))
+        let url3 = try XCTUnwrap(URL(string: "https://node3.example/index.json"))
+        let candidates = [
+            GitAccelerationCandidate(nodeId: "n1", displayName: "Node1", priorityTier: 0, url: url1),
+            GitAccelerationCandidate(nodeId: "n2", displayName: "Node2", priorityTier: 1, url: url2),
+            GitAccelerationCandidate(nodeId: "n3", displayName: "Node3", priorityTier: 2, url: url3)
+        ]
+
+        let result = try await fetcher.fetchWithFailover(
+            candidates: candidates,
+            expected: .json,
+            expectedSha256: goodHash
+        )
+        XCTAssertEqual(result.nodeId, "n3")
+        XCTAssertEqual(result.data, goodPayload)
+    }
+
+    // MARK: - 6. 10,000-Iteration Fuzz Test (FluxParser, SafeZipExtractor, ImageHeaderInspector + Non-Zero StartIndex)
+
+    func testFuzzParserZipAndImageHeader10000Iterations() {
+        var state: UInt64 = 0xD1B5_4A32_D192_ED03
+        func nextUInt64() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+
+        let tokens = [
+            "func ", "let ", "var ", "if ", "else ", "for ", "in ", "while ", "switch ", "case ",
+            "return ", "struct ", "(", ")", "{", "}", "[", "]", ":", ",", ".", "+", "-", "*", "/",
+            "==", "!=", "&&", "||", "?", "??", "0", "42.5", "\"str\\(x)\"", "x", "canvas", "\n"
+        ]
+
+        for i in 0..<10_000 {
+            let mode = i % 3
+            if mode == 0 {
+                // Fuzz FluxParser with random token sequences + deeply nested parens
+                let count = Int(nextUInt64() % 28) + 1
+                var src = ""
+                src.reserveCapacity(count * 6)
+                for _ in 0..<count {
+                    src += tokens[Int(nextUInt64() % UInt64(tokens.count))]
+                }
+                _ = try? FluxParser.parse(source: src)
+            } else if mode == 1 {
+                // Fuzz SafeZipExtractor with random bytes & non-zero startIndex Data slices
+                let len = Int(nextUInt64() % 96) + 4
+                var raw = [UInt8](repeating: 0, count: len)
+                for j in 0..<len {
+                    raw[j] = UInt8(nextUInt64() & 0xFF)
+                }
+                if (nextUInt64() & 1) == 0 && len >= 6 {
+                    // Inject PK header occasionally
+                    raw[2] = 0x50; raw[3] = 0x4B; raw[4] = 0x03; raw[5] = 0x04
+                }
+                let sliced = Data(raw).dropFirst(2)
+                _ = try? SafeZipExtractor.extractFiles(from: sliced)
+            } else {
+                // Fuzz ImageHeaderInspector with random bytes & non-zero startIndex Data slices
+                let len = Int(nextUInt64() % 48) + 4
+                var raw = [UInt8](repeating: 0, count: len)
+                for j in 0..<len {
+                    raw[j] = UInt8(nextUInt64() & 0xFF)
+                }
+                let sliced = Data(raw).dropFirst(1)
+                _ = ImageHeaderInspector.inspect(sliced)
+            }
+        }
+    }
+}
