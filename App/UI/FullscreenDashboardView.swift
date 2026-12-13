@@ -283,7 +283,7 @@ struct FullscreenDashboardView: View {
         let h = max(1.0, min(geo.size.width, geo.size.height))
         let aspect = w / h
         let insets = geo.safeAreaInsets
-        let physH = sessionVM.phoneDashboardHiDPIEnabled ? (h * max(1.0, displayScale)) : nil
+        let physH: Double? = sessionVM.phoneDashboardHiDPIEnabled ? Double(h * max(1.0, displayScale)) : nil
         let profile = DashScreenProfile.phoneFullScreen(
             aspectRatio: aspect,
             leftSafeFraction: Double(insets.leading / max(1.0, w)),
