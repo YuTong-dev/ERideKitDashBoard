@@ -367,6 +367,17 @@ public final class GenericControllerClient: @unchecked Sendable {
                             self.sendBurst(plan.frames)
                         }
                     }
+                } else if self.session != nil,
+                          case .awaitingPowerOn(_, let awaitingID) = self.state,
+                          let boundID = self.lock.withLock({ self._boundPeripheralID }),
+                          boundID == awaitingID,
+                          let activeProfile = self.activeLinkProfile {
+                    self.deferredReconnectAfterStandby = false
+                    self.scheduleRandomAddressFallbackIfEligible(
+                        boundID: boundID,
+                        profile: activeProfile,
+                        epoch: self.connectionEpoch
+                    )
                 } else if self.deferredReconnectAfterStandby
                             || (self.session == nil && self.reconnectWorkItem == nil && !self.connectAttemptInFlight) {
                     self.deferredReconnectAfterStandby = false
@@ -571,10 +582,17 @@ public final class GenericControllerClient: @unchecked Sendable {
         }
         let secret = lock.withLock { _activeSecret }
         let hasSecret = !(secret?.isEmpty ?? true)
-        let candidateProfile = driver.linkProfile(forDeviceNameHint: displayName, secret: secret)
-        let requiresPinnedPreAuth = candidateProfile.preSubscribeAuthWrite?.requirePinnedPeripheralID == true
-        if hasSecret || requiresPinnedPreAuth {
-            emitLog("安全保护：已设置连接密码，拒绝向未固定地址设备（\(candidateID.uuidString.prefix(8))）自动发送密码，请手动扫描重新绑定")
+        if boundID != nil {
+            let candidateProfile = driver.linkProfile(forDeviceNameHint: displayName, secret: secret)
+            let requiresPinnedPreAuth = candidateProfile.preSubscribeAuthWrite?.requirePinnedPeripheralID == true
+            if hasSecret || requiresPinnedPreAuth {
+                emitLog("安全保护：已设置连接密码，拒绝向非绑定地址设备（\(candidateID.uuidString.prefix(8))）自动发送密码，请手动扫描重新绑定")
+                return true
+            }
+            return false
+        }
+        if hasSecret {
+            emitLog("安全保护：已设置连接密码，请先在扫描列表手动绑定目标控制器（\(candidateID.uuidString.prefix(8))）")
             return true
         }
         return false
@@ -628,11 +646,12 @@ public final class GenericControllerClient: @unchecked Sendable {
             }
             reconnectWorkItem?.cancel()
             reconnectWorkItem = nil
+            let isRandomFallback = (boundID != nil && candidate.id != boundID)
             connectToPeripheral(
                 id: candidate.id,
                 displayName: candidate.name,
                 mode: .interactive(),
-                isRandomMACFallback: false
+                isRandomMACFallback: isRandomFallback
             )
         }
     }
@@ -1077,7 +1096,7 @@ public final class GenericControllerClient: @unchecked Sendable {
     }
 
     private func startPollLoop(intervalMs: Int) {
-        let clamped = max(40, min(5000, intervalMs))
+        let clamped = max(50, min(5000, intervalMs))
         if activePollIntervalMs == clamped && pollTimer != nil {
             return
         }
@@ -1111,7 +1130,7 @@ public final class GenericControllerClient: @unchecked Sendable {
                 self.sendBurst(plan.frames)
             }
             if let nextMs = plan.nextPollIntervalMs {
-                let clampedNext = max(40, min(5000, nextMs))
+                let clampedNext = max(50, min(5000, nextMs))
                 if clampedNext != self.activePollIntervalMs {
                     self.startPollLoop(intervalMs: clampedNext)
                 }

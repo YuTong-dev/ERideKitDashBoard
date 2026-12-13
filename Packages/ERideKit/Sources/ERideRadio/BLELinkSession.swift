@@ -1054,6 +1054,9 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
             if !channels.isEmpty {
                 return channels
             }
+            if !profile.allowGenericEndpointFallback {
+                return []
+            }
         }
 
         // Standard single-channel / simultaneous multi-notify path (handle-preserving).
@@ -1092,6 +1095,15 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
                     }
                     break
                 }
+            }
+        }
+
+        if !profile.allowGenericEndpointFallback {
+            if !profile.notifyCharacteristicUUIDs.isEmpty && notifyHandles.isEmpty {
+                return []
+            }
+            if !profile.writeCharacteristicUUIDs.isEmpty && writeHandle == nil {
+                return []
             }
         }
 

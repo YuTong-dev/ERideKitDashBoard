@@ -446,6 +446,9 @@ enum PluginRegistry {
         guard let pluginID = profile.controllerPluginID else { return }
         if pluginID == FarDriverControllerDriver.pluginID {
             var cfg = FarDriverVehicleConfig.decode(from: profile, pluginID: pluginID)
+            if profile.calibration.manualOverrideCircumference {
+                cfg.wheelDiameterInchesOverride = nil
+            }
             cfg.polePairsOverride = profile.calibration.manualOverridePolePairs ? profile.calibration.polePairs : nil
             cfg.gearRatioOverride = profile.calibration.manualOverrideGearRatio ? profile.calibration.gearRatio : nil
             if let data = cfg.encodedData() {

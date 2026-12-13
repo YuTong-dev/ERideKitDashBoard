@@ -297,7 +297,7 @@ struct ControllerSlotSheetView: View {
                 .frame(width: 118)
                 .font(.body.monospacedDigit())
                 .onChange(of: passwordDraft) { newVal in
-                    let limit = max(policy.maxLength, 16)
+                    let limit = policy.maxLength > 0 ? policy.maxLength : 16
                     if newVal.count > limit {
                         passwordDraft = String(newVal.prefix(limit))
                     }
@@ -508,7 +508,7 @@ struct ControllerSlotSheetView: View {
             }
             Slider(
                 value: Binding(
-                    get: { calibration.circumferenceMeters },
+                    get: { max(0.40, min(2.50, calibration.circumferenceMeters)) },
                     set: { val in
                         garageVM.updateControllerCalibration { cal in
                             cal.circumferenceMeters = max(0.20, min(3.50, val))
@@ -565,8 +565,9 @@ struct ControllerSlotSheetView: View {
     }
 
     private var speedFactorRows: some View {
-        let factor = calibration.speedCalibrationFactor
-        let pctValue = factor.isFinite ? Int((factor * 100.0).rounded()) : 100
+        let rawFactor = calibration.speedCalibrationFactor
+        let clampedFactor = rawFactor.isFinite ? max(0.70, min(1.30, rawFactor)) : 1.0
+        let pctValue = Int((clampedFactor * 100.0).rounded())
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("车速微调比例")
@@ -586,7 +587,7 @@ struct ControllerSlotSheetView: View {
             }
             Slider(
                 value: Binding(
-                    get: { calibration.speedCalibrationFactor },
+                    get: { clampedFactor },
                     set: { val in
                         let rounded = (val * 100.0).rounded() / 100.0
                         garageVM.updateControllerCalibration {

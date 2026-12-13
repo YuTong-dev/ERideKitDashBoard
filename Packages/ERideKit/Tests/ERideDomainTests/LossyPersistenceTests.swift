@@ -975,7 +975,7 @@ final class LossyPersistenceTests: XCTestCase {
             from: XCTUnwrap(corruptSummaryJSON.data(using: .utf8))
         )
         XCTAssertEqual(lossySummary.protocolLabel, "Fallback-Ctrl")
-        XCTAssertEqual(lossySummary.validFrames, 0)
+        XCTAssertNil(lossySummary.validFrames)
         XCTAssertEqual(lossySummary.checksumErrors, 0)
         XCTAssertTrue(lossySummary.hasFault)
 
@@ -1054,8 +1054,8 @@ final class LossyPersistenceTests: XCTestCase {
         )
         XCTAssertTrue(autoParams.hasAnyValue)
         XCTAssertTrue(autoParams.userSummaryText.contains("FOC-X"))
-        XCTAssertTrue(autoParams.userSummaryText.contains("24 极对"))
-        XCTAssertTrue(autoParams.userSummaryText.contains("1.52 m"))
+        XCTAssertTrue(autoParams.userSummaryText.contains("24极对"))
+        XCTAssertTrue(autoParams.userSummaryText.contains("周长 1.52m"))
 
         // Auto-sync applies unlocked fields
         var cal = decoded

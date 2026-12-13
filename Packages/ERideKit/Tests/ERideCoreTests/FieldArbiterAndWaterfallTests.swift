@@ -397,6 +397,7 @@ private final class AdvancedMockControllerDriver: MotorControllerDriver, @unchec
     private var _supportsWriteModeAutoFlip: Bool
     private var _usesRandomAddressPerBoot: Bool
     private var _additionalChannels: [BLEGATTChannel]
+    private var _preSubscribeAuthWrite: BLEPreSubscribeWrite?
     private var _handshakeFrames: [ControllerOutboundFrame]
     private var _flipFrames: [ControllerOutboundFrame]
     private var _pollFrames: [ControllerOutboundFrame]
@@ -423,6 +424,7 @@ private final class AdvancedMockControllerDriver: MotorControllerDriver, @unchec
         supportsWriteModeAutoFlip: Bool = true,
         usesRandomAddressPerBoot: Bool = false,
         additionalChannels: [BLEGATTChannel] = [],
+        preSubscribeAuthWrite: BLEPreSubscribeWrite? = nil,
         handshakeFrames: [ControllerOutboundFrame] = [ControllerOutboundFrame(data: Data([0xA1]), delayAfterMs: 0)],
         flipFrames: [ControllerOutboundFrame] = [],
         pollFrames: [ControllerOutboundFrame] = [ControllerOutboundFrame(data: Data([0xB1]), delayAfterMs: 0)]
@@ -435,6 +437,7 @@ private final class AdvancedMockControllerDriver: MotorControllerDriver, @unchec
         self._supportsWriteModeAutoFlip = supportsWriteModeAutoFlip
         self._usesRandomAddressPerBoot = usesRandomAddressPerBoot
         self._additionalChannels = additionalChannels
+        self._preSubscribeAuthWrite = preSubscribeAuthWrite
         self._handshakeFrames = handshakeFrames
         self._flipFrames = flipFrames
         self._pollFrames = pollFrames
@@ -451,13 +454,16 @@ private final class AdvancedMockControllerDriver: MotorControllerDriver, @unchec
     var supportsWriteModeAutoFlip: Bool { lock.withLock { _supportsWriteModeAutoFlip } }
 
     var linkProfile: BLELinkProfile {
-        let (randomAddr, extra) = lock.withLock { (_usesRandomAddressPerBoot, _additionalChannels) }
+        let (randomAddr, extra, preAuth) = lock.withLock {
+            (_usesRandomAddressPerBoot, _additionalChannels, _preSubscribeAuthWrite)
+        }
         return BLELinkProfile(
             slotID: .controller,
             pluginID: pluginID,
             serviceUUIDs: ["FFE0"],
             notifyCharacteristicUUIDs: ["FFE1"],
             writeCharacteristicUUIDs: ["FFE2"],
+            preSubscribeAuthWrite: preAuth,
             additionalChannels: extra,
             usesRandomAddressPerBoot: randomAddr
         )
@@ -2139,7 +2145,7 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         let client = GenericControllerClient(
             driver: driver,
             broker: broker,
-            watchdogTimeoutSeconds: 0.30,
+            watchdogTimeoutSeconds: 0.45,
             backoffBaseSeconds: 0.08,
             bindBrokerDiscovery: false
         )
@@ -2165,8 +2171,16 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(client.validFrames, 1)
 
-        // Wait past watchdogTimeout (0.30s) + extraHandshakeGraceSeconds (0.10s) -> tryNextChannel() on same session
-        try await Task.sleep(nanoseconds: 450_000_000)
+        // Poll in 20ms steps until watchdogTimeout (0.45s) + extraHandshakeGraceSeconds (0.10s) triggers tryNextChannel()
+        var switchedToChannel2 = false
+        for _ in 0..<75 {
+            if session.tryNextChannelCalls == 1 && driver.connectedServices == ["FFE0", "FF00"] {
+                switchedToChannel2 = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(switchedToChannel2, "Expected watchdog channel failover to FF00 on the same live session")
         XCTAssertEqual(broker.openedSessions.count, 1)
         XCTAssertEqual(session.tryNextChannelCalls, 1)
         XCTAssertEqual(driver.connectedServices, ["FFE0", "FF00"])
@@ -2275,6 +2289,81 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         XCTAssertEqual(pinClient.boundPeripheralID, oldID)
         XCTAssertEqual(pinResolvedCount.value, 0)
         pinClient.stop()
+
+        // Part 3: Scan-fallback path after .peripheralNotFound updates boundPeripheralID and fires callback
+        struct NotFoundTestError: BLELinkErrorClassifiable, LocalizedError {
+            let bleLinkErrorKind: BLELinkErrorKind = .peripheralNotFound
+            var errorDescription: String? { "peripheral_not_found" }
+        }
+        let scanFallbackBroker = MockBLERadioBroker()
+        scanFallbackBroker.sessionConfiguratorByIndex = { idx, session in
+            if idx == 0 {
+                session.connectErrorOverride = NotFoundTestError()
+            }
+        }
+        let scanFallbackDriver = AdvancedMockControllerDriver(usesRandomAddressPerBoot: true)
+        let scanFallbackClient = GenericControllerClient(
+            driver: scanFallbackDriver,
+            broker: scanFallbackBroker,
+            watchdogTimeoutSeconds: 5.0,
+            backoffBaseSeconds: 0.10,
+            bindBrokerDiscovery: false
+        )
+        let scanResolved = LockedBox<[UUID]>([])
+        scanFallbackClient.onResolvedPeripheralIDChanged = { id, _ in
+            scanResolved.withValue { $0.append(id) }
+        }
+        scanFallbackClient.boundPeripheralID = oldID
+        scanFallbackClient.boundPeripheralNameHint = "Ctrl-Random"
+        scanFallbackClient.start()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        scanFallbackClient.ingestDiscoveredPeripherals([
+            BLEDiscoveredPeripheral(id: newID, name: "Ctrl-Random", rssi: -46, advertisedServiceUUIDs: ["FFE0"])
+        ])
+        var didResolveFromScan = false
+        for _ in 0..<30 {
+            if scanFallbackClient.boundPeripheralID == newID && scanResolved.value == [newID] {
+                didResolveFromScan = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(didResolveFromScan, "Scan fallback after .peripheralNotFound must update boundPeripheralID and emit callback")
+        scanFallbackClient.stop()
+
+        // Part 4: Legacy direct-config driver with preSubscribeAuthWrite + boundID == nil + secret == nil stays allowed
+        let legacyBroker = MockBLERadioBroker()
+        let legacyID = UUID()
+        legacyBroker.setDiscovered([
+            BLEDiscoveredPeripheral(id: legacyID, name: "Ctrl-LegacyAuth", rssi: -45, advertisedServiceUUIDs: ["FFE0"])
+        ], notify: false)
+        let legacyDriver = AdvancedMockControllerDriver(
+            confidenceMap: [legacyID: 95],
+            preSubscribeAuthWrite: BLEPreSubscribeWrite(
+                serviceUUID: "FFE0",
+                characteristicUUID: "FFC0",
+                payload: Data("AT+BOND=999999".utf8)
+            )
+        )
+        let legacyClient = GenericControllerClient(
+            driver: legacyDriver,
+            broker: legacyBroker,
+            watchdogTimeoutSeconds: 5.0,
+            backoffBaseSeconds: 0.10,
+            bindBrokerDiscovery: false
+        )
+        legacyClient.start()
+        var legacyConnected = false
+        for _ in 0..<30 {
+            if legacyClient.state.isConnected {
+                legacyConnected = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(legacyConnected, "Legacy direct-config driver without secret store binding must remain backward-compatible")
+        legacyClient.stop()
     }
 
     func testGenericControllerClientBackgroundStandbyHotReloadAndAutoParamResync() async throws {

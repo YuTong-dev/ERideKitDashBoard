@@ -353,7 +353,7 @@ final class AppContainer: ObservableObject {
     private var lastControllerRPM: Int?
     private var latestControllerChecksumErrors: Int = 0
     private var lastDiscoveredAutoParams: AutoSyncedVehicleParams?
-    private var forceNextAutoParamOverwrite: Bool = false
+    private var forceNextAutoParamOverwriteDeadlineUptime: TimeInterval = 0
     private var lastDisplayWakeState: DisplayWakeState = .disabled
     private var pendingAutoArchiveGraceActive = false
     private var cachedAmapKey: String?
@@ -492,19 +492,33 @@ final class AppContainer: ObservableObject {
               !legacyPassword.isEmpty else {
             return profile
         }
-        if case .notConfigured = secretStore.loadProfileString(
+        let existingResult = secretStore.loadProfileString(
             profileID: profile.id,
             pluginID: LingboControllerDriver.pluginID,
             key: ControllerSecretKeys.password
-        ) {
-            try? secretStore.saveProfileString(
-                legacyPassword,
-                profileID: profile.id,
-                pluginID: LingboControllerDriver.pluginID,
-                key: ControllerSecretKeys.password
-            )
+        )
+        let savedInKeychain: Bool
+        switch existingResult {
+        case .loaded:
+            savedInKeychain = true
+        case .notConfigured, .corrupted:
+            do {
+                try secretStore.saveProfileString(
+                    legacyPassword,
+                    profileID: profile.id,
+                    pluginID: LingboControllerDriver.pluginID,
+                    key: ControllerSecretKeys.password
+                )
+                savedInKeychain = true
+            } catch {
+                logger.log("迁移控制器密码至钥匙串失败，已保留原配置避免丢失：\(error.localizedDescription)", category: "MIGRATE")
+                savedInKeychain = false
+            }
         }
         logger.registerSecret(legacyPassword)
+        guard savedInKeychain else {
+            return profile
+        }
         cfg.ffc0Password = nil
         var migrated = profile
         if let data = cfg.encodedData() {
@@ -584,6 +598,7 @@ final class AppContainer: ObservableObject {
         }
 
         let effectiveSecret = trimmed.isEmpty ? nil : trimmed
+        garageVM.updateControllerPasswordStatus(effectiveSecret != nil)
         let runtimeProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: effectiveSecret)
         controllerClient?.reloadConfiguration(profile: runtimeProfile, secret: effectiveSecret)
     }
@@ -748,7 +763,9 @@ final class AppContainer: ObservableObject {
                     ? (params.controllerModelName ?? params.pluginID)
                     : params.userSummaryText
                 self.logger.log("控制器自动参数同步：\(summary)", category: "CTRL")
-                self.applyDiscoveredAutoParams(params, forceOverwriteManual: self.forceNextAutoParamOverwrite)
+                let forceOverwrite = self.forceNextAutoParamOverwriteDeadlineUptime > 0
+                    && ProcessInfo.processInfo.systemUptime <= self.forceNextAutoParamOverwriteDeadlineUptime
+                self.applyDiscoveredAutoParams(params, forceOverwriteManual: forceOverwrite)
             }
         }
 
@@ -845,6 +862,7 @@ final class AppContainer: ObservableObject {
             renderBox.clearDisplayState()
             sessionVM.syncProfileCapabilities(hasDisplay: false, hasWake: false, hasPowerSource: false)
             garageVM.updateCredentialStatus(configured: false, summary: "未选择车辆")
+            garageVM.updateControllerPasswordStatus(false)
             garageVM.updateVehicleHeadStatus(
                 state: .idle,
                 authenticated: false,
@@ -962,8 +980,8 @@ final class AppContainer: ObservableObject {
                             self.manualCalibrator.recordControllerSample(rpm: rpm, uptime: obs.observedUptime)
                         }
                     }
-                    if let summary = obs.controllerSummary {
-                        self.latestControllerChecksumErrors = summary.checksumErrors
+                    if let errors = obs.controllerSummary?.checksumErrors {
+                        self.latestControllerChecksumErrors = errors
                     }
                     if self.isInBackground && self.autoRideController.phase == .idle {
                         self.evaluateAutoRide(now: ProcessInfo.processInfo.systemUptime)
@@ -1242,7 +1260,7 @@ final class AppContainer: ObservableObject {
         controllerClient = nil
         latestControllerChecksumErrors = 0
         lastDiscoveredAutoParams = nil
-        forceNextAutoParamOverwrite = false
+        forceNextAutoParamOverwriteDeadlineUptime = 0
         batteryClient?.stop()
         batteryClient?.onStateChanged = nil
         batteryClient?.onObservation = nil
@@ -1255,6 +1273,7 @@ final class AppContainer: ObservableObject {
     }
 
     private func refreshCredentialSummary(for profile: VehicleProfile) {
+        garageVM.updateControllerPasswordStatus(hasSavedControllerPassword(for: profile))
         guard let pluginID = profile.vehiclePluginID else {
             garageVM.updateCredentialStatus(configured: false, summary: "未配置车机")
             return
@@ -1659,6 +1678,8 @@ final class AppContainer: ObservableObject {
             } else if case .idle = autoRideController.phase {
                 capabilityRouter.wakeCoordinator.endPowerSession()
             }
+            syncControllerBackgroundStandby()
+            syncBatteryBackgroundStandby()
             updateTickLoopCadence()
         }
         syncAutoRideViewModel()
@@ -1953,6 +1974,8 @@ final class AppContainer: ObservableObject {
             }
             syncAutoRideViewModel()
             executeAutoRideActions(actions)
+            syncControllerBackgroundStandby()
+            syncBatteryBackgroundStandby()
             updateTickLoopCadence()
             if !tripRecorder.hasActiveTripData && actions.isEmpty {
                 sessionVM.bannerNotice = "已结束行程"
@@ -1966,6 +1989,8 @@ final class AppContainer: ObservableObject {
             let actions = autoRideController.triggerManualRideStart(nowUptime: now)
             syncAutoRideViewModel()
             executeAutoRideActions(actions)
+            syncControllerBackgroundStandby()
+            syncBatteryBackgroundStandby()
             updateTickLoopCadence()
             sessionVM.bannerNotice = "已开始记录行程"
         }
@@ -2005,6 +2030,8 @@ final class AppContainer: ObservableObject {
         }
         syncAutoRideViewModel()
         executeAutoRideActions(actions)
+        syncControllerBackgroundStandby()
+        syncBatteryBackgroundStandby()
         updateTickLoopCadence()
     }
 
@@ -2082,7 +2109,7 @@ final class AppContainer: ObservableObject {
 
     private func applyDiscoveredAutoParams(_ params: AutoSyncedVehicleParams, forceOverwriteManual: Bool) {
         lastDiscoveredAutoParams = params
-        self.forceNextAutoParamOverwrite = false
+        forceNextAutoParamOverwriteDeadlineUptime = 0
         guard var profile = profileStore.activeProfile,
               profile.controllerPluginID == params.pluginID else {
             return
@@ -2108,17 +2135,19 @@ final class AppContainer: ObservableObject {
     }
 
     func requestReSyncControllerAutoParams() {
-        forceNextAutoParamOverwrite = true
+        let now = ProcessInfo.processInfo.systemUptime
         if let cached = lastDiscoveredAutoParams,
            cached.pluginID == profileStore.activeProfile?.controllerPluginID {
             applyDiscoveredAutoParams(cached, forceOverwriteManual: true)
-            forceNextAutoParamOverwrite = true
         }
+        // Keep a bounded 15s window for any asynchronous live BLE response to overwrite manual locks.
+        forceNextAutoParamOverwriteDeadlineUptime = now + 15.0
         controllerClient?.requestReSyncAutoParams()
     }
 
     func updateControllerCalibration(_ transform: (inout CalibrationSpec) -> Void) {
         guard var profile = profileStore.activeProfile else { return }
+        forceNextAutoParamOverwriteDeadlineUptime = 0
         transform(&profile.calibration)
         PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
         saveProfile(profile, activate: false)
@@ -2624,9 +2653,11 @@ final class AppContainer: ObservableObject {
             }
         case .controller:
             guard let client = controllerClient else { return }
-            if client.state == .idle || { if case .bluetoothUnavailable = client.state { return true }; return false }() {
+            switch client.state {
+            case .idle, .bluetoothUnavailable, .failed:
+                client.stop()
                 client.start()
-            } else {
+            case .scanning, .connecting, .connected, .reconnecting, .awaitingPowerOn:
                 client.stop()
             }
         case .batteryBMS:
@@ -3335,8 +3366,10 @@ final class AppContainer: ObservableObject {
         if abs(profile.calibration.circumferenceMeters - clamped) > 0.0001 {
             profile.calibration.previousCircumferenceMeters = profile.calibration.circumferenceMeters
         }
+        forceNextAutoParamOverwriteDeadlineUptime = 0
         profile.calibration.circumferenceMeters = clamped
         profile.calibration.manualOverrideCircumference = true
+        PluginRegistry.syncCalibrationIntoLegacyControllerConfig(&profile)
         if let summary {
             profile.calibration.lastCalibrationSummary = summary
         } else {

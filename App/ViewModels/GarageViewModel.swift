@@ -60,6 +60,7 @@ final class GarageViewModel: ObservableObject {
 
     @Published private(set) var controllerState: BLELinkSessionState = .idle
     @Published private(set) var controllerConnectedID: UUID?
+    @Published private(set) var hasSavedControllerPassword: Bool = false
 
     @Published private(set) var batteryState: BLELinkSessionState = .idle
     @Published private(set) var displayStatusMessage: String = "未推流"
@@ -142,6 +143,12 @@ final class GarageViewModel: ObservableObject {
     func updateControllerState(_ state: BLELinkSessionState, connectedID: UUID?) {
         if controllerState != state { controllerState = state }
         if controllerConnectedID != connectedID { controllerConnectedID = connectedID }
+    }
+
+    func updateControllerPasswordStatus(_ hasPassword: Bool) {
+        if hasSavedControllerPassword != hasPassword {
+            hasSavedControllerPassword = hasPassword
+        }
     }
 
     func updateBatteryState(_ state: BLELinkSessionState) {
@@ -437,10 +444,6 @@ final class GarageViewModel: ObservableObject {
 
     var activeControllerDescriptor: PluginSettingsDescriptor? {
         PluginRegistry.descriptor(for: activeProfile?.controllerPluginID)
-    }
-
-    var hasSavedControllerPassword: Bool {
-        container?.hasSavedControllerPassword(for: activeProfile) ?? false
     }
 
     func saveControllerPassword(_ password: String) throws {
