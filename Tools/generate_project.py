@@ -29,6 +29,7 @@ ERIDEKIT_PRODUCTS = [
     "PluginBatteryANTBMS",
     "PluginBatteryDalyBMS",
     "PluginBatteryJKBMS",
+    "PluginBatteryTianPowerBMS",
     "PluginControllerAPT",
     "PluginControllerFarDriver",
     "PluginControllerLingbo",
