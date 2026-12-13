@@ -318,14 +318,14 @@ public enum LingboProtocol {
         let rawEcuU16 = u16(14)
         let ecuTemp: Int? = {
             guard rawEcuU16 != 0xFFFF else { return nil }
-            let val = isLongFrame ? Int(rawEcuU16) : Int(Int16(bitPattern: rawEcuU16))
+            let val = Int(Int16(bitPattern: rawEcuU16))
             return (-40...160).contains(val) ? val : nil
         }()
 
         let rawMotorU16 = u16(16)
         let motorTemp: Int? = {
             guard rawMotorU16 != 0xFFFF else { return nil }
-            let val = isLongFrame ? Int(rawMotorU16) : Int(Int16(bitPattern: rawMotorU16))
+            let val = Int(Int16(bitPattern: rawMotorU16))
             return (-40...220).contains(val) ? val : nil
         }()
 
@@ -391,10 +391,10 @@ public enum LingboProtocol {
         let beSignedI = Int(Int16(bitPattern: beIBaseU16))
         let beSignedV = Int(Int16(bitPattern: beVBaseU16))
 
-        let leIBase = leSignedI == Int(Int16.min) ? 0 : abs(leSignedI)
-        let leVAbs = leSignedV == Int(Int16.min) ? -1 : abs(leSignedV)
-        let beIBase = beSignedI == Int(Int16.min) ? 0 : abs(beSignedI)
-        let beVAbs = beSignedV == Int(Int16.min) ? -1 : abs(beSignedV)
+        let leIBase = (leIBaseU16 == 0xFFFF || leSignedI == Int(Int16.min)) ? 0 : abs(leSignedI)
+        let leVAbs = (leVBaseU16 == 0xFFFF || leSignedV == Int(Int16.min)) ? -1 : abs(leSignedV)
+        let beIBase = (beIBaseU16 == 0xFFFF || beSignedI == Int(Int16.min)) ? 0 : abs(beSignedI)
+        let beVAbs = (beVBaseU16 == 0xFFFF || beSignedV == Int(Int16.min)) ? -1 : abs(beSignedV)
 
         let lePlausible = (1...8192).contains(leIBase) && (0...19_999).contains(leVAbs)
         let bePlausible = (1...8192).contains(beIBase) && (1...19_999).contains(beVAbs)

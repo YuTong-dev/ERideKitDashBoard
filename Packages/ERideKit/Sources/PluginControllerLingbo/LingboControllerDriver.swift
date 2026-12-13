@@ -86,11 +86,12 @@ public final class LingboControllerDriver: MotorControllerDriver, @unchecked Sen
     )
 
     public static let excludedNameKeywords: [String] = [
-        "NINEBOT", "SEGWAY", "ANT", "JK-", "JK_", "JIKONG", "JBD",
-        "DALY", "DLBMS", "DL-", "DL_", "FARD", "YUANQU", "CONTROLDM",
+        "NINEBOT", "SEGWAY", "ANT", "JK-", "JK_", "JIKONG", "JBD", "XIAOXIANG",
+        "DALY", "DLBMS", "DL-", "DL_", "FARD", "FD-", "FD_", "YUANQU", "YUNQU", "CONTROLDM",
         "APT", "ANPEI", "SUNIU", "速牛", "SPD", "HW_", "HOBBYWING", "好盈",
         "VITMC", "BLE_VIT", "YANXIN", "雁鑫", "BST", "AUSI",
-        "ZEEHO", "NIU", "YADEA", "XIAOHA", "LANBAO", "TIANPOWER", "YANYANG", "LUXING",
+        "ZEEHO", "NIU", "YADEA", "XIAOHA", "LANBAO", "BLUEBABE", "蓝宝",
+        "TIANPOWER", "TIANPWR", "YANYANG", "YY-", "YY_", "YYBMS", "LUXING",
         "HBB", "LEDDMX"
     ]
 

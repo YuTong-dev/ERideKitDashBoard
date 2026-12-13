@@ -715,6 +715,24 @@ final class PluginControllerLingboTests: XCTestCase {
         XCTAssertEqual(parsedBECoeff.iBase, 293)
         XCTAssertEqual(parsedBECoeff.vBaseVolts ?? 0, 72.0, accuracy: 0.01)
 
+        // 1b. All-0xFF sentinel 0x60 frame MUST return nil (never corrupt motorIBase to 1)
+        var sentinelCoeff = [UInt8](repeating: 0xFF, count: 15)
+        sentinelCoeff[0] = 0xAA; sentinelCoeff[1] = 0x55; sentinelCoeff[2] = 0x0D; sentinelCoeff[3] = 0x60
+        sentinelCoeff.append(LingboProtocol.checksum(of: sentinelCoeff))
+        XCTAssertNil(LingboProtocol.parseMotorCoeff(Data(sentinelCoeff)))
+
+        // 1c. 41-byte long frame also supports winter sub-zero temperatures (-8 C ECU, -3 C motor)
+        var longSubZero = [UInt8](repeating: 0, count: 40)
+        longSubZero[0] = 0xAA; longSubZero[1] = 0x55; longSubZero[2] = 0x26; longSubZero[3] = 0x62
+        let negLongEcu = UInt16(bitPattern: Int16(-8))
+        longSubZero[14] = UInt8(negLongEcu & 0xFF); longSubZero[15] = UInt8(negLongEcu >> 8)
+        let negLongMotor = UInt16(bitPattern: Int16(-3))
+        longSubZero[16] = UInt8(negLongMotor & 0xFF); longSubZero[17] = UInt8(negLongMotor >> 8)
+        longSubZero.append(LingboProtocol.checksum(of: longSubZero))
+        let parsedLongSubZero = try XCTUnwrap(LingboProtocol.parseFOCMonitor(Data(longSubZero), circumferenceMeters: 1.42))
+        XCTAssertEqual(parsedLongSubZero.ecuTemp, -8)
+        XCTAssertEqual(parsedLongSubZero.motorTemp, -3)
+
         // 2. 0x62 error-bit status (0xE2, bit7=1) and request echo (0x22, bit6=0) must be rejected
         var errFrame = Array(try XCTUnwrap(LingboProtocol.data(fromHex: realFrame1Hex)))
         errFrame[3] = 0xE2
@@ -809,8 +827,10 @@ final class PluginControllerLingboTests: XCTestCase {
             "SPD-72200", "HW_FOC_01", "HOBBYWING-X", "好盈电控",
             "VITMC-400", "BLE_VIT_01", "YANXIN-72V", "雁鑫控",
             "BST-200A", "AUSI-F750", "SUNIU-300", "速牛控制器",
-            "YUANQU-72", "CONTROLDM", "ANPEI-A8", "TIANPOWER-BMS",
-            "YANYANG-20S", "LUXING-BMS", "HBB-LED", "LEDDMX-01"
+            "YUANQU-72", "YUNQU-72", "FD-72360", "FD_CTRL", "CONTROLDM", "ANPEI-A8",
+            "TIANPOWER-BMS", "TIANPWR-16S", "BLUEBABE-BMS", "蓝宝BMS",
+            "XIAOXIANG-BMS", "YANYANG-20S", "YY-BMS", "YY_20S", "YYBMS-01",
+            "LUXING-BMS", "HBB-LED", "LEDDMX-01"
         ]
         for name in excludedNames {
             let p = BLEDiscoveredPeripheral(
