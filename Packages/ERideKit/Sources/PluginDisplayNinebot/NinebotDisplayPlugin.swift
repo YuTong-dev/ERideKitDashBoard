@@ -512,6 +512,14 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
         }
     }
 
+    public func handleAppLifecycleTransition(inBackground: Bool) {
+        let epoch = stateLock.withLock { _sessionEpoch }
+        queue.async { [weak self] in
+            guard let self, self.isEpochCurrent(epoch) else { return }
+            self.session?.handleAppLifecycleTransition(inBackground: inBackground)
+        }
+    }
+
     public func submitFrame(_ frame: DisplayFrame) {
         let (shouldSchedule, epoch): (Bool, UInt64) = stateLock.withLock {
             guard _acceptsVideoFrames else { return (false, 0) }
@@ -832,7 +840,15 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
     // MARK: - Internal Streaming Session
 
     private final class StreamingSession: @unchecked Sendable {
+        private struct PendingTXFrame: Sendable {
+            let socket: NinebotUDPSocket
+            let packets: [Data]
+            let isKeyframe: Bool
+            let pacingPlan: NinebotUDPPacingPlan
+        }
+
         private let queue: DispatchQueue
+        private let txQueue = DispatchQueue(label: "com.eridekit.display.ninebot.tx", qos: .userInitiated)
         private let model: NinebotDashboardModel
         private let localIP: String
         private let targetIP: String
@@ -841,21 +857,29 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
         private let onStats: @Sendable (DisplayStats, Bool) -> Void
         private let onLog: @Sendable (String) -> Void
 
-        private let encoderLock = NSLock()
+        private let txLock = NSLock()
+        private var txClosed = false
+        private var txPendingFrame: PendingTXFrame?
+        private var txDraining = false
+
         private var closed = false
         private var timer: DispatchSourceTimer?
         private var videoSocket: NinebotUDPSocket?
         private var controlSocket: NinebotUDPSocket?
         private var kcp: NinebotKCPVideo?
         private var encoder: NinebotH264Encoder?
-        private var encodedResult: Result<H264EncodedFrame, Error>?
+        private var encoderGeneration: UInt64 = 0
+        private var inFlightEncodeCount: Int = 0
+        private var forceNextKeyframe: Bool = true
+        private var lastAppliedBitrate: Int = 0
+        private var lastAppliedFPS: Int = 0
 
         private let h264Packetizer = NinebotH264Packetizer()
         private lazy var jpegPacketizer = NinebotJPEGPacketizer()
         private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         private var pacer = NinebotHeartbeatPacer()
-        private var governor = NinebotCongestionGovernor()
+        private var governor: NinebotCongestionGovernor
 
         private let originUptime = ProcessInfo.processInfo.systemUptime
         private var lastKeyframe = -Double.infinity
@@ -867,6 +891,19 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
         private var recentSendTimes: [TimeInterval] = []
         private var lastStatsPublish = 0.0
         private var lastReportedStatus = ""
+
+        #if DEBUG
+        private var encodeStartTimes: [TimeInterval] = []
+        private var lastFlowLogUptime: TimeInterval = 0
+        private var flowWindowPFrames: Int = 0
+        private var flowWindowPBytes: Int = 0
+        private var flowWindowPPackets: Int = 0
+        private var flowWindowIDRMaxPackets: Int = 0
+        private var flowWindowEncMsSum: Double = 0
+        private var flowWindowEncCount: Int = 0
+        private var flowWindowBackpressureDrops: Int = 0
+        private var flowWindowLastCongestionDrops: Int = 0
+        #endif
 
         private var isSevenInch: Bool { model == .sevenInch }
         private var isJPEG: Bool { model == .fourThreeInch }
@@ -889,13 +926,57 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
             self.allowReusePort = allowReusePort
             self.onStats = onStats
             self.onLog = onLog
+            if model == .sevenInch {
+                self.governor = NinebotCongestionGovernor(
+                    initialBitrateBps: 2_000_000,
+                    minBitrateBps: 900_000,
+                    maxBitrateBps: 2_200_000,
+                    maxTargetFPS: targetFPS,
+                    maxKeyframePackets: 85,
+                    maxPFramePackets: 34
+                )
+            } else {
+                self.governor = NinebotCongestionGovernor(
+                    initialBitrateBps: 1_200_000,
+                    minBitrateBps: 550_000,
+                    maxBitrateBps: 1_450_000,
+                    maxTargetFPS: targetFPS,
+                    maxKeyframePackets: 45,
+                    maxPFramePackets: 18
+                )
+            }
             if model == .fourThreeInch {
                 pacer.reset(initialCounter: .max)
             }
+            #if DEBUG
+            self.lastFlowLogUptime = originUptime
+            #endif
         }
 
         func updateTargetFPS(_ fps: Int) {
             targetFPS = max(1, min(30, fps))
+            governor.setMaxTargetFPS(targetFPS)
+        }
+
+        func handleAppLifecycleTransition(inBackground: Bool) {
+            guard !closed, !isJPEG else { return }
+            let hadActiveH264Session = encoder != nil || sentPicture || inFlightEncodeCount > 0
+            encoderGeneration &+= 1
+            encoder?.invalidate()
+            encoder = nil
+            inFlightEncodeCount = 0
+            #if DEBUG
+            encodeStartTimes.removeAll(keepingCapacity: true)
+            #endif
+            lastCodecFailure = -Double.infinity
+            forceNextKeyframe = true
+            lastKeyframe = -Double.infinity
+            txLock.withLock {
+                txPendingFrame = nil
+            }
+            if hadActiveH264Session {
+                onLog("App 切\(inBackground ? "后台" : "前台")，已主动重置 H.264 编码会话")
+            }
         }
 
         func start() {
@@ -943,7 +1024,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                 let now = ProcessInfo.processInfo.systemUptime
 
                 do {
-                    if let nextCounter = pacer.pollCounterToSend(at: now, interval: 1.0) {
+                    if let nextCounter = pacer.pollCounterToSend(at: now, interval: 0.5) {
                         let hb = isJPEG ? NinebotJPEGPacketizer.heartbeat(counter: nextCounter)
                                         : NinebotH264Packetizer.heartbeat(counter: nextCounter)
                         do {
@@ -955,14 +1036,17 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                         guard let response = try controlSocket.receive() else { break }
                         if isSevenInch, let reply = NinebotH264Packetizer.sevenInchHeartbeatReply(response) {
                             if pacer.recordReply(replyCounter: reply.counter, at: now) {
-                                if let rtt = pacer.lastRTTMs { governor.observeRTT(rtt, at: now) }
+                                if let rtt = pacer.smoothedRTTMs ?? pacer.lastRTTMs {
+                                    governor.observeRTT(rtt, at: now)
+                                }
                                 if kcp == nil {
                                     kcp = try NinebotKCPVideo(socket: videoSocket, conversation: reply.conversation)
                                     onLog("九号 7 寸协商 KCP 会话号：\(reply.conversation)")
                                 }
                             }
                         } else if !isSevenInch, let replyCounter = NinebotH264Packetizer.heartbeatReplyCounter(response) {
-                            if pacer.recordReply(replyCounter: replyCounter, at: now), let rtt = pacer.lastRTTMs {
+                            if pacer.recordReply(replyCounter: replyCounter, at: now),
+                               let rtt = pacer.smoothedRTTMs ?? pacer.lastRTTMs {
                                 governor.observeRTT(rtt, at: now)
                             }
                         }
@@ -989,6 +1073,9 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                         statusText = "等待九号仪表回应…"
                     }
                     publishStats(status: statusText, portConflict: false, force: false)
+                    #if DEBUG
+                    maybeEmitFlowTelemetryLog(at: now)
+                    #endif
                 } catch {
                     let conflict = (error as? NinebotSocketError)?.isPortInUse ?? false
                     onLog("推流异常终止：\(error.localizedDescription)")
@@ -1019,7 +1106,7 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
                 if isJPEG {
                     try sendJPEG(pixelBuffer, to: videoSocket, at: now)
                 } else {
-                    try sendH264(pixelBuffer, to: videoSocket, at: now)
+                    submitH264Async(pixelBuffer, at: now)
                 }
             } catch {
                 let conflict = (error as? NinebotSocketError)?.isPortInUse ?? false
@@ -1053,84 +1140,338 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
             }
         }
 
-        private func sendH264(_ pixelBuffer: CVPixelBuffer, to videoSocket: NinebotUDPSocket, at now: TimeInterval) throws {
-            guard let encoded = encodeH264(pixelBuffer, at: now) else { return }
-            let timestamp = Self.millisecondsUInt32(from: now)
-            let packets = h264Packetizer.packets(
-                for: encoded.data,
-                timestampMilliseconds: timestamp,
-                isKeyframe: encoded.isKeyframe,
-                repeatKeyframe: false
-            )
-            do {
-                if isSevenInch {
-                    guard let kcp, try kcp.enqueueFrame(packets) else {
-                        lastKeyframe = -.infinity
-                        return
-                    }
-                } else {
-                    for (idx, packet) in packets.enumerated() {
-                        guard !closed else { return }
-                        try videoSocket.send(packet)
-                        if packets.count > 12, idx + 1 < packets.count, (idx + 1).isMultiple(of: 8) {
-                            usleep(650)
-                        }
-                    }
-                }
-                sentPicture = true
-                if encoded.isKeyframe { lastKeyframe = now }
-                recordFrameSent(at: now)
-            } catch let err as NinebotSocketError where err.isTransient {
-                lastKeyframe = -.infinity
-                governor.recordTransientSendDrop(at: now)
+        private func submitH264Async(_ pixelBuffer: CVPixelBuffer, at now: TimeInterval) {
+            guard inFlightEncodeCount < 2 else {
+                #if DEBUG
+                flowWindowBackpressureDrops += 1
+                #endif
+                return
             }
-        }
 
-        private func encodeH264(_ pixelBuffer: CVPixelBuffer, at now: TimeInterval) -> H264EncodedFrame? {
+            #if DEBUG
+            var pushedEncodeStart = false
+            #endif
             do {
                 let res = model.resolution
+                let desiredFPS = max(1, min(targetFPS, governor.effectiveFPSCap))
+                let desiredBitrate = governor.effectiveBitrateBps(at: now)
+                let steadyGOP: TimeInterval = isSevenInch ? 4.0 : 2.5
+
                 if encoder == nil {
-                    guard now - lastCodecFailure >= 0.5 else { return nil }
-                    let bitrate = isSevenInch ? 2_000_000 : 1_450_000
+                    guard now - lastCodecFailure >= 0.5 else { return }
                     let profile = isSevenInch ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
+                    encoderGeneration &+= 1
+                    let gen = encoderGeneration
                     encoder = try NinebotH264Encoder(
                         width: res.width,
                         height: res.height,
-                        fps: targetFPS,
-                        bitrate: bitrate,
+                        fps: desiredFPS,
+                        bitrate: desiredBitrate,
+                        maxKeyFrameIntervalSeconds: steadyGOP,
                         profileLevel: profile
                     ) { [weak self] result in
                         guard let self else { return }
-                        self.encoderLock.withLock { self.encodedResult = result }
+                        self.queue.async { [weak self] in
+                            self?.handleEncodedH264Callback(result, generation: gen)
+                        }
                     }
+                    lastAppliedBitrate = desiredBitrate
+                    lastAppliedFPS = desiredFPS
+                    forceNextKeyframe = true
                     lastKeyframe = -.infinity
                 }
-                guard let encoder else { return nil }
+
+                guard let encoder else { return }
+                let shouldSyncBitrate = abs(desiredBitrate - lastAppliedBitrate) >= 25_000
+                    || (desiredBitrate == governor.targetBitrateBps && desiredBitrate != lastAppliedBitrate)
+                if shouldSyncBitrate {
+                    if encoder.updateBitrate(desiredBitrate) {
+                        lastAppliedBitrate = desiredBitrate
+                    }
+                }
+                if desiredFPS != lastAppliedFPS {
+                    if encoder.updateExpectedFrameRate(desiredFPS) {
+                        lastAppliedFPS = desiredFPS
+                    }
+                }
+
+                let recoveryIDR = governor.consumeRecoveryKeyframeRequest()
+                let periodicDue = (now - lastKeyframe >= steadyGOP) && !governor.shouldDeferPeriodicKeyframe(at: now)
+                let shouldForceIDR = forceNextKeyframe || recoveryIDR || periodicDue
+
                 let prepared = try scaleIfNeeded(pixelBuffer, width: res.width, height: res.height)
+                #if DEBUG
+                encodeStartTimes.append(ProcessInfo.processInfo.systemUptime)
+                if encodeStartTimes.count > 8 {
+                    encodeStartTimes.removeFirst(encodeStartTimes.count - 8)
+                }
+                pushedEncodeStart = true
+                #endif
+
                 try encoder.encode(
                     prepared,
                     presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
-                    forceKeyframe: now - lastKeyframe >= 0.75
+                    forceKeyframe: shouldForceIDR
                 )
-                encoder.complete()
-                let result = encoderLock.withLock { () -> Result<H264EncodedFrame, Error>? in
-                    defer { encodedResult = nil }
-                    return encodedResult
+                inFlightEncodeCount += 1
+                if shouldForceIDR {
+                    forceNextKeyframe = false
+                    // Stamp optimistically on submission so async encode + paced TX latency cannot trigger back-to-back IDRs.
+                    lastKeyframe = now
                 }
-                return try result?.get()
             } catch H264EncoderError.frameDropped {
-                return nil
+                #if DEBUG
+                if pushedEncodeStart && !encodeStartTimes.isEmpty { encodeStartTimes.removeLast() }
+                flowWindowBackpressureDrops += 1
+                #endif
+                forceNextKeyframe = true
+                lastKeyframe = -.infinity
             } catch {
-                encoder?.invalidate()
-                encoder = nil
-                encoderLock.withLock { encodedResult = nil }
-                if now - lastCodecFailure > 4.0 {
-                    onLog("H.264 编码器自动重建：\(error.localizedDescription)")
-                }
-                lastCodecFailure = now
-                return nil
+                #if DEBUG
+                if pushedEncodeStart && !encodeStartTimes.isEmpty { encodeStartTimes.removeLast() }
+                #endif
+                resetFailedEncoder(error: error, at: now)
             }
         }
+
+        private func handleEncodedH264Callback(_ result: Result<H264EncodedFrame, Error>, generation: UInt64) {
+            autoreleasepool {
+                guard !closed, generation == encoderGeneration else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                inFlightEncodeCount = max(0, inFlightEncodeCount - 1)
+                #if DEBUG
+                let encStart = encodeStartTimes.isEmpty ? nil : encodeStartTimes.removeFirst()
+                #endif
+
+                let encoded: H264EncodedFrame
+                switch result {
+                case .success(let frame):
+                    encoded = frame
+                case .failure(H264EncoderError.frameDropped):
+                    forceNextKeyframe = true
+                    lastKeyframe = -.infinity
+                    #if DEBUG
+                    flowWindowBackpressureDrops += 1
+                    #endif
+                    return
+                case .failure(let error):
+                    resetFailedEncoder(error: error, at: now)
+                    return
+                }
+
+                let timestamp = Self.millisecondsUInt32(from: now)
+                let packets = h264Packetizer.packets(
+                    for: encoded.data,
+                    timestampMilliseconds: timestamp,
+                    isKeyframe: encoded.isKeyframe,
+                    repeatKeyframe: false
+                )
+                governor.recordEncodedFrame(packetCount: packets.count, isKeyframe: encoded.isKeyframe, at: now)
+
+                #if DEBUG
+                if let encStart, now >= encStart {
+                    flowWindowEncMsSum += (now - encStart) * 1_000.0
+                    flowWindowEncCount += 1
+                }
+                if encoded.isKeyframe {
+                    flowWindowIDRMaxPackets = max(flowWindowIDRMaxPackets, packets.count)
+                } else {
+                    flowWindowPFrames += 1
+                    flowWindowPBytes += encoded.data.count
+                    flowWindowPPackets += packets.count
+                }
+                #endif
+
+                if isSevenInch {
+                    do {
+                        guard let kcp, try kcp.enqueueFrame(packets) else {
+                            forceNextKeyframe = true
+                            lastKeyframe = -.infinity
+                            return
+                        }
+                        sentPicture = true
+                        if encoded.isKeyframe { lastKeyframe = now }
+                        recordFrameSent(at: now)
+                    } catch let err as NinebotSocketError where err.isTransient {
+                        forceNextKeyframe = true
+                        lastKeyframe = -.infinity
+                        governor.recordTransientSendDrop(at: now)
+                    } catch {
+                        let conflict = (error as? NinebotSocketError)?.isPortInUse ?? false
+                        onLog("KCP 帧发送异常：\(error.localizedDescription)")
+                        close()
+                        publishStats(status: "推流异常：\(error.localizedDescription)", portConflict: conflict, force: true)
+                    }
+                    return
+                }
+
+                // 5" H.264/UDP: offload micro-batch paced UDP transmission onto dedicated `txQueue`
+                // with single-slot overwrite + IDR priority so backpressure never piles up stale frames.
+                guard let activeSocket = videoSocket else { return }
+                let effFPS = max(1, min(targetFPS, governor.effectiveFPSCap))
+                let plan = NinebotUDPPacingPlan.compute(
+                    packetCount: packets.count,
+                    frameIntervalSeconds: 1.0 / Double(effFPS)
+                )
+                let item = PendingTXFrame(
+                    socket: activeSocket,
+                    packets: packets,
+                    isKeyframe: encoded.isKeyframe,
+                    pacingPlan: plan
+                )
+
+                var shouldScheduleTX = false
+                #if DEBUG
+                var droppedForBackpressure = false
+                #endif
+                var needRecoveryIDR = false
+                txLock.withLock {
+                    guard !txClosed else { return }
+                    if let existing = txPendingFrame {
+                        #if DEBUG
+                        droppedForBackpressure = true
+                        #endif
+                        if item.isKeyframe {
+                            // Fresh IDR supersedes any stale queued frame cleanly without needing another IDR.
+                            txPendingFrame = item
+                        } else if existing.isKeyframe {
+                            // Preserve pending IDR over newer P-frame; request fresh IDR after.
+                            needRecoveryIDR = true
+                        } else {
+                            // Dropping a queued P-frame breaks reference chain for the newer P-frame too;
+                            // clear the slot so zero corrupt orphan P-frames are sent and immediately request IDR.
+                            txPendingFrame = nil
+                            needRecoveryIDR = true
+                        }
+                    } else {
+                        txPendingFrame = item
+                    }
+                    if !txDraining && txPendingFrame != nil {
+                        txDraining = true
+                        shouldScheduleTX = true
+                    }
+                }
+                if needRecoveryIDR {
+                    forceNextKeyframe = true
+                    lastKeyframe = -.infinity
+                }
+                #if DEBUG
+                if droppedForBackpressure {
+                    flowWindowBackpressureDrops += 1
+                }
+                #endif
+                if shouldScheduleTX {
+                    txQueue.async { [weak self] in
+                        self?.drainTXQueue()
+                    }
+                }
+            }
+        }
+
+        private func drainTXQueue() {
+            while true {
+                let next: PendingTXFrame? = txLock.withLock {
+                    guard !txClosed else {
+                        txPendingFrame = nil
+                        txDraining = false
+                        return nil
+                    }
+                    if let item = txPendingFrame {
+                        txPendingFrame = nil
+                        return item
+                    }
+                    txDraining = false
+                    return nil
+                }
+                guard let item = next else { return }
+
+                let batchSize = max(1, item.pacingPlan.batchSize)
+                let delayUs = item.pacingPlan.interBatchDelayMicroseconds
+                do {
+                    for (idx, packet) in item.packets.enumerated() {
+                        if txLock.withLock({ txClosed }) {
+                            txLock.withLock { txDraining = false }
+                            return
+                        }
+                        try item.socket.send(packet)
+                        if delayUs > 0, idx + 1 < item.packets.count, (idx + 1).isMultiple(of: batchSize) {
+                            usleep(useconds_t(delayUs))
+                        }
+                    }
+                    let sentAt = ProcessInfo.processInfo.systemUptime
+                    let wasKey = item.isKeyframe
+                    queue.async { [weak self] in
+                        guard let self, !self.closed else { return }
+                        self.sentPicture = true
+                        if wasKey { self.lastKeyframe = sentAt }
+                        self.recordFrameSent(at: sentAt)
+                    }
+                } catch let err as NinebotSocketError where err.isTransient {
+                    let dropAt = ProcessInfo.processInfo.systemUptime
+                    queue.async { [weak self] in
+                        guard let self, !self.closed else { return }
+                        self.forceNextKeyframe = true
+                        self.lastKeyframe = -.infinity
+                        self.governor.recordTransientSendDrop(at: dropAt)
+                    }
+                } catch NinebotSocketError.closed {
+                    txLock.withLock { txDraining = false }
+                    return
+                } catch {
+                    txLock.withLock { txDraining = false }
+                    let conflict = (error as? NinebotSocketError)?.isPortInUse ?? false
+                    let errMsg = error.localizedDescription
+                    queue.async { [weak self] in
+                        guard let self, !self.closed else { return }
+                        self.onLog("UDP 帧发送异常：\(errMsg)")
+                        self.close()
+                        self.publishStats(status: "推流异常：\(errMsg)", portConflict: conflict, force: true)
+                    }
+                    return
+                }
+            }
+        }
+
+        private func resetFailedEncoder(error: Error, at now: TimeInterval) {
+            encoderGeneration &+= 1
+            encoder?.invalidate()
+            encoder = nil
+            inFlightEncodeCount = 0
+            #if DEBUG
+            encodeStartTimes.removeAll(keepingCapacity: true)
+            #endif
+            forceNextKeyframe = true
+            lastKeyframe = -.infinity
+            if now - lastCodecFailure > 4.0 {
+                onLog("H.264 编码器自动重建：\(error.localizedDescription)")
+            }
+            lastCodecFailure = now
+        }
+
+        #if DEBUG
+        private func maybeEmitFlowTelemetryLog(at now: TimeInterval) {
+            guard !isJPEG, (sentPicture || framesSent > 0), (now - lastFlowLogUptime) >= 3.0 else { return }
+            lastFlowLogUptime = now
+            let fps = Double(recentSendTimes.count) / 2.0
+            let effCap = max(1, min(targetFPS, governor.effectiveFPSCap))
+            let brKbps = governor.effectiveBitrateBps(at: now) / 1_000
+            let avgPBytes = flowWindowPFrames > 0 ? "\(flowWindowPBytes / flowWindowPFrames)B" : "-"
+            let avgPPkts = flowWindowPFrames > 0 ? String(format: "%.1fpk", Double(flowWindowPPackets) / Double(flowWindowPFrames)) : "-"
+            let avgEnc = flowWindowEncCount > 0 ? String(format: "%.1f", flowWindowEncMsSum / Double(flowWindowEncCount)) : "-"
+            let rttStr = pacer.smoothedRTTMs.map { String(format: "%.0fms", $0) } ?? "--"
+            let congDrops = max(0, governor.skippedCongestionFrames - flowWindowLastCongestionDrops)
+            onLog("[FLOW] fps=\(String(format: "%.1f", fps)) cap=\(effCap)/\(targetFPS) br=\(brKbps)k avgP=\(avgPBytes)(\(avgPPkts)) idrMax=\(flowWindowIDRMaxPackets) enc=\(avgEnc)ms rtt=\(rttStr) bpDrop=\(flowWindowBackpressureDrops) congDrop=\(congDrops)")
+
+            flowWindowPFrames = 0
+            flowWindowPBytes = 0
+            flowWindowPPackets = 0
+            flowWindowIDRMaxPackets = 0
+            flowWindowEncMsSum = 0
+            flowWindowEncCount = 0
+            flowWindowBackpressureDrops = 0
+            flowWindowLastCongestionDrops = governor.skippedCongestionFrames
+        }
+        #endif
 
         private func scaleIfNeeded(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
             guard let scaled = NinebotDisplayPlugin.scalePixelBuffer(
@@ -1174,8 +1515,17 @@ public final class NinebotDisplayPlugin: DisplayOutputPort, @unchecked Sendable 
         func close() {
             guard !closed else { return }
             closed = true
+            txLock.withLock {
+                txClosed = true
+                txPendingFrame = nil
+            }
             timer?.cancel()
             timer = nil
+            encoderGeneration &+= 1
+            inFlightEncodeCount = 0
+            #if DEBUG
+            encodeStartTimes.removeAll(keepingCapacity: false)
+            #endif
             if isJPEG {
                 try? controlSocket?.send(jpegPacketizer.bye(timestamp: jpegTimestamp, unixMilliseconds: Self.millisecondsUInt64(from: Date().timeIntervalSince1970)))
             } else {

@@ -346,19 +346,42 @@ public indirect enum FluxResolvedStmt: Codable, Equatable, Sendable {
     case returnStmt(FluxResolvedExpr?)
 }
 
-/// Compiled, slot-indexed FluxVM module ready for execution or `.fluxbc` disk caching.
+/// Compiled, bytecode-backed FluxVM module ready for execution or `.fluxbc` disk caching.
 public struct FluxProgram: Codable, Equatable, Sendable {
     public static let cacheMagic: [UInt8] = [0x46, 0x58, 0x42, 0x43] // "FXBC"
-    public static let engineVersion: Int = 2
+    public static let engineVersion: Int = 3
 
     public let engineVersion: Int
     public let sourceSha256: String
     public let structs: [FluxCompiledStruct]
     public let enums: [FluxCompiledEnum]
-    public let globals: [FluxCompiledGlobal]
-    public let functions: [FluxCompiledFunc]
+    public let globalCount: Int
+    public let bytecode: FluxBytecodeModule
     public let entryFunctionId: Int
+    public let staticEntryFunctionId: Int?
     public let boostFunctionId: Int?
+
+    public init(
+        engineVersion: Int = FluxProgram.engineVersion,
+        sourceSha256: String,
+        structs: [FluxCompiledStruct],
+        enums: [FluxCompiledEnum],
+        globalCount: Int,
+        bytecode: FluxBytecodeModule,
+        entryFunctionId: Int,
+        staticEntryFunctionId: Int? = nil,
+        boostFunctionId: Int? = nil
+    ) {
+        self.engineVersion = engineVersion
+        self.sourceSha256 = sourceSha256
+        self.structs = structs
+        self.enums = enums
+        self.globalCount = globalCount
+        self.bytecode = bytecode
+        self.entryFunctionId = entryFunctionId
+        self.staticEntryFunctionId = staticEntryFunctionId
+        self.boostFunctionId = boostFunctionId
+    }
 
     public func encodeCacheData() throws -> Data {
         let json = try JSONEncoder().encode(self)

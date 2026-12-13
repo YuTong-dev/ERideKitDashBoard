@@ -841,6 +841,11 @@ public protocol DisplayOutputPort: AnyObject, Sendable {
     func stop()
     func updateRuntime(targetFPS: Int, idleFrameGateEnabled: Bool)
     func submitFrame(_ frame: DisplayFrame)
+    func handleAppLifecycleTransition(inBackground: Bool)
+}
+
+public extension DisplayOutputPort {
+    func handleAppLifecycleTransition(inBackground: Bool) {}
 }
 
 // MARK: - Infrastructure Ports & UI Plugin Routing Metadata

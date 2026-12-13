@@ -68,8 +68,9 @@ struct ThemeGallerySheet: View {
     @State private var liveStageImage: CGImage?
     @State private var thumbnails: [String: CGImage] = [:]
 
-    // Isolated preview renderer & surface so gallery never stomps active hardware casting state
+    // Isolated preview renderer, delegate & surface so gallery never stomps active hardware casting state
     @State private var galleryRenderer = DashboardRenderer()
+    @State private var galleryHotThemeDelegate: (any HotThemeRenderDelegate)?
     @State private var gallerySurface = RenderSurfaceContext()
     @State private var gallerySimulator = DemoRideSimulator()
     @State private var previewStartDate = Date()
@@ -141,11 +142,16 @@ struct ThemeGallerySheet: View {
             .onAppear {
                 previewThemeID = sessionVM.selectedThemeID
                 showKeepoutOverlay = sessionVM.keepoutDebugOverlay
-                galleryRenderer.hotThemeDelegate = sessionVM.container?.renderer.hotThemeDelegate
                 if let store = sessionVM.hotThemeStore {
+                    let isolated = store.makeIsolatedPreviewDelegate()
+                    galleryHotThemeDelegate = isolated
+                    galleryRenderer.hotThemeDelegate = isolated
                     galleryRenderer.spriteCache.setAssetURLResolver { [weak store] key in
                         store?.resolveAssetURL(scopedKey: key)
                     }
+                } else {
+                    galleryHotThemeDelegate = nil
+                    galleryRenderer.hotThemeDelegate = sessionVM.container?.renderer.hotThemeDelegate
                 }
                 startLivePreviewLoop()
                 if thumbnails.count < sessionVM.availableThemes.count {
@@ -157,6 +163,9 @@ struct ThemeGallerySheet: View {
             .onDisappear {
                 previewTask?.cancel()
                 previewTask = nil
+                galleryRenderer.hotThemeDelegate = nil
+                galleryHotThemeDelegate = nil
+                galleryRenderer.clearTransientCaches(surface: gallerySurface)
                 galleryRenderer.clearSpriteCache()
             }
         }

@@ -352,6 +352,36 @@ public func drawPowerBar(
     regenShare: Double = 0.13,
     skew: Double = 3.0
 ) {
+    if canvas.tryDrawCachedPowerBar(
+        rect: rect,
+        segments: segments,
+        reading: reading,
+        dark: dark,
+        regenShare: regenShare,
+        skew: skew
+    ) {
+        return
+    }
+    drawPowerBarVector(
+        canvas: canvas,
+        rect: rect,
+        segments: segments,
+        reading: reading,
+        dark: dark,
+        regenShare: regenShare,
+        skew: skew
+    )
+}
+
+internal func drawPowerBarVector(
+    canvas: DashCanvas,
+    rect: DashRect,
+    segments: Int,
+    reading: CanvasPowerReading,
+    dark: Bool,
+    regenShare: Double,
+    skew: Double
+) {
     let safeSegments = max(1, segments)
     let regenW = rect.width * regenShare
     let zeroX = rect.minX + regenW

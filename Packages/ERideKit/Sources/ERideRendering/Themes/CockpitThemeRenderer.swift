@@ -166,40 +166,44 @@ enum CockpitThemeRenderer {
             )
         }
 
-        // Major + minor precision ticks and scale numerals
+        // Major + minor precision ticks and scale numerals (cached as transparent lossless bitmap on CG backend)
         let maxScale = iMax(25, roundInt(ctx.s.maxScaleKmh))
-        let majorCount = 8
-        let totalTicks = majorCount * 4
-        for i in 0...totalTicks {
-            let u = toDouble(i) / toDouble(totalTicks)
-            let deg = startDeg + sweepDeg * u
-            let rad = deg * DASH_PI / 180.0
-            let isMajor = (i % 4 == 0)
-            let isRed = u >= 0.78
-            let innerF = isMajor ? 0.77 : 0.84
-            let outerF = 0.92
-            let col = isRed
-                ? withAlpha(pal.accentDanger, isMajor ? 0.96 : 0.65)
-                : withAlpha(pal.textPrimary, isMajor ? 0.92 : 0.42)
-            canvas.drawLine(
-                x1: cx + dCos(rad) * (faceR * innerF), y1: cy + dSin(rad) * (faceR * innerF),
-                x2: cx + dCos(rad) * (faceR * outerF), y2: cy + dSin(rad) * (faceR * outerF),
-                color: col, width: mLine(m, isMajor ? 2.4 : 1.4), cap: .round
-            )
-            if isMajor {
-                let val = roundInt(toDouble(maxScale) * u)
-                let labelR = faceR * 0.64
-                canvas.drawText(
-                    text: "\(val)",
-                    x: cx + dCos(rad) * labelR,
-                    y: cy + dSin(rad) * labelR,
-                    size: dClamp(faceR * 0.115, 9.5, 16.0),
-                    weight: .bold,
-                    color: isRed ? pal.accentDanger : pal.textSecondary,
-                    align: .center,
-                    monoDigits: true
+        let majorLineW = mLine(m, 2.4)
+        let minorLineW = mLine(m, 1.4)
+        if let cgCanvas = canvas as? CoreGraphicsDashCanvas {
+            let tickKey = "cockpit_ticks_\(Int((faceR * 10.0).rounded()))_\(maxScale)_\(Int((majorLineW * 10.0).rounded()))_\(Int((minorLineW * 10.0).rounded()))"
+            cgCanvas.drawCachedTransparentSprite(
+                cacheKey: tickKey,
+                cx: cx,
+                cy: cy,
+                halfExtent: faceR + 4.0
+            ) { subCanvas, localCx, localCy in
+                drawMainDialTicksAndNumerals(
+                    canvas: subCanvas,
+                    cx: localCx,
+                    cy: localCy,
+                    faceR: faceR,
+                    startDeg: startDeg,
+                    sweepDeg: sweepDeg,
+                    maxScale: maxScale,
+                    majorLineW: majorLineW,
+                    minorLineW: minorLineW,
+                    pal: pal
                 )
             }
+        } else {
+            drawMainDialTicksAndNumerals(
+                canvas: canvas,
+                cx: cx,
+                cy: cy,
+                faceR: faceR,
+                startDeg: startDeg,
+                sweepDeg: sweepDeg,
+                maxScale: maxScale,
+                majorLineW: majorLineW,
+                minorLineW: minorLineW,
+                pal: pal
+            )
         }
 
         // Machined chrome outer bezel
@@ -287,5 +291,52 @@ enum CockpitThemeRenderer {
             size: mSp(m, 10.5), weight: .bold,
             color: withAlpha(pal.textMuted, a), align: .center, kern: 0.8
         )
+    }
+
+    private static func drawMainDialTicksAndNumerals(
+        canvas: DashCanvas,
+        cx: Double,
+        cy: Double,
+        faceR: Double,
+        startDeg: Double,
+        sweepDeg: Double,
+        maxScale: Int,
+        majorLineW: Double,
+        minorLineW: Double,
+        pal: DashThemePalette
+    ) {
+        let majorCount = 8
+        let totalTicks = majorCount * 4
+        for i in 0...totalTicks {
+            let u = toDouble(i) / toDouble(totalTicks)
+            let deg = startDeg + sweepDeg * u
+            let rad = deg * DASH_PI / 180.0
+            let isMajor = (i % 4 == 0)
+            let isRed = u >= 0.78
+            let innerF = isMajor ? 0.77 : 0.84
+            let outerF = 0.92
+            let col = isRed
+                ? withAlpha(pal.accentDanger, isMajor ? 0.96 : 0.65)
+                : withAlpha(pal.textPrimary, isMajor ? 0.92 : 0.42)
+            canvas.drawLine(
+                x1: cx + dCos(rad) * (faceR * innerF), y1: cy + dSin(rad) * (faceR * innerF),
+                x2: cx + dCos(rad) * (faceR * outerF), y2: cy + dSin(rad) * (faceR * outerF),
+                color: col, width: isMajor ? majorLineW : minorLineW, cap: .round
+            )
+            if isMajor {
+                let val = roundInt(toDouble(maxScale) * u)
+                let labelR = faceR * 0.64
+                canvas.drawText(
+                    text: "\(val)",
+                    x: cx + dCos(rad) * labelR,
+                    y: cy + dSin(rad) * labelR,
+                    size: dClamp(faceR * 0.115, 9.5, 16.0),
+                    weight: .bold,
+                    color: isRed ? pal.accentDanger : pal.textSecondary,
+                    align: .center,
+                    monoDigits: true
+                )
+            }
+        }
     }
 }

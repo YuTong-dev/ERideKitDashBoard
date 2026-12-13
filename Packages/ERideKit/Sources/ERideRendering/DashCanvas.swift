@@ -340,6 +340,22 @@ public protocol DashCanvas: AnyObject {
     )
     var hasCustomWallpaper: Bool { get }
     func drawCustomWallpaper(rect: DashRect)
+    func tryDrawCachedPowerBar(
+        rect: DashRect,
+        segments: Int,
+        reading: CanvasPowerReading,
+        dark: Bool,
+        regenShare: Double,
+        skew: Double
+    ) -> Bool
+    func tryDrawCachedChromeBezel(
+        cx: Double,
+        cy: Double,
+        radius: Double,
+        outerWidth: Double,
+        withTopBloom: Bool,
+        alpha: Double
+    ) -> Bool
 }
 
 public extension DashCanvas {
@@ -432,6 +448,22 @@ public extension DashCanvas {
 
     var hasCustomWallpaper: Bool { false }
     func drawCustomWallpaper(rect: DashRect) {}
+    func tryDrawCachedPowerBar(
+        rect: DashRect,
+        segments: Int,
+        reading: CanvasPowerReading,
+        dark: Bool,
+        regenShare: Double,
+        skew: Double
+    ) -> Bool { false }
+    func tryDrawCachedChromeBezel(
+        cx: Double,
+        cy: Double,
+        radius: Double,
+        outerWidth: Double,
+        withTopBloom: Bool,
+        alpha: Double
+    ) -> Bool { false }
 }
 
 /// Zero-allocation no-op `DashCanvas` used for install-time theme smoke validation and dry-runs.
