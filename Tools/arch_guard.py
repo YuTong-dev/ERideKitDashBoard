@@ -50,6 +50,7 @@ NO_UI_MODULES = [
     "PluginControllerFarDriver",
     "PluginControllerLingbo",
     "PluginControllerSPD",
+    "PluginControllerYanxin",
     "PluginVehicleNinebot",
     "PluginVehicleM365",
     "PluginVehicleOpenCAN",
