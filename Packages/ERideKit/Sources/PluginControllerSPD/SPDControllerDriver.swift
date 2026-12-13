@@ -38,11 +38,11 @@ public final class SPDControllerDriver: MotorControllerDriver, AutoParamSyncCapa
         "DALY", "DL-", "DL_", "DLBMS",
         "JBD", "XIAOXIANG", "小象",
         "JK-", "JK_", "JIKONG", "极空",
-        "LANBAO", "蓝宝",
+        "LANBAO", "蓝宝", "BLUEBABE",
         "LUXING", "陆行",
-        "TIANPOWER", "TPBMS", "天邦达",
+        "TIANPOWER", "TIANPWR", "TPBMS", "天邦达",
         "XIAOHA", "小哈",
-        "YANYANG", "艳阳",
+        "YANYANG", "YY-", "YY_", "YYBMS", "彦阳",
         // Unrelated BLE accessories & phones/wearables
         "HBB", "LEDDMX", "APPLE", "AIRPOD", "HUAWEI", "HONOR"
     ]

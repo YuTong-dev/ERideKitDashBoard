@@ -704,7 +704,8 @@ final class PluginControllerSPDTests: XCTestCase {
             "DALY-BMS", "DL-24S100A", "DLBMS",
             "JBD-SP24S", "XiaoXiangBMS",
             "JK-BD6A20S", "JIKONG-BMS",
-            "Lanbao-BMS", "Luxing-BMS", "TianPower-BMS", "TPBMS-01", "Xiaoha-BLE", "Yanyang-BMS",
+            "Lanbao-BMS", "BLUEBABE-01", "Luxing-BMS", "TianPower-BMS", "TIANPWR-01", "TPBMS-01",
+            "Xiaoha-BLE", "Yanyang-BMS", "YY-BMS", "YY_24S", "YYBMS-01", "彦阳BMS",
             "HUAWEI Watch GT", "HONOR Band 9", "Apple Watch", "AirPods Pro", "HBB-01", "LEDDMX-02"
         ]
         for excluded in excludedNames {
