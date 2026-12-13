@@ -208,12 +208,112 @@ public enum APTProtocol {
 
     public static let ffe1CharacteristicUUIDString = "0000FFE1-0000-1000-8000-00805F9B34FB"
     public static let ffe2CharacteristicUUIDString = "0000FFE2-0000-1000-8000-00805F9B34FB"
+    public static let ffe4CharacteristicUUIDString = "0000FFE4-0000-1000-8000-00805F9B34FB"
+    public static let ffe5CharacteristicUUIDString = "0000FFE5-0000-1000-8000-00805F9B34FB"
+    public static let ffe6CharacteristicUUIDString = "0000FFE6-0000-1000-8000-00805F9B34FB"
+    public static let ffe9CharacteristicUUIDString = "0000FFE9-0000-1000-8000-00805F9B34FB"
     public static let ff01CharacteristicUUIDString = "0000FF01-0000-1000-8000-00805F9B34FB"
     public static let ff02CharacteristicUUIDString = "0000FF02-0000-1000-8000-00805F9B34FB"
+    public static let ff03CharacteristicUUIDString = "0000FF03-0000-1000-8000-00805F9B34FB"
     public static let fff1CharacteristicUUIDString = "0000FFF1-0000-1000-8000-00805F9B34FB"
     public static let fff2CharacteristicUUIDString = "0000FFF2-0000-1000-8000-00805F9B34FB"
     public static let fe40WriteCharacteristicUUIDString = "FE400002-B5A3-F393-E0A9-E50E24DCCA9E"
     public static let fe40NotifyCharacteristicUUIDString = "FE400003-B5A3-F393-E0A9-E50E24DCCA9E"
+
+    /// Ordered coherent same-service `(write, notify)` GATT channels for `.auto` multi-channel failover:
+    /// `FFE0` -> `FF00` -> `FFF0` -> `FE400001` -> `FF01` -> `FFE5`.
+    public static let autoAdditionalChannels: [BLEGATTChannel] = [
+        BLEGATTChannel(
+            serviceUUID: ffe0ServiceUUIDString,
+            writeCharacteristicUUID: ffe2CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe1CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe0ServiceUUIDString,
+            writeCharacteristicUUID: ffe1CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe1CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe0ServiceUUIDString,
+            writeCharacteristicUUID: ffe1CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe2CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ff00ServiceUUIDString,
+            writeCharacteristicUUID: ff02CharacteristicUUIDString,
+            notifyCharacteristicUUID: ff01CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ff00ServiceUUIDString,
+            writeCharacteristicUUID: ff01CharacteristicUUIDString,
+            notifyCharacteristicUUID: ff01CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ff00ServiceUUIDString,
+            writeCharacteristicUUID: ff01CharacteristicUUIDString,
+            notifyCharacteristicUUID: ff02CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: fff0ServiceUUIDString,
+            writeCharacteristicUUID: fff2CharacteristicUUIDString,
+            notifyCharacteristicUUID: fff1CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: fff0ServiceUUIDString,
+            writeCharacteristicUUID: fff1CharacteristicUUIDString,
+            notifyCharacteristicUUID: fff1CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: fff0ServiceUUIDString,
+            writeCharacteristicUUID: fff1CharacteristicUUIDString,
+            notifyCharacteristicUUID: fff2CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: fe40ServiceUUIDString,
+            writeCharacteristicUUID: fe40WriteCharacteristicUUIDString,
+            notifyCharacteristicUUID: fe40NotifyCharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ff01ServiceUUIDString,
+            writeCharacteristicUUID: ff02CharacteristicUUIDString,
+            notifyCharacteristicUUID: ff01CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ff01ServiceUUIDString,
+            writeCharacteristicUUID: ff01CharacteristicUUIDString,
+            notifyCharacteristicUUID: ff01CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ff01ServiceUUIDString,
+            writeCharacteristicUUID: ff03CharacteristicUUIDString,
+            notifyCharacteristicUUID: ff02CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe5ServiceUUIDString,
+            writeCharacteristicUUID: ffe9CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe4CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe5ServiceUUIDString,
+            writeCharacteristicUUID: ffe9CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe9CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe5ServiceUUIDString,
+            writeCharacteristicUUID: ffe6CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe5CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe5ServiceUUIDString,
+            writeCharacteristicUUID: ffe2CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe1CharacteristicUUIDString
+        ),
+        BLEGATTChannel(
+            serviceUUID: ffe5ServiceUUIDString,
+            writeCharacteristicUUID: ffe1CharacteristicUUIDString,
+            notifyCharacteristicUUID: ffe1CharacteristicUUIDString
+        )
+    ]
 
     /// Prioritized UART service list (`FFE0` > `FF00` > `FFF0` > `FE400001`) so dual-service modules
     /// bind the real UART service ahead of auxiliary `FFF0` OTA/config services.
@@ -912,6 +1012,7 @@ public struct APTA8FrameAccumulator: Sendable {
     private let maxBufferBytes: Int
     public private(set) var validFrames: Int = 0
     public private(set) var droppedBytes: Int = 0
+    public private(set) var checksumErrors: Int = 0
 
     public init(maxBufferBytes: Int = 4096) {
         self.maxBufferBytes = max(256, maxBufferBytes)
@@ -932,12 +1033,14 @@ public struct APTA8FrameAccumulator: Sendable {
             let res = feedBinary(incoming)
             validFrames += res.frames.count
             droppedBytes += res.droppedBytes
-            return res
+            checksumErrors += res.checksumErrors
+            return (res.frames, res.droppedBytes)
         case .csv:
             let res = feedCSV(incoming)
             validFrames += res.frames.count
             droppedBytes += res.droppedBytes
-            return res
+            checksumErrors += res.checksumErrors
+            return (res.frames, res.droppedBytes)
         case .none:
             let binRes = feedBinary(incoming)
             if !binRes.frames.isEmpty {
@@ -945,7 +1048,8 @@ public struct APTA8FrameAccumulator: Sendable {
                 csvBuffer.removeAll(keepingCapacity: true)
                 validFrames += binRes.frames.count
                 droppedBytes += binRes.droppedBytes
-                return binRes
+                checksumErrors += binRes.checksumErrors
+                return (binRes.frames, binRes.droppedBytes)
             }
             let csvRes = feedCSV(incoming)
             if !csvRes.frames.isEmpty {
@@ -953,19 +1057,22 @@ public struct APTA8FrameAccumulator: Sendable {
                 binaryBuffer.removeAll(keepingCapacity: true)
                 validFrames += csvRes.frames.count
                 droppedBytes += csvRes.droppedBytes
-                return csvRes
+                checksumErrors += csvRes.checksumErrors
+                return (csvRes.frames, csvRes.droppedBytes)
             }
             let minDropped = min(binRes.droppedBytes, csvRes.droppedBytes)
             droppedBytes += minDropped
+            checksumErrors += min(binRes.checksumErrors, csvRes.checksumErrors)
             return ([], minDropped)
         }
     }
 
     // MARK: - Binary 0xA8 Stream Extractor
 
-    private mutating func feedBinary(_ incoming: [UInt8]) -> (frames: [APTA8Frame], droppedBytes: Int) {
+    private mutating func feedBinary(_ incoming: [UInt8]) -> (frames: [APTA8Frame], droppedBytes: Int, checksumErrors: Int) {
         binaryBuffer.append(contentsOf: incoming)
         var dropped = 0
+        var badChecksums = 0
         if binaryBuffer.count > maxBufferBytes {
             let excess = binaryBuffer.count - maxBufferBytes
             binaryBuffer.removeFirst(excess)
@@ -1051,6 +1158,7 @@ public struct APTA8FrameAccumulator: Sendable {
                 break
             }
 
+            badChecksums += 1
             dropped += 1
             i += 1
         }
@@ -1069,13 +1177,14 @@ public struct APTA8FrameAccumulator: Sendable {
                 binaryBuffer.removeAll(keepingCapacity: true)
             }
         }
-        return (frames, dropped)
+        return (frames, dropped, badChecksums)
     }
 
     // MARK: - ASCII CSV Fallback Extractor
 
-    private mutating func feedCSV(_ incoming: [UInt8]) -> (frames: [APTA8Frame], droppedBytes: Int) {
+    private mutating func feedCSV(_ incoming: [UInt8]) -> (frames: [APTA8Frame], droppedBytes: Int, checksumErrors: Int) {
         var dropped = 0
+        var badChecksums = 0
         for raw in incoming {
             if (raw >= 48 && raw <= 57) || (raw >= 65 && raw <= 70) || raw == 44 {
                 csvBuffer.append(raw)
@@ -1102,24 +1211,26 @@ public struct APTA8FrameAccumulator: Sendable {
             csvBuffer.removeFirst(nlIdx + 1)
             if lineBytes.isEmpty { continue }
             let lineStr = String(decoding: lineBytes, as: UTF8.self)
-            let (lineFrames, lineDropped) = extractFromTerminatedLine(lineStr)
+            let (lineFrames, lineDropped, lineBadChecksums) = extractFromTerminatedLine(lineStr)
             frames.append(contentsOf: lineFrames)
             dropped += lineDropped
+            badChecksums += lineBadChecksums
         }
 
         if !csvBuffer.isEmpty {
             let tailStr = String(decoding: csvBuffer, as: UTF8.self)
-            let (tailFrames, consumedPrefixLen, tailDropped) = extractClosedPrefixesFromTail(tailStr)
+            let (tailFrames, consumedPrefixLen, tailDropped, tailBadChecksums) = extractClosedPrefixesFromTail(tailStr)
             if !tailFrames.isEmpty || consumedPrefixLen > 0 {
                 frames.append(contentsOf: tailFrames)
                 dropped += tailDropped
+                badChecksums += tailBadChecksums
                 if consumedPrefixLen > 0 {
                     csvBuffer.removeFirst(min(consumedPrefixLen, csvBuffer.count))
                 }
             }
         }
 
-        return (frames, dropped)
+        return (frames, dropped, badChecksums)
     }
 
     private func findAllA8HeaderOffsets(in bytes: [UInt8]) -> [Int] {
@@ -1141,15 +1252,16 @@ public struct APTA8FrameAccumulator: Sendable {
     /// while preventing quadratic worst-case scans on malformed newline-less streams).
     private static let maxCSVFrameChars: Int = 256
 
-    private func extractFromTerminatedLine(_ line: String) -> (frames: [APTA8Frame], dropped: Int) {
+    private func extractFromTerminatedLine(_ line: String) -> (frames: [APTA8Frame], dropped: Int, checksumErrors: Int) {
         let bytes = Array(line.utf8)
         let headers = findAllA8HeaderOffsets(in: bytes)
         guard !headers.isEmpty else {
-            return ([], bytes.count)
+            return ([], bytes.count, 0)
         }
 
         var frames: [APTA8Frame] = []
         var dropped = headers[0]
+        var badChecksums = 0
         var hIdx = 0
 
         while hIdx < headers.count {
@@ -1158,7 +1270,7 @@ public struct APTA8FrameAccumulator: Sendable {
                 let fullSlice = String(decoding: bytes[start..<bytes.count], as: UTF8.self)
                 if let parsed = APTA8Codec.parseCSVFrame(fullSlice) {
                     frames.append(parsed)
-                    return (frames, dropped)
+                    return (frames, dropped, badChecksums)
                 }
             }
 
@@ -1179,35 +1291,38 @@ public struct APTA8FrameAccumulator: Sendable {
             if let next = matchedNextIdx {
                 hIdx = next
             } else if hIdx + 1 < headers.count {
+                badChecksums += 1
                 dropped += headers[hIdx + 1] - start
                 hIdx += 1
             } else {
+                badChecksums += 1
                 dropped += bytes.count - start
                 break
             }
         }
 
-        return (frames, dropped)
+        return (frames, dropped, badChecksums)
     }
 
-    private func extractClosedPrefixesFromTail(_ tail: String) -> (frames: [APTA8Frame], consumed: Int, dropped: Int) {
+    private func extractClosedPrefixesFromTail(_ tail: String) -> (frames: [APTA8Frame], consumed: Int, dropped: Int, checksumErrors: Int) {
         let bytes = Array(tail.utf8)
         let headers = findAllA8HeaderOffsets(in: bytes)
         if headers.isEmpty {
             if bytes.count >= 2 && bytes[bytes.count - 2] == 65 && bytes[bytes.count - 1] == 56 {
                 let dropCount = bytes.count - 2
-                return ([], dropCount, dropCount)
+                return ([], dropCount, dropCount, 0)
             }
             if bytes.last == 65 {
                 let dropCount = bytes.count - 1
-                return ([], dropCount, dropCount)
+                return ([], dropCount, dropCount, 0)
             }
-            return ([], bytes.count, bytes.count)
+            return ([], bytes.count, bytes.count, 0)
         }
 
         var frames: [APTA8Frame] = []
         var consumed = headers[0]
         var dropped = headers[0]
+        var badChecksums = 0
         var hIdx = 0
 
         while hIdx + 1 < headers.count {
@@ -1247,6 +1362,7 @@ public struct APTA8FrameAccumulator: Sendable {
                 }
             }
             if let rec = recovered {
+                badChecksums += max(1, rec.startIdx - hIdx)
                 dropped += headers[rec.startIdx] - start
                 frames.append(rec.frame)
                 consumed = headers[rec.endIdx]
@@ -1256,6 +1372,7 @@ public struct APTA8FrameAccumulator: Sendable {
                 // evict it so corrupted newline-less prefixes never accumulate unboundedly.
                 let nextHeaderStart = headers[hIdx + 1]
                 if bytes.count - start > Self.maxCSVFrameChars {
+                    badChecksums += 1
                     dropped += nextHeaderStart - start
                     consumed = nextHeaderStart
                     hIdx += 1
@@ -1265,7 +1382,7 @@ public struct APTA8FrameAccumulator: Sendable {
             }
         }
 
-        return (frames, consumed, dropped)
+        return (frames, consumed, dropped, badChecksums)
     }
 }
 
