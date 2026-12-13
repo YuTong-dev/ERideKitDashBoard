@@ -932,7 +932,7 @@ final class PluginControllerFarDriverTests: XCTestCase {
         let excludedNames = [
             "JK-B2A24S", "JIKONG-BMS", "ANT-BMS-16S", "ANT24S", "DALY-BMS", "DL-48V", "JBD-SP24",
             "Xiaoha-BMS", "Lanbao-01", "BLUEBABE-24S", "Luxing-BMS", "TianPower-24S", "TIANPWR-16S",
-            "Yanyang-BMS", "YYBMS-20S",
+            "Yanyang-BMS", "YYBMS-20S", "彦阳BMS",
             "Ninebot-Scooter", "Segway-GT2", "MIScooter4200", "Lingbo-FOC", "LBMC72182", "凌博电控",
             "SUNIU-72", "速牛控制器", "HW_FOC_01", "Hobbywing-ESC", "好盈电控", "SPD-100",
             "VITMC1024", "BLE_VIT02", "YANXIN-72", "雁鑫电控", "BST-7260", "蓝石控制器",

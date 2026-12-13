@@ -36,7 +36,7 @@ public final class FarDriverControllerDriver: MotorControllerDriver, AutoParamSy
         "LANBAO", "BLUEBABE", "蓝宝",
         "LUXING", "陆行",
         "TIANPOWER", "TIANPWR", "天邦达",
-        "YANYANG", "YY-", "YY_", "YYBMS", "艳阳",
+        "YANYANG", "YY-", "YY_", "YYBMS", "彦阳",
         // Other motor controllers
         "LINGBO", "LBMC", "凌博",
         "SUNIU", "速牛",
