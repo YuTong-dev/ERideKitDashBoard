@@ -830,6 +830,10 @@ final class LossyPersistenceTests: XCTestCase {
         XCTAssertFalse(lossy.hasFault)
         XCTAssertEqual(lossy.protocolLabel, "Fallback-Proto")
 
+        // Extreme finite cell voltages clamp safely without Int overflow traps
+        let extremeSummary = BMSTelemetrySummary(minCellVolts: 0.0, maxCellVolts: 1e20)
+        XCTAssertEqual(extremeSummary.resolvedDeltaCellMillivolts, Int.max / 2)
+
         let origin = TelemetryOrigin(domain: .batteryBMS, pluginID: "bms.test", displayLabel: "BMS")
         let defaultObs = TelemetryObservation(origin: origin, observedUptime: 1.0)
         XCTAssertNil(defaultObs.bmsSummary)

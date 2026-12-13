@@ -318,7 +318,8 @@ public struct BMSTelemetrySummary: Codable, Equatable, Sendable {
         guard let minV = resolvedMinCellVolts, let maxV = resolvedMaxCellVolts else { return nil }
         let diffMv = (maxV - minV) * 1000.0
         guard diffMv.isFinite else { return nil }
-        return max(0, Int(diffMv.rounded()))
+        let clamped = min(max(diffMv, 0.0), Double(Int.max / 2))
+        return Int(clamped.rounded())
     }
 
     public var maxCellTemperatureC: Double? {

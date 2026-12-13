@@ -1217,6 +1217,7 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
         writeQueue.clear()
 
         didFinishGATTSetup = false
+        let previousActiveOrPendingHandles = subscribedNotifyHandleIDs.union(pendingNotifyHandleIDs)
         pendingNotifyHandleIDs.removeAll()
         subscribedNotifyHandleIDs.removeAll()
         subscribedNotifyUUIDs.removeAll()
@@ -1230,7 +1231,8 @@ public final class BLELinkSession: NSObject, BLELinkSessionProtocol, CBPeriphera
 
         for prevChar in previous.notifyCharacteristics {
             let reused = next.notifyCharacteristics.contains { $0 === prevChar }
-            if !reused && prevChar.isNotifying {
+            let wasTracked = previousActiveOrPendingHandles.contains(ObjectIdentifier(prevChar))
+            if !reused && (prevChar.isNotifying || wasTracked) {
                 peripheral.setNotifyValue(false, for: prevChar)
             }
         }

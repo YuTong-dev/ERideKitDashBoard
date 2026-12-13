@@ -170,6 +170,8 @@ public final class GenericBatteryClient: @unchecked Sendable {
 
             if enabled {
                 let hadPendingReconnect = (self.reconnectWorkItem != nil)
+                let currentState = self.lock.withLock { self._state }
+                let wasActivelyScanning = (currentState == .scanning)
                 self.pollTimer?.cancel()
                 self.pollTimer = nil
                 self.watchdogTimer?.cancel()
@@ -180,6 +182,13 @@ public final class GenericBatteryClient: @unchecked Sendable {
 
                 if self.driver.passiveAdvertisementOnly {
                     self.broker.stopScan(for: .batteryBMS)
+                } else if self.running && !self.manualScanOnly && self.session == nil {
+                    if wasActivelyScanning {
+                        self.broker.stopScan(for: .batteryBMS)
+                    }
+                    if hadPendingReconnect || wasActivelyScanning {
+                        self.deferredReconnectAfterStandby = true
+                    }
                 } else if self.running && !self.state.isConnected && hadPendingReconnect {
                     self.deferredReconnectAfterStandby = true
                 }

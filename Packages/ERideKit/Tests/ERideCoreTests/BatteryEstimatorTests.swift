@@ -239,6 +239,15 @@ final class BatteryEstimatorTests: XCTestCase {
             XCTAssertGreaterThan(rNCM, rLFP)
             XCTAssertGreaterThan(rLead, rNCM)
         }
+        // Extreme / non-finite nominal voltages must never trap Int conversion
+        for extremeNominal in [Double.nan, .infinity, -.infinity, 1e20, -1e20] {
+            let rExtreme = VoltageBatteryEstimator.estimatedInternalResistanceOhms(
+                nominalVoltage: extremeNominal,
+                chemistry: .ncm,
+                capacityAh: 30
+            )
+            XCTAssertTrue(rExtreme.isFinite && rExtreme > 0)
+        }
 
         // 2. Chemistry-aware 48V–96V auto-platform thresholds
         XCTAssertEqual(VoltageBatteryEstimator.detectNominalVoltage(voltage: 55.8, chemistry: .lfp), 48.0)

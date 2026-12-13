@@ -203,8 +203,15 @@ public struct VoltageBatteryEstimator: Sendable {
         chemistry: BatteryChemistry,
         capacityAh: Double
     ) -> Double {
+        let safeNominal: Int
+        if nominalVoltage.isFinite {
+            let clamped = min(max(nominalVoltage, 24.0), 120.0)
+            safeNominal = Int(clamped.rounded())
+        } else {
+            safeNominal = 72
+        }
         let baseAt24Ah: Double
-        switch (Int(nominalVoltage.rounded()), chemistry) {
+        switch (safeNominal, chemistry) {
         case (48, .ncm):      baseAt24Ah = 0.095
         case (60, .ncm):      baseAt24Ah = 0.120
         case (72, .ncm):      baseAt24Ah = 0.145
@@ -286,7 +293,8 @@ public struct VoltageBatteryEstimator: Sendable {
             if !isLowLoad {
                 return locked
             }
-            let upperUnlock = Self.upperUnlockThreshold(for: Int(locked.rounded()), chemistry: chemistry)
+            let safeLocked = locked.isFinite ? Int(min(max(locked, 0.0), 1000.0).rounded()) : 72
+            let upperUnlock = Self.upperUnlockThreshold(for: safeLocked, chemistry: chemistry)
             if voltage > (locked - 18.0) && voltage < upperUnlock {
                 return locked
             }

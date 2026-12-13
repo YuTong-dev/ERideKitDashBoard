@@ -1733,16 +1733,21 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
         XCTAssertEqual(session.tryNextChannelCalls, 1)
         XCTAssertEqual(driver.connectedServices, ["FFE0", "FF00"])
 
-        // Deliver valid frame on channel 2, wait for multi-command poll with 120ms spacing
+        // Deliver valid frames on channel 2, keeping watchdog fed while waiting for spaced multi-command poll
         session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(nanoseconds: 260_000_000)
+        session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
+        try await Task.sleep(nanoseconds: 220_000_000)
         XCTAssertTrue(session.writtenPayloads.contains { $0.data == Data([0xBB, 0x01]) })
         XCTAssertTrue(session.writtenPayloads.contains { $0.data == Data([0xBB, 0x02]) })
 
-        // Write mode flip AFTER valid frame must NOT replay handshake
+        // Write mode flip AFTER valid frame on live session must NOT replay handshake
+        session.simulateIncoming(characteristicUUID: "FF01", data: Data([0x01]))
         let handshakesBeforeLateFlip = session.writtenPayloads.filter { $0.data == Data([0xAA, 0x01]) }.count
         session.simulateWriteModeFlipped(characteristicUUID: "FF02", newModeDescription: "withoutResponse")
         try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(broker.openedSessions.count, 1)
+        XCTAssertTrue(client.state.isConnected)
         XCTAssertEqual(session.writtenPayloads.filter { $0.data == Data([0xAA, 0x01]) }.count, handshakesBeforeLateFlip)
 
         client.stop()
