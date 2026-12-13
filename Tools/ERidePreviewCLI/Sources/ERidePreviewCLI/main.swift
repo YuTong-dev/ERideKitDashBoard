@@ -414,7 +414,7 @@ do {
     renderer.spriteCache.setAssetURLResolver { store.resolveAssetURL(scopedKey: $0) }
     defer { try? FileManager.default.removeItem(at: tempStoreDir) }
 
-    var activeThemeID = parseArg("--theme") ?? BuiltInThemeID.cockpit.rawValue
+    var activeThemeID = parseArg("--theme") ?? ThemeRegistry.defaultThemeID
     let hotThemePath = parseArg("--hot-theme")
     if let hotThemePath {
         let installed = try installHotTheme(from: hotThemePath, into: store)
