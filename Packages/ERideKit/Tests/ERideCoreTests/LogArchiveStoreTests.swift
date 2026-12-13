@@ -375,4 +375,177 @@ final class LogArchiveStoreTests: XCTestCase {
         let lines = archivedText.components(separatedBy: "\n").filter { !$0.isEmpty }
         XCTAssertEqual(lines.count, 640)
     }
+
+    func testLoadRecentEntriesExpandsReadWindowWithoutSkippingTodayLogs() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tz = try utcTimeZone()
+
+        let day1 = try utcDate(2026, 12, 12, 12, 0, 0)
+        let day2 = try utcDate(2026, 12, 13, 12, 0, 0)
+
+        let store = LogArchiveStore(directory: dir, retentionDays: 7, maxBytesPerDay: 2 * 1024 * 1024, timeZone: tz)
+        let padding = String(repeating: "X", count: 1100)
+
+        var day1Entries: [AppLogger.Entry] = []
+        for idx in 1...50 {
+            day1Entries.append(AppLogger.Entry(
+                timestamp: day1.addingTimeInterval(Double(idx)),
+                category: "DAY1",
+                message: "day1-seq=\(idx)"
+            ))
+        }
+        var day2Entries: [AppLogger.Entry] = []
+        for idx in 1...200 {
+            day2Entries.append(AppLogger.Entry(
+                timestamp: day2.addingTimeInterval(Double(idx)),
+                category: "DAY2",
+                message: "day2-seq=\(idx) \(padding)"
+            ))
+        }
+        store.enqueueBatch(day1Entries)
+        store.enqueueBatch(day2Entries)
+        store.flush()
+
+        // 200 entries * ~1150 bytes = ~230 KiB, exceeding initial 200*512 = 102 KiB heuristic.
+        // Expanding-tail retry must recover all 200 Day 2 entries with zero silent gap or Day 1 bleed.
+        let loaded = store.loadRecentEntries(limit: 200, referenceDate: day2.addingTimeInterval(300))
+        XCTAssertEqual(loaded.count, 200)
+        XCTAssertTrue(loaded.allSatisfy { $0.category == "DAY2" })
+        XCTAssertTrue(loaded.first?.message.hasPrefix("day2-seq=1 ") == true)
+        XCTAssertTrue(loaded.last?.message.hasPrefix("day2-seq=200 ") == true)
+    }
+
+    func testTruncatedTailDoesNotFabricateMidnightOrphanEntries() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tz = try utcTimeZone()
+        let ref = try utcDate(2026, 12, 13, 16, 0, 0)
+
+        let truncatedContent = """
+        --- [日志过长，已自动截断较早记录] ---
+        orphan continuation line A
+        orphan continuation line B
+        [2026-12-13 15:00:00.000] [BLE] first-valid
+        multiline-child
+        [2026-12-13 15:00:01.000] [APP] second-valid
+        """ + "\n"
+        try Data(truncatedContent.utf8).write(to: dir.appendingPathComponent("eride-2026-12-13.log"))
+
+        let store = LogArchiveStore(directory: dir, retentionDays: 7, timeZone: tz)
+        let loaded = store.loadRecentEntries(limit: 50, referenceDate: ref)
+        XCTAssertEqual(loaded.count, 2)
+        XCTAssertEqual(loaded[0].category, "BLE")
+        XCTAssertEqual(loaded[0].message, "first-valid\nmultiline-child")
+        XCTAssertEqual(loaded[1].category, "APP")
+        XCTAssertEqual(loaded[1].message, "second-valid")
+    }
+
+    func testExtremeRetentionDaysMaxBytesAndLimitDoNotOverflowOrPruneHistory() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tz = try utcTimeZone()
+
+        let oldDay = try utcDate(2026, 1, 1, 8, 0, 0)
+        let today = try utcDate(2026, 12, 13, 12, 0, 0)
+        try Data("[2026-01-01 08:00:00.000] [APP] old-entry\n".utf8)
+            .write(to: dir.appendingPathComponent("eride-2026-01-01.log"))
+
+        let store = LogArchiveStore(
+            directory: dir,
+            retentionDays: Int.max,
+            maxBytesPerDay: UInt64.max,
+            timeZone: tz
+        )
+        XCTAssertEqual(store.retentionDays, LogArchiveStore.maxRetentionDays)
+        XCTAssertEqual(store.pruneExpired(referenceDate: today), 0)
+        XCTAssertEqual(store.listArchives(referenceDate: today).map(\.dateKey), ["2026-01-01"])
+
+        let loaded = store.loadRecentEntries(limit: Int.max, referenceDate: today)
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertEqual(loaded[0].message, "old-entry")
+        XCTAssertEqual(store.dateKey(for: oldDay), "2026-01-01")
+    }
+
+    func testSymlinksAreIgnoredAcrossAllStoreOperations() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tz = try utcTimeZone()
+        let today = try utcDate(2026, 12, 13, 12, 0, 0)
+        let symDay = try utcDate(2026, 12, 10, 12, 0, 0)
+
+        let outside = dir.deletingLastPathComponent().appendingPathComponent("eride-symlink-target-\(UUID().uuidString).txt")
+        let originalOutsideText = "DO-NOT-TOUCH-OUTSIDE-SECRET"
+        try Data(originalOutsideText.utf8).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        let activeSymlink = dir.appendingPathComponent("eride-2026-12-10.log")
+        let expiredSymlink = dir.appendingPathComponent("eride-2026-12-01.log")
+        try FileManager.default.createSymbolicLink(at: activeSymlink, withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(at: expiredSymlink, withDestinationURL: outside)
+
+        let store = LogArchiveStore(directory: dir, retentionDays: 7, timeZone: tz)
+        XCTAssertTrue(store.listArchives(referenceDate: today).isEmpty)
+        XCTAssertNil(store.archiveFileURL(dateKey: "2026-12-10"))
+        XCTAssertEqual(store.readArchiveText(dateKey: "2026-12-10"), "")
+        XCTAssertEqual(store.pruneExpired(referenceDate: today), 0)
+
+        store.enqueue(AppLogger.Entry(timestamp: symDay, category: "APP", message: "attempt-write-to-symlink"))
+        store.flush()
+        store.deleteArchive(dateKey: "2026-12-10")
+        store.clearAll()
+
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), originalOutsideText)
+    }
+
+    func testLargeArchiveChunkedRedactionCoversAllChunks() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tz = try utcTimeZone()
+        let ts = try utcDate(2026, 12, 13, 17, 0, 0)
+
+        let logger = AppLogger(maxCount: 600)
+        logger.enableDiskArchiving(directory: dir, retentionDays: 7, timeZone: tz, referenceDate: ts)
+
+        let pad = String(repeating: "A", count: 500)
+        for idx in 1...320 {
+            // > 160 KiB total (> 2x 64 KiB chunk size)
+            logger.log("chunk-test idx=\(idx) retro=RetroBigSecret888 \(pad)", category: "BULK", at: ts)
+        }
+        logger.flushArchive()
+
+        logger.registerSecret("RetroBigSecret888")
+        let dayText = logger.readArchiveText(dateKey: "2026-12-13")
+        XCTAssertFalse(dayText.contains("RetroBigSecret888"))
+        XCTAssertTrue(dayText.contains("retro=[REDACTED_KEY]"))
+        XCTAssertEqual(dayText.components(separatedBy: "\n").count, 320)
+
+        let allText = logger.exportAllArchivesText(referenceDate: ts)
+        XCTAssertFalse(allText.contains("RetroBigSecret888"))
+        XCTAssertTrue(allText.contains("idx=1 "))
+        XCTAssertTrue(allText.contains("idx=320 "))
+    }
+
+    func testDeinitDrainsPendingEntriesToDisk() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tz = try utcTimeZone()
+        let ts = try utcDate(2026, 12, 13, 18, 0, 0)
+
+        do {
+            let store = LogArchiveStore(directory: dir, retentionDays: 7, timeZone: tz)
+            store.enqueue(AppLogger.Entry(timestamp: ts, category: "EXIT", message: "drained-on-deinit"))
+        }
+
+        let reader = LogArchiveStore(directory: dir, retentionDays: 7, timeZone: tz)
+        var text = ""
+        for _ in 0..<100 {
+            text = reader.readArchiveText(dateKey: "2026-12-13")
+            if text.contains("drained-on-deinit") {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(text.contains("drained-on-deinit"))
+    }
 }

@@ -31,6 +31,7 @@ public struct LogArchiveDay: Identifiable, Equatable, Hashable, Sendable {
 /// - Strict `yyyy-MM-dd` validation preventing path traversal and leaving unrelated directory files untouched.
 public final class LogArchiveStore: @unchecked Sendable {
     public static let defaultRetentionDays: Int = 7
+    public static let maxRetentionDays: Int = 3650
     public static let defaultMaxBytesPerDay: UInt64 = 2 * 1024 * 1024
     public static let defaultDirectoryName: String = "eridekit_logs"
 
@@ -70,10 +71,10 @@ public final class LogArchiveStore: @unchecked Sendable {
         directory: URL? = nil,
         retentionDays: Int = LogArchiveStore.defaultRetentionDays,
         maxBytesPerDay: UInt64 = LogArchiveStore.defaultMaxBytesPerDay,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .autoupdatingCurrent
     ) {
         self.directoryURL = directory ?? Self.defaultArchiveDirectory()
-        self.retentionDays = max(1, retentionDays)
+        self.retentionDays = min(max(1, retentionDays), Self.maxRetentionDays)
         self.maxBytesPerDay = max(256, maxBytesPerDay)
         self.timeZone = timeZone
 
@@ -94,6 +95,10 @@ public final class LogArchiveStore: @unchecked Sendable {
         tsFmt.timeZone = timeZone
         tsFmt.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         self.entryTimestampFormatter = tsFmt
+    }
+
+    deinit {
+        drainPending()
     }
 
     /// Enqueues an already-redacted log entry for asynchronous coalesced disk persistence.
@@ -192,20 +197,37 @@ public final class LogArchiveStore: @unchecked Sendable {
 
     /// Concatenates all retained daily archives in chronological order (oldest -> newest).
     public func exportAllText(referenceDate: Date = Date()) -> String {
+        exportAllText(referenceDate: referenceDate) { $0 }
+    }
+
+    internal func exportAllText(
+        referenceDate: Date = Date(),
+        transformSection: (String) -> String
+    ) -> String {
         ioLock.withLock {
             drainPendingLocked()
             _ = pruneExpiredLocked(referenceDate: referenceDate)
             let days = listArchivesLocked().reversed()
             var sections: [String] = []
             for day in days {
-                guard let result = readTailBytesPOSIX(from: day.fileURL, maxBytes: Int(min(maxBytesPerDay, UInt64(Int.max)))) else {
-                    continue
+                let section: String? = autoreleasepool {
+                    guard let result = readTailBytesPOSIX(
+                        from: day.fileURL,
+                        maxBytes: Int(min(maxBytesPerDay, UInt64(Int.max)))
+                    ) else {
+                        return nil
+                    }
+                    let bytes = result.truncatedFromStart ? alignTailToUTF8LineBoundary(result.data) : result.data
+                    let content = String(decoding: bytes, as: UTF8.self)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+                    guard !content.isEmpty else { return nil }
+                    let transformed = transformSection(content)
+                    guard !transformed.isEmpty else { return nil }
+                    return "===== 归档日期: \(day.dateKey) =====\n\(transformed)"
                 }
-                let bytes = result.truncatedFromStart ? alignTailToUTF8LineBoundary(result.data) : result.data
-                let content = String(decoding: bytes, as: UTF8.self)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
-                guard !content.isEmpty else { continue }
-                sections.append("===== 归档日期: \(day.dateKey) =====\n\(content)")
+                if let section {
+                    sections.append(section)
+                }
             }
             return sections.joined(separator: "\n\n")
         }
@@ -221,19 +243,36 @@ public final class LogArchiveStore: @unchecked Sendable {
             let daysNewestFirst = listArchivesLocked()
             guard !daysNewestFirst.isEmpty else { return [] }
 
+            let maxRead = Int(min(maxBytesPerDay, UInt64(Int.max)))
             var chunksNewestFirst: [[AppLogger.Entry]] = []
             var remaining = limit
 
             for day in daysNewestFirst where remaining > 0 {
-                let estimatedRead = min(Int(min(maxBytesPerDay, UInt64(Int.max))), max(64 * 1024, remaining * 512))
-                guard let result = readTailBytesPOSIX(from: day.fileURL, maxBytes: estimatedRead),
-                      !result.data.isEmpty else {
-                    continue
-                }
-                let cleanBytes = result.truncatedFromStart ? alignTailToUTF8LineBoundary(result.data) : result.data
-                let text = String(decoding: cleanBytes, as: UTF8.self)
+                let (estimatedMul, mulOverflow) = remaining.multipliedReportingOverflow(by: 512)
+                var readBudget = mulOverflow ? maxRead : min(maxRead, max(64 * 1024, estimatedMul))
                 let fallbackDate = parseDateKeyLocked(day.dateKey) ?? day.modifiedAt
-                let parsed = parseEntriesLocked(from: text, fallbackDate: fallbackDate)
+
+                var parsed: [AppLogger.Entry] = []
+                while true {
+                    guard let result = readTailBytesPOSIX(from: day.fileURL, maxBytes: readBudget),
+                          !result.data.isEmpty else {
+                        parsed = []
+                        break
+                    }
+                    let cleanBytes = result.truncatedFromStart ? alignTailToUTF8LineBoundary(result.data) : result.data
+                    let text = String(decoding: cleanBytes, as: UTF8.self)
+                    parsed = parseEntriesLocked(
+                        from: text,
+                        fallbackDate: fallbackDate,
+                        dropLeadingOrphans: result.truncatedFromStart
+                    )
+                    if parsed.count >= remaining || !result.truncatedFromStart || readBudget >= maxRead {
+                        break
+                    }
+                    let (doubled, doubleOverflow) = readBudget.multipliedReportingOverflow(by: 2)
+                    readBudget = doubleOverflow ? maxRead : min(maxRead, doubled)
+                }
+
                 guard !parsed.isEmpty else { continue }
                 let slice = Array(parsed.suffix(remaining))
                 chunksNewestFirst.append(slice)
@@ -331,6 +370,9 @@ public final class LogArchiveStore: @unchecked Sendable {
         for key in groupedKeyOrder {
             guard let chunk = groupedBuffers[key], !chunk.isEmpty else { continue }
             let url = fileURLForValidatedKey(key)
+            if isSymbolicLink(at: url) {
+                continue
+            }
             let data = Data(chunk.utf8)
 
             // If a single write burst exceeds maxBytesPerDay, trim the burst itself first.
@@ -362,6 +404,7 @@ public final class LogArchiveStore: @unchecked Sendable {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? mutableURL.setResourceValues(values)
+            applyIOSFileProtection(to: directoryURL)
             didPrepareDirectory = true
             return true
         } catch {
@@ -374,7 +417,10 @@ public final class LogArchiveStore: @unchecked Sendable {
         guard fm.fileExists(atPath: directoryURL.path) else { return 0 }
 
         let todayStart = calendar.startOfDay(for: referenceDate)
-        let cutoffDay = calendar.date(byAdding: .day, value: -(retentionDays - 1), to: todayStart) ?? todayStart
+        guard let cutoffDate = calendar.date(byAdding: .day, value: -(retentionDays - 1), to: todayStart) else {
+            return 0
+        }
+        let cutoffKey = dateKeyFormatter.string(from: cutoffDate)
 
         guard let urls = try? fm.contentsOfDirectory(
             at: directoryURL,
@@ -388,15 +434,16 @@ public final class LogArchiveStore: @unchecked Sendable {
         for url in urls {
             guard isRegularFile(at: url),
                   let key = extractDateKey(fromFilename: url.lastPathComponent),
-                  let fileDay = parseDateKeyLocked(key) else {
+                  parseDateKeyLocked(key) != nil else {
                 continue
             }
-            if fileDay < cutoffDay {
+            if key < cutoffKey {
                 if (try? fm.removeItem(at: url)) != nil {
                     removed += 1
                 }
             }
         }
+        lastPrunedDateKey = dateKeyFormatter.string(from: referenceDate)
         return removed
     }
 
@@ -454,7 +501,11 @@ public final class LogArchiveStore: @unchecked Sendable {
         return out
     }
 
-    private func parseEntriesLocked(from text: String, fallbackDate: Date) -> [AppLogger.Entry] {
+    private func parseEntriesLocked(
+        from text: String,
+        fallbackDate: Date,
+        dropLeadingOrphans: Bool = false
+    ) -> [AppLogger.Entry] {
         guard !text.isEmpty else { return [] }
         var rawLines = text.components(separatedBy: "\n")
         if rawLines.last == "" {
@@ -463,14 +514,17 @@ public final class LogArchiveStore: @unchecked Sendable {
 
         var entries: [AppLogger.Entry] = []
         entries.reserveCapacity(rawLines.count)
+        var skipOrphans = dropLeadingOrphans
 
         for rawLine in rawLines {
             let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
             if line.hasPrefix(Self.truncationNoticePrefix) {
+                skipOrphans = true
                 continue
             }
             if let parsed = parseHeaderLineLocked(line) {
                 entries.append(parsed)
+                skipOrphans = false
             } else if !entries.isEmpty {
                 let last = entries.removeLast()
                 let merged = AppLogger.Entry(
@@ -480,7 +534,7 @@ public final class LogArchiveStore: @unchecked Sendable {
                     message: last.message + "\n" + line
                 )
                 entries.append(merged)
-            } else if !line.isEmpty {
+            } else if !skipOrphans && !line.isEmpty {
                 entries.append(AppLogger.Entry(timestamp: fallbackDate, category: "LOG", message: line))
             }
         }
@@ -549,13 +603,13 @@ public final class LogArchiveStore: @unchecked Sendable {
             return nil
         }
 
-        let comps = DateComponents(calendar: calendar, timeZone: timeZone, year: year, month: month, day: day)
+        let comps = DateComponents(calendar: calendar, timeZone: timeZone, year: year, month: month, day: day, hour: 12)
         guard let date = calendar.date(from: comps) else { return nil }
         let roundTrip = calendar.dateComponents([.year, .month, .day], from: date)
         guard roundTrip.year == year, roundTrip.month == month, roundTrip.day == day else {
             return nil
         }
-        return date
+        return calendar.startOfDay(for: date)
     }
 
     private func isRegularFile(at url: URL) -> Bool {
@@ -565,12 +619,16 @@ public final class LogArchiveStore: @unchecked Sendable {
         return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
+    private func isSymbolicLink(at url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
+
     // MARK: - Safe Trimming & POSIX File I/O (Zero FileHandle)
 
     private func trimFileLocked(at fileURL: URL, maxBytes: UInt64) {
         let bannerData = Data(Self.truncationNoticeLine.utf8)
         let maxInt = Int(min(maxBytes, UInt64(Int.max)))
-        let hysteresisTarget = max(1, Int((maxBytes * 3) / 4))
+        let hysteresisTarget = max(1, (maxInt / 4) * 3)
 
         let trimmed: Data
         if maxInt > bannerData.count + 64 {
@@ -593,8 +651,9 @@ public final class LogArchiveStore: @unchecked Sendable {
     private func trimDataToCap(_ data: Data, maxBytes: UInt64) -> Data {
         let bannerData = Data(Self.truncationNoticeLine.utf8)
         let maxInt = Int(min(maxBytes, UInt64(Int.max)))
+        let hysteresisTarget = max(1, (maxInt / 4) * 3)
         if maxInt > bannerData.count + 64 {
-            let tailBudget = maxInt - bannerData.count
+            let tailBudget = min(hysteresisTarget, maxInt - bannerData.count)
             let tail = Data(data.suffix(tailBudget))
             let aligned = alignTailToUTF8LineBoundary(tail)
             var combined = Data()
@@ -633,6 +692,7 @@ public final class LogArchiveStore: @unchecked Sendable {
         #else
         try? data.write(to: fileURL, options: .atomic)
         #endif
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     }
 
     private func applyIOSFileProtection(to url: URL) {
@@ -652,7 +712,7 @@ public final class LogArchiveStore: @unchecked Sendable {
         let existed = FileManager.default.fileExists(atPath: url.path)
         let fd: Int32 = url.withUnsafeFileSystemRepresentation { pathPtr in
             guard let pathPtr else { return -1 }
-            return Darwin.open(pathPtr, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode_t(0o600))
+            return Darwin.open(pathPtr, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
         }
         guard fd >= 0 else { return false }
         defer {
@@ -685,7 +745,7 @@ public final class LogArchiveStore: @unchecked Sendable {
     private func fileSizeBytesPOSIX(at url: URL) -> UInt64? {
         let fd: Int32 = url.withUnsafeFileSystemRepresentation { pathPtr in
             guard let pathPtr else { return -1 }
-            return Darwin.open(pathPtr, O_RDONLY | O_CLOEXEC)
+            return Darwin.open(pathPtr, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         }
         guard fd >= 0 else { return nil }
         defer {
@@ -700,7 +760,7 @@ public final class LogArchiveStore: @unchecked Sendable {
         guard maxBytes > 0 else { return (Data(), false) }
         let fd: Int32 = url.withUnsafeFileSystemRepresentation { pathPtr in
             guard let pathPtr else { return -1 }
-            return Darwin.open(pathPtr, O_RDONLY | O_CLOEXEC)
+            return Darwin.open(pathPtr, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         }
         guard fd >= 0 else { return nil }
         defer {

@@ -437,6 +437,7 @@ final class AppContainer: ObservableObject {
         locationMotion.start()
         if preferences.httpPreviewEnabled {
             httpServer.start(port: preferences.httpPreviewPort)
+            logger.registerSecret(httpServer.sessionToken)
         }
 
         updateTickLoopCadence()
@@ -495,24 +496,11 @@ final class AppContainer: ObservableObject {
         ) {
             logger.registerSecret(amapKey)
         }
-        for profile in profiles {
-            if case .loaded(let cred) = NinebotPairingSession.loadCredential(
-                profileID: profile.id,
-                secretStore: secretStore
-            ) {
-                logger.registerSecret(cred.pwdHex)
-                logger.registerSecret(cred.snHex)
-                logger.registerSecret(cred.authParamHex)
-            }
-            if let pluginID = profile.controllerPluginID,
-               case .loaded(let rawPwd) = secretStore.loadProfileString(
-                profileID: profile.id,
-                pluginID: pluginID,
-                key: ControllerSecretKeys.password
-               ) {
-                logger.registerSecret(rawPwd)
-            }
-        }
+        PluginRegistry.registerKnownPluginSecrets(
+            profiles: profiles,
+            secretStore: secretStore,
+            logger: logger
+        )
 
         let preloadedCount = logger.enableDiskArchiving(
             retentionDays: LogArchiveStore.defaultRetentionDays,
@@ -530,12 +518,11 @@ final class AppContainer: ObservableObject {
         if case .loaded(let amapKey) = amapClient.loadSavedKeyResult() {
             logger.registerSecret(amapKey)
         }
-        for profile in profileStore.profiles {
-            if case .loaded(let cred) = NinebotPairingSession.loadCredential(profileID: profile.id, secretStore: secretStore) {
-                registerCredentialSecrets(cred)
-            }
-            _ = loadControllerPassword(for: profile)
-        }
+        PluginRegistry.registerKnownPluginSecrets(
+            profiles: profileStore.profiles,
+            secretStore: secretStore,
+            logger: logger
+        )
     }
 
     @discardableResult
@@ -861,6 +848,12 @@ final class AppContainer: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
             .sink { _ in
                 loggerForHTTP.log("App 即将终止，同步落盘诊断日志", category: "SESSION")
+                loggerForHTTP.flushArchive()
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .sink { _ in
+                loggerForHTTP.log("收到系统内存警告，同步落盘诊断日志", category: "SESSION")
                 loggerForHTTP.flushArchive()
             }
             .store(in: &cancellables)
@@ -2411,6 +2404,7 @@ final class AppContainer: ObservableObject {
         preferences.httpPreviewEnabled = enabled
         if enabled {
             httpServer.start(port: preferences.httpPreviewPort)
+            logger.registerSecret(httpServer.sessionToken)
         } else {
             httpServer.stop()
             sessionVM.updateHTTPServerStatus(boundPort: 0, token: "")
@@ -2421,6 +2415,7 @@ final class AppContainer: ObservableObject {
         preferences.httpPreviewPort = port
         if preferences.httpPreviewEnabled {
             httpServer.start(port: preferences.httpPreviewPort)
+            logger.registerSecret(httpServer.sessionToken)
         }
     }
 
@@ -2518,6 +2513,7 @@ final class AppContainer: ObservableObject {
             if needsBackgroundKeepAlive && preferences.keepAliveEnabled {
                 _ = keepAlive.start()
             }
+            logger.flushArchive()
         case .background:
             isInBackground = true
             syncControllerBackgroundStandby()

@@ -943,4 +943,69 @@ enum PluginRegistry {
             pluginConfigData: settings.pluginConfigData
         )
     }
+
+    /// Registers all persisted plugin credentials (Ninebot pairing, controller passwords,
+    /// legacy unmigrated Lingbo FFC0 passwords, and Zeeho RSA/HUID secrets) with `logger`
+    /// before disk log archiving or preloading begins.
+    static func registerKnownPluginSecrets(
+        profiles: [VehicleProfile],
+        secretStore: any SecretStoreProtocol,
+        logger: any RideLoggerProtocol
+    ) {
+        if case .loaded(let globalHUID) = secretStore.loadGlobalString(
+            scope: ZeehoDisplayPlugin.pluginID,
+            key: ZeehoPXCIdentityManager.huidSecretKey
+        ) {
+            logger.registerSecret(globalHUID)
+        }
+        if case .loaded(let globalDER) = secretStore.loadGlobalSecret(
+            scope: ZeehoDisplayPlugin.pluginID,
+            key: ZeehoPXCIdentityManager.privateKeySecretKey
+        ), !globalDER.isEmpty {
+            logger.registerSecret(globalDER.base64EncodedString())
+            logger.registerSecret(globalDER.map { String(format: "%02x", $0) }.joined())
+        }
+
+        for profile in profiles {
+            if case .loaded(let cred) = NinebotPairingSession.loadCredential(
+                profileID: profile.id,
+                secretStore: secretStore
+            ) {
+                logger.registerSecret(cred.pwdHex)
+                logger.registerSecret(cred.snHex)
+                logger.registerSecret(cred.authParamHex)
+            }
+            if let pluginID = profile.controllerPluginID,
+               case .loaded(let rawPwd) = secretStore.loadProfileString(
+                profileID: profile.id,
+                pluginID: pluginID,
+                key: ControllerSecretKeys.password
+               ) {
+                logger.registerSecret(rawPwd)
+            }
+            if profile.controllerPluginID == LingboControllerDriver.pluginID,
+               let legacyPwd = LingboVehicleConfig.decode(
+                from: profile,
+                pluginID: LingboControllerDriver.pluginID
+               ).ffc0Password?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !legacyPwd.isEmpty {
+                logger.registerSecret(legacyPwd)
+            }
+            if case .loaded(let huid) = secretStore.loadProfileString(
+                profileID: profile.id,
+                pluginID: ZeehoDisplayPlugin.pluginID,
+                key: ZeehoPXCIdentityManager.huidSecretKey
+            ) {
+                logger.registerSecret(huid)
+            }
+            if case .loaded(let der) = secretStore.loadProfileSecret(
+                profileID: profile.id,
+                pluginID: ZeehoDisplayPlugin.pluginID,
+                key: ZeehoPXCIdentityManager.privateKeySecretKey
+            ), !der.isEmpty {
+                logger.registerSecret(der.base64EncodedString())
+                logger.registerSecret(der.map { String(format: "%02x", $0) }.joined())
+            }
+        }
+    }
 }

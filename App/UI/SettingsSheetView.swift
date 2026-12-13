@@ -2,6 +2,7 @@ import ERideCore
 import ERideDomain
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// 纯全局 App 偏好设置页：
 /// 仅管理外观、归档本地通知、后台保活与定位/IMU、HTTP 网页预览与脱敏诊断日志；
@@ -206,6 +207,41 @@ private struct SettingsWeatherSection: View {
     }
 }
 
+/// 惰性生成脱敏日志导出快照文件：仅在用户触发系统分享时异步落盘刷新并二次脱敏，
+/// 避免在 SwiftUI 视图重绘时同步拼接大文本，并彻底隔离实时追加中的原始 `.log` 文件。
+private struct SanitizedLogExportFile: Transferable {
+    enum Source: Sendable {
+        case recent
+        case allArchives
+        case day(String)
+    }
+
+    let filename: String
+    let previewTitle: String
+    let source: Source
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .plainText) { item in
+            let text: String
+            switch item.source {
+            case .recent:
+                text = AppLogger.shared.exportText()
+            case .allArchives:
+                text = AppLogger.shared.exportAllArchivesText()
+            case .day(let dateKey):
+                text = AppLogger.shared.readArchiveText(dateKey: dateKey)
+            }
+            let exportDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("eridekit_log_exports", isDirectory: true)
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            let safeName = (item.filename as NSString).lastPathComponent
+            let outURL = exportDir.appendingPathComponent(safeName.isEmpty ? "ERideDash-logs.txt" : safeName)
+            try Data(text.utf8).write(to: outURL, options: .atomic)
+            return SentTransferredFile(outURL)
+        }
+    }
+}
+
 /// 独立脱敏诊断日志查看与 7 天归档导出页。
 private struct DiagnosticLogViewerView: View {
     private enum ViewerTab: String, CaseIterable, Identifiable {
@@ -220,6 +256,7 @@ private struct DiagnosticLogViewerView: View {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "MM-dd HH:mm:ss"
         return f
     }()
@@ -261,20 +298,50 @@ private struct DiagnosticLogViewerView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if !historyVM.logEntries.isEmpty {
+                        let recentExport = SanitizedLogExportFile(
+                            filename: "ERideDash-logs-recent.txt",
+                            previewTitle: "ERideDash-logs-recent.txt",
+                            source: .recent
+                        )
                         ShareLink(
-                            item: historyVM.exportLogsText(),
-                            subject: Text("ERideDash 最近脱敏诊断日志")
+                            item: recentExport,
+                            subject: Text("ERideDash 最近脱敏诊断日志"),
+                            preview: SharePreview(recentExport.previewTitle)
                         ) {
-                            Label("导出最近日志文本", systemImage: "doc.text")
+                            Label("导出最近日志 (.txt)", systemImage: "doc.text")
                         }
                     }
                     if !historyVM.archivedDays.isEmpty {
+                        let mergedExport = SanitizedLogExportFile(
+                            filename: "ERideDash-logs-7d.txt",
+                            previewTitle: "ERideDash-logs-7d.txt",
+                            source: .allArchives
+                        )
                         ShareLink(
-                            items: historyVM.archivedDays.map(\.fileURL),
-                            subject: Text("ERideDash 7 天脱敏诊断日志归档")
+                            item: mergedExport,
+                            subject: Text("ERideDash 7 天脱敏诊断日志归档"),
+                            preview: SharePreview(mergedExport.previewTitle)
                         ) {
-                            Label("导出全部 \(historyVM.archivedDays.count) 天日志文件", systemImage: "archivebox")
+                            Label("导出 7 天合并归档 (.txt)", systemImage: "doc.plaintext")
                         }
+
+                        let dailyExports = historyVM.archivedDays.map { day in
+                            SanitizedLogExportFile(
+                                filename: "eride-\(day.dateKey).log",
+                                previewTitle: "eride-\(day.dateKey).log",
+                                source: .day(day.dateKey)
+                            )
+                        }
+                        ShareLink(
+                            items: dailyExports,
+                            subject: Text("ERideDash 7 天脱敏诊断日志归档"),
+                            preview: { item in
+                                SharePreview(item.previewTitle)
+                            },
+                            label: {
+                                Label("导出全部 \(historyVM.archivedDays.count) 天日志文件", systemImage: "archivebox")
+                            }
+                        )
                     }
                 } label: {
                     Label("导出", systemImage: "square.and.arrow.up")
@@ -283,6 +350,9 @@ private struct DiagnosticLogViewerView: View {
             }
         }
         .onAppear {
+            historyVM.refreshLogs()
+        }
+        .onChange(of: selectedTab) { _ in
             historyVM.refreshLogs()
         }
         .confirmationDialog("清空诊断日志", isPresented: $showClearRecentConfirm, titleVisibility: .visible) {
@@ -477,9 +547,10 @@ private struct DiagnosticLogViewerView: View {
                     }
                     .onDelete { offsets in
                         let current = historyVM.archivedDays
-                        for idx in offsets where current.indices.contains(idx) {
-                            historyVM.deleteArchive(dateKey: current[idx].dateKey)
+                        let keys = offsets.compactMap { idx in
+                            current.indices.contains(idx) ? current[idx].dateKey : nil
                         }
+                        historyVM.deleteArchives(dateKeys: keys)
                     }
                 } footer: {
                     Text("按自然日自动归档，超过 \(historyVM.archiveRetentionDays) 天的旧日志文件会自动清理；左滑可删除单日归档，点击可查看或导出 .log 文件。")
@@ -497,29 +568,51 @@ private struct DiagnosticLogViewerView: View {
     }
 }
 
+private func isArchiveTimestampedHeaderLine(_ line: String) -> Bool {
+    guard line.hasPrefix("["),
+          let tsStart = line.index(line.startIndex, offsetBy: 1, limitedBy: line.endIndex),
+          let tsEnd = line.index(tsStart, offsetBy: 23, limitedBy: line.endIndex),
+          let sepEnd = line.index(tsEnd, offsetBy: 3, limitedBy: line.endIndex),
+          line[tsEnd..<sepEnd] == "] [" else {
+        return false
+    }
+    let bytes = Array(line[tsStart..<tsEnd].utf8)
+    guard bytes.count == 23,
+          bytes[4] == 45, bytes[7] == 45, bytes[10] == 32,
+          bytes[13] == 58, bytes[16] == 58, bytes[19] == 46 else {
+        return false
+    }
+    return true
+}
+
 /// 单日历史日志归档查看、复制与 `.log` 文件导出页。
 private struct DiagnosticArchiveDayView: View {
-    private struct NumberedLine: Identifiable, Sendable {
+    private struct ArchivePreviewEntry: Identifiable, Sendable {
         let id: Int
         let text: String
+        let isSessionBanner: Bool
+        let isNotice: Bool
     }
 
     private struct LoadedArchiveDay: Sendable {
         let fullText: String
         let byteSize: UInt64
         let totalLineCount: Int
-        let previewLines: [NumberedLine]
+        let totalEntryCount: Int
+        let previewEntries: [ArchivePreviewEntry]
         let isPreviewTruncated: Bool
     }
 
-    private static let maxPreviewLines = 1000
+    private static let maxPreviewEntries = 1000
 
     let day: LogArchiveDay
 
     @State private var fullText: String = ""
-    @State private var displayedLines: [NumberedLine] = []
+    @State private var displayedEntries: [ArchivePreviewEntry] = []
     @State private var totalLineCount: Int = 0
+    @State private var totalEntryCount: Int = 0
     @State private var currentByteSize: UInt64 = 0
+    @State private var hasLoaded: Bool = false
     @State private var isPreviewTruncated: Bool = false
     @State private var isLoading: Bool = true
     @State private var reloadToken: Int = 0
@@ -553,7 +646,7 @@ private struct DiagnosticArchiveDayView: View {
 
                 Spacer()
 
-                Text("\(totalLineCount) 行 · \(Self.formattedBytes(currentByteSize > 0 ? currentByteSize : day.byteSize))")
+                Text("\(totalEntryCount) 条 · \(Self.formattedBytes(hasLoaded ? currentByteSize : day.byteSize))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -561,7 +654,7 @@ private struct DiagnosticArchiveDayView: View {
             .padding(.vertical, 8)
 
             if isPreviewTruncated {
-                Text("屏幕预览最新 \(Self.maxPreviewLines) 行（共 \(totalLineCount) 行）；点击「复制当天日志」或右上角可导出完整 .log 文件")
+                Text("屏幕预览最新 \(Self.maxPreviewEntries) 条（共 \(totalEntryCount) 条 / \(totalLineCount) 行）；点击「复制当天日志」或右上角可导出完整 .log 文件")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -572,16 +665,21 @@ private struct DiagnosticArchiveDayView: View {
                 Spacer()
                 ProgressView("正在读取归档日志…")
                 Spacer()
-            } else if displayedLines.isEmpty {
+            } else if displayedEntries.isEmpty {
                 Spacer()
                 Text("当天归档为空")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
             } else {
-                List(displayedLines) { line in
-                    Text(line.text)
+                List(displayedEntries) { entry in
+                    Text(entry.text)
                         .font(.caption.monospaced())
+                        .foregroundStyle(
+                            entry.isSessionBanner
+                                ? Color.orange
+                                : (entry.isNotice ? Color.secondary : Color.primary)
+                        )
                         .textSelection(.enabled)
                         .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 }
@@ -592,9 +690,15 @@ private struct DiagnosticArchiveDayView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                let dayExport = SanitizedLogExportFile(
+                    filename: "eride-\(day.dateKey).log",
+                    previewTitle: "eride-\(day.dateKey).log",
+                    source: .day(day.dateKey)
+                )
                 ShareLink(
-                    item: day.fileURL,
-                    subject: Text("ERideDash 日志 \(day.dateKey)")
+                    item: dayExport,
+                    subject: Text("ERideDash 日志 \(day.dateKey)"),
+                    preview: SharePreview(dayExport.previewTitle)
                 ) {
                     Label("导出文件", systemImage: "square.and.arrow.up")
                 }
@@ -603,7 +707,7 @@ private struct DiagnosticArchiveDayView: View {
         .task(id: "\(day.dateKey)-\(reloadToken)") {
             isLoading = true
             let key = day.dateKey
-            let maxLines = Self.maxPreviewLines
+            let maxEntries = Self.maxPreviewEntries
             let loaded = await Task.detached(priority: .userInitiated) { () -> LoadedArchiveDay in
                 let text = AppLogger.shared.readArchiveText(dateKey: key)
                 let byteSize = UInt64(text.utf8.count)
@@ -612,22 +716,48 @@ private struct DiagnosticArchiveDayView: View {
                         fullText: "",
                         byteSize: 0,
                         totalLineCount: 0,
-                        previewLines: [],
+                        totalEntryCount: 0,
+                        previewEntries: [],
                         isPreviewTruncated: false
                     )
                 }
                 let rawLines = text.components(separatedBy: "\n")
-                let startIndex = max(0, rawLines.count - maxLines)
-                var preview: [NumberedLine] = []
-                preview.reserveCapacity(rawLines.count - startIndex)
-                for idx in stride(from: rawLines.count - 1, through: startIndex, by: -1) {
-                    preview.append(NumberedLine(id: idx + 1, text: rawLines[idx]))
+                var grouped: [(text: String, isSession: Bool, isNotice: Bool)] = []
+                grouped.reserveCapacity(rawLines.count)
+
+                for rawLine in rawLines {
+                    let isNotice = rawLine.hasPrefix("--- [")
+                    if isNotice {
+                        grouped.append((text: rawLine, isSession: false, isNotice: true))
+                    } else if isArchiveTimestampedHeaderLine(rawLine) || grouped.isEmpty || grouped[grouped.count - 1].isNotice {
+                        grouped.append((
+                            text: rawLine,
+                            isSession: rawLine.contains("] [SESSION] "),
+                            isNotice: false
+                        ))
+                    } else {
+                        grouped[grouped.count - 1].text += "\n" + rawLine
+                    }
+                }
+
+                let startIndex = max(0, grouped.count - maxEntries)
+                var preview: [ArchivePreviewEntry] = []
+                preview.reserveCapacity(grouped.count - startIndex)
+                for idx in stride(from: grouped.count - 1, through: startIndex, by: -1) {
+                    let item = grouped[idx]
+                    preview.append(ArchivePreviewEntry(
+                        id: idx + 1,
+                        text: item.text,
+                        isSessionBanner: item.isSession,
+                        isNotice: item.isNotice
+                    ))
                 }
                 return LoadedArchiveDay(
                     fullText: text,
                     byteSize: byteSize,
                     totalLineCount: rawLines.count,
-                    previewLines: preview,
+                    totalEntryCount: grouped.count,
+                    previewEntries: preview,
                     isPreviewTruncated: startIndex > 0
                 )
             }.value
@@ -635,8 +765,10 @@ private struct DiagnosticArchiveDayView: View {
             fullText = loaded.fullText
             currentByteSize = loaded.byteSize
             totalLineCount = loaded.totalLineCount
-            displayedLines = loaded.previewLines
+            totalEntryCount = loaded.totalEntryCount
+            displayedEntries = loaded.previewEntries
             isPreviewTruncated = loaded.isPreviewTruncated
+            hasLoaded = true
             isLoading = false
         }
     }

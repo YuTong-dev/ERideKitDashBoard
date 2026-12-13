@@ -54,9 +54,19 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return f
     }()
+    private let dayKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private static let largeRedactionChunkBytes = 64 * 1024
 
     private static let secretKeyPattern = #"(?:[A-Za-z0-9_]*(?:sn(?:_?hex)?|pwd(?:_?hex)?|auth_?param(?:_?hex)?|key1|api_?key|api_?secret|secret|password|token)|(?:[A-Za-z0-9_]*_)?(?:pass|bearer))"#
     private static let secretAssignmentPrefix = #"(?:""# + secretKeyPattern + #""\s*:|'"# + secretKeyPattern + #"'\s*:|(?<![A-Za-z0-9_])"# + secretKeyPattern + #"\s*[:=])"#
@@ -120,7 +130,7 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
         retentionDays: Int = LogArchiveStore.defaultRetentionDays,
         maxBytesPerDay: UInt64 = LogArchiveStore.defaultMaxBytesPerDay,
         preloadRecentCount: Int = 300,
-        timeZone: TimeZone = .current,
+        timeZone: TimeZone = .autoupdatingCurrent,
         referenceDate: Date = Date()
     ) -> Int {
         let store = LogArchiveStore(
@@ -141,21 +151,28 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
         let previousStore = lock.withLock { _archiveStore }
         previousStore?.flush()
 
-        _ = store.pruneExpired(referenceDate: referenceDate)
         let preloadCap = max(0, min(preloadRecentCount, maxCount))
-        let rawPreloaded = preloadCap > 0
-            ? store.loadRecentEntries(limit: preloadCap, referenceDate: referenceDate)
-            : []
+        let rawPreloaded: [Entry]
+        if preloadCap > 0 {
+            rawPreloaded = store.loadRecentEntries(limit: preloadCap, referenceDate: referenceDate)
+        } else {
+            _ = store.pruneExpired(referenceDate: referenceDate)
+            rawPreloaded = []
+        }
+        let tokens = snapshotSortedSecrets()
         let preloaded = rawPreloaded.map { entry in
             Entry(
                 id: entry.id,
                 timestamp: entry.timestamp,
                 category: entry.category,
-                message: redact(entry.message)
+                message: Self.redact(entry.message, tokens: tokens)
             )
         }
 
-        let (earlyEntries, snapshot, callback): ([Entry], [Entry], (@Sendable ([Entry]) -> Void)?) = lock.withLock {
+        // Enqueue early entries inside `lock` (`AppLogger.lock -> LogArchiveStore.bufferLock`,
+        // strictly non-blocking and deadlock-free) so early entries are always persisted ahead of
+        // any concurrent `log(...)` calls that observe the newly attached store.
+        let (snapshot, callback): ([Entry], (@Sendable ([Entry]) -> Void)?) = lock.withLock {
             let early = _archiveStore == nil ? entries : []
             _archiveStore = store
             var combined = preloaded
@@ -164,12 +181,12 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
                 combined.removeFirst(combined.count - maxCount)
             }
             entries = combined
-            return (early, Array(entries.suffix(120)), _onEntriesUpdated)
+            if !early.isEmpty {
+                store.enqueueBatch(early)
+            }
+            return (Array(entries.suffix(120)), _onEntriesUpdated)
         }
 
-        if !earlyEntries.isEmpty {
-            store.enqueueBatch(earlyEntries)
-        }
         callback?(snapshot)
         return preloaded.count
     }
@@ -194,14 +211,17 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
     public func log(_ message: String, category: String = "APP", at timestamp: Date) {
         let redacted = redact(message)
         let entry = Entry(id: UUID(), timestamp: timestamp, category: category, message: redacted)
-        let (snapshot, callback, archive): ([Entry], (@Sendable ([Entry]) -> Void)?, LogArchiveStore?) = lock.withLock {
+        // Enqueue inside `lock` (`AppLogger.lock -> LogArchiveStore.bufferLock`, non-blocking)
+        // so on-disk order strictly matches ring-buffer order and `clearAllArchives()` never
+        // races with a pre-clear `log()` resurrecting entries after disk wipe.
+        let (snapshot, callback): ([Entry], (@Sendable ([Entry]) -> Void)?) = lock.withLock {
             entries.append(entry)
             if entries.count > maxCount {
                 entries.removeFirst(entries.count - maxCount)
             }
-            return (Array(entries.suffix(120)), _onEntriesUpdated, _archiveStore)
+            _archiveStore?.enqueue(entry)
+            return (Array(entries.suffix(120)), _onEntriesUpdated)
         }
-        archive?.enqueue(entry)
         callback?(snapshot)
     }
 
@@ -236,22 +256,36 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
         return archive?.archiveFileURL(dateKey: dateKey)
     }
 
-    public func readArchiveText(dateKey: String) -> String {
+    public func archiveDateKey(for date: Date = Date()) -> String {
         let archive = lock.withLock { _archiveStore }
+        if let archive {
+            return archive.dateKey(for: date)
+        }
+        return lock.withLock {
+            dayKeyFormatter.string(from: date)
+        }
+    }
+
+    public func readArchiveText(dateKey: String) -> String {
+        let (archive, tokens) = lock.withLock {
+            (_archiveStore, sensitiveTokens.sorted { $0.count > $1.count })
+        }
         guard let raw = archive?.readArchiveText(dateKey: dateKey), !raw.isEmpty else {
             return ""
         }
-        return redact(raw)
+        return Self.redactLargeText(raw, tokens: tokens)
     }
 
     public func exportAllArchivesText(referenceDate: Date = Date()) -> String {
-        let archive = lock.withLock { _archiveStore }
+        let (archive, tokens) = lock.withLock {
+            (_archiveStore, sensitiveTokens.sorted { $0.count > $1.count })
+        }
         guard let archive else {
             return exportText()
         }
-        let raw = archive.exportAllText(referenceDate: referenceDate)
-        guard !raw.isEmpty else { return "" }
-        return redact(raw)
+        return archive.exportAllText(referenceDate: referenceDate) { section in
+            Self.redactLargeText(section, tokens: tokens)
+        }
     }
 
     public func deleteArchive(dateKey: String) {
@@ -269,10 +303,49 @@ public final class AppLogger: RideLoggerProtocol, @unchecked Sendable {
     }
 
     public func redact(_ text: String) -> String {
-        var out = text
-        let tokens = lock.withLock {
+        let tokens = snapshotSortedSecrets()
+        return Self.redact(text, tokens: tokens)
+    }
+
+    private func snapshotSortedSecrets() -> [String] {
+        lock.withLock {
             sensitiveTokens.sorted { $0.count > $1.count }
         }
+    }
+
+    private static func redactLargeText(_ text: String, tokens: [String]) -> String {
+        guard !text.isEmpty else { return "" }
+        if text.utf8.count <= largeRedactionChunkBytes || tokens.contains(where: { $0.contains("\n") }) {
+            return autoreleasepool {
+                redact(text, tokens: tokens)
+            }
+        }
+
+        let lines = text.components(separatedBy: "\n")
+        var redactedChunks: [String] = []
+        var chunkLines: [String] = []
+        var chunkBytes = 0
+
+        for line in lines {
+            let lineBytes = line.utf8.count + 1
+            if !chunkLines.isEmpty && chunkBytes + lineBytes > largeRedactionChunkBytes {
+                let chunk = chunkLines.joined(separator: "\n")
+                redactedChunks.append(autoreleasepool { redact(chunk, tokens: tokens) })
+                chunkLines.removeAll(keepingCapacity: true)
+                chunkBytes = 0
+            }
+            chunkLines.append(line)
+            chunkBytes += lineBytes
+        }
+        if !chunkLines.isEmpty {
+            let chunk = chunkLines.joined(separator: "\n")
+            redactedChunks.append(autoreleasepool { redact(chunk, tokens: tokens) })
+        }
+        return redactedChunks.joined(separator: "\n")
+    }
+
+    private static func redact(_ text: String, tokens: [String]) -> String {
+        var out = text
         for token in tokens {
             out = out.replacingOccurrences(
                 of: token,
