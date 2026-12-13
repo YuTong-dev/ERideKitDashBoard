@@ -2901,19 +2901,110 @@ def swift_features_for_tier(tier: str, matrix: Optional[Dict[str, Any]] = None) 
     return sorted(feats, key=lambda x: int(x[1:]))
 
 
+SWIFT_CRASH_OR_FATAL_RE = re.compile(
+    r"Exited with unexpected signal"
+    r"|Fatal error:|Precondition failed:|Assertion failed:"
+    r"|SWIFT TASK CONTINUATION MISUSE|Simultaneous accesses to"
+    r"|Thread \d+ Crashed"
+    r"|\*\*\* Terminating app due to uncaught exception|libc\+\+abi:"
+    r"|BUG IN CLIENT OF LIBDISPATCH|malloc: \*\*\*"
+    r"|EXC_BREAKPOINT|EXC_BAD_ACCESS|EXC_CRASH"
+    r"|\b(?:SIGTRAP|SIGABRT|SIGSEGV|SIGBUS|SIGILL)\b"
+)
+
 SWIFT_FAILURE_LINE_PATTERNS = [
     re.compile(r"Test Case .* failed"),
     re.compile(r"Test Suite .* failed"),
     re.compile(r"(?:^|:\s*)error:\s*"),
     re.compile(r"Executed \d+ tests?, with [1-9]\d* failure"),
     re.compile(r"✘ Test "),
-    re.compile(r"Exited with unexpected signal"),
-    re.compile(r"Fatal error:|Precondition failed:|Assertion failed:|SWIFT TASK CONTINUATION MISUSE|Simultaneous accesses to|Thread \d+ Crashed"),
+    SWIFT_CRASH_OR_FATAL_RE,
 ]
 
 SWIFT_TEST_CASE_STARTED_RE = re.compile(r"Test Case '([^']+)' started\.")
 SWIFT_TEST_CASE_FINISHED_RE = re.compile(r"Test Case '([^']+)' (?:passed|failed|skipped)")
 SWIFT_TEST_ACTIVITY_RE = re.compile(r"Test (?:Case|Suite) '")
+
+
+def summarize_macos_ips_crash_report(raw_text: str, max_frames: int = 30) -> str:
+    """Summarizes a macOS .ips (JSON) or legacy .crash report without truncating faulting thread stacks."""
+    decoder = json.JSONDecoder()
+    docs: List[Dict[str, Any]] = []
+    idx = 0
+    length = len(raw_text)
+    while idx < length:
+        while idx < length and raw_text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw_text, idx)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, dict):
+            docs.append(obj)
+        idx = end
+
+    payload: Optional[Dict[str, Any]] = None
+    for doc in docs:
+        if any(k in doc for k in ("threads", "exception", "termination", "faultingThread", "asi")):
+            payload = doc
+            break
+
+    if payload is None:
+        lines = raw_text.splitlines()
+        return "\n".join(lines[:120])
+
+    out_lines: List[str] = []
+    proc_name = payload.get("procName") or (docs[0].get("app_name") if docs else None) or "unknown"
+    out_lines.append(f"Process: {proc_name}")
+    if payload.get("exception"):
+        out_lines.append(f"Exception: {json.dumps(payload['exception'], ensure_ascii=False)}")
+    if payload.get("termination"):
+        out_lines.append(f"Termination: {json.dumps(payload['termination'], ensure_ascii=False)}")
+    if payload.get("asi"):
+        out_lines.append(f"ASI: {json.dumps(payload['asi'], ensure_ascii=False)}")
+
+    used_images = payload.get("usedImages") if isinstance(payload.get("usedImages"), list) else []
+    threads = payload.get("threads") if isinstance(payload.get("threads"), list) else []
+    fault_idx = payload.get("faultingThread")
+    if not isinstance(fault_idx, int) or fault_idx < 0 or fault_idx >= len(threads):
+        fault_idx = next((i for i, t in enumerate(threads) if isinstance(t, dict) and t.get("triggered")), None)
+
+    def format_frame(frame_idx: int, frame: Any) -> str:
+        if not isinstance(frame, dict):
+            return f"  #{frame_idx}: {frame}"
+        img_name = ""
+        img_idx = frame.get("imageIndex")
+        if isinstance(img_idx, int) and 0 <= img_idx < len(used_images):
+            img_entry = used_images[img_idx]
+            if isinstance(img_entry, dict):
+                img_name = str(img_entry.get("name") or img_entry.get("path") or "")
+        sym = frame.get("symbol") or f"+{frame.get('imageOffset', '?')}"
+        sym_loc = frame.get("symbolLocation")
+        loc_suffix = f" + {sym_loc}" if isinstance(sym_loc, int) else ""
+        src_file = frame.get("sourceFile")
+        src_line = frame.get("sourceLine")
+        src_suffix = f" ({src_file}:{src_line})" if src_file else ""
+        return f"  #{frame_idx:02d} {img_name} {sym}{loc_suffix}{src_suffix}".rstrip()
+
+    if isinstance(fault_idx, int) and 0 <= fault_idx < len(threads):
+        thread = threads[fault_idx]
+        if isinstance(thread, dict):
+            qname = thread.get("queue") or thread.get("name") or ""
+            header = f"Faulting Thread {fault_idx}" + (f" ({qname})" if qname else "") + ":"
+            out_lines.append(header)
+            frames = thread.get("frames") if isinstance(thread.get("frames"), list) else []
+            for fi, fr in enumerate(frames[:max_frames]):
+                out_lines.append(format_frame(fi, fr))
+
+    last_exc = payload.get("lastExceptionBacktrace")
+    if isinstance(last_exc, list) and last_exc:
+        out_lines.append("Last Exception Backtrace:")
+        for fi, fr in enumerate(last_exc[:max_frames]):
+            out_lines.append(format_frame(fi, fr))
+
+    return "\n".join(out_lines)
 
 
 def extract_swift_test_failure_details(out: str, tail_chars: int = 2400, max_lines: int = 50) -> str:
@@ -2940,7 +3031,7 @@ def extract_swift_test_failure_details(out: str, tail_chars: int = 2400, max_lin
                 name = m_fin.group(1)
                 if name in started_cases:
                     started_cases.remove(name)
-        if re.search(r"Exited with unexpected signal|Fatal error:|Precondition failed:|Assertion failed:|SWIFT TASK CONTINUATION MISUSE|Simultaneous accesses to|Thread \d+ Crashed", line):
+        if SWIFT_CRASH_OR_FATAL_RE.search(line):
             saw_signal_or_fatal = True
         if any(pat.search(line) for pat in SWIFT_FAILURE_LINE_PATTERNS):
             if line not in seen:
@@ -4816,6 +4907,62 @@ let package = Package(
         self.assertEqual(rc, 0)
         self.assertIn("OUT:ok_value", out)
         self.assertIn("ERR:merged", out)
+
+    def test_extract_swift_test_failure_details_surfaces_objc_and_libdispatch_crashes(self) -> None:
+        sample_out = (
+            "Test Case '-[Tier4RealWorldScenariosTests.Tier4RealWorldSystemsDisplayTests test_E2E_T4_09]' started.\n"
+            "*** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'bad arg'\n"
+            "BUG IN CLIENT OF LIBDISPATCH: Semaphore object deallocated while in use\n"
+            "error: Exited with unexpected signal code 6\n"
+        )
+        extracted = extract_swift_test_failure_details(sample_out, tail_chars=200)
+        self.assertIn("test_E2E_T4_09", extracted)
+        self.assertIn("NSInvalidArgumentException", extracted)
+        self.assertIn("BUG IN CLIENT OF LIBDISPATCH", extracted)
+        self.assertIn("Recent test activity:", extracted)
+
+    def test_summarize_macos_ips_crash_report_extracts_faulting_thread_and_asi(self) -> None:
+        ips_header = json.dumps({"app_name": "xctest", "bug_type": "309"})
+        filler_threads = [
+            {"triggered": False, "name": f"worker-{i}", "frames": [{"imageIndex": 0, "symbol": f"idle_{i}", "imageOffset": i}]}
+            for i in range(6)
+        ]
+        fault_thread = {
+            "triggered": True,
+            "queue": "com.eridekit.core.controllerclient",
+            "frames": [
+                {"imageIndex": 1, "symbol": "closure #1 in test_E2E_T3_04", "symbolLocation": 44, "sourceFile": "Tier3PairwiseCoreTests.swift", "sourceLine": 560},
+                {"imageIndex": 0, "symbol": "_swift_stdlib_reportFatalError", "symbolLocation": 12},
+            ],
+        }
+        ips_body = json.dumps(
+            {
+                "procName": "xctest",
+                "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
+                "termination": {"code": 5, "namespace": "SIGNAL", "indicator": "Trace/BPT trap: 5"},
+                "asi": {"libswiftCore.dylib": ["Fatal error: Unexpectedly found nil while unwrapping an Optional value"]},
+                "faultingThread": 6,
+                "threads": filler_threads + [fault_thread],
+                "usedImages": [
+                    {"name": "libswiftCore.dylib"},
+                    {"name": "ERideKitE2ETestsPackageTests"},
+                ],
+            },
+            indent=2,
+        )
+        summary = summarize_macos_ips_crash_report(ips_header + "\n" + ips_body)
+        self.assertIn("Process: xctest", summary)
+        self.assertIn("EXC_BREAKPOINT", summary)
+        self.assertIn("Unexpectedly found nil", summary)
+        self.assertIn("Faulting Thread 6 (com.eridekit.core.controllerclient):", summary)
+        self.assertIn("ERideKitE2ETestsPackageTests closure #1 in test_E2E_T3_04 + 44 (Tier3PairwiseCoreTests.swift:560)", summary)
+
+        # Fallback for plain-text legacy .crash files
+        plain = "\n".join(f"line {i}" for i in range(150))
+        plain_summary = summarize_macos_ips_crash_report(plain)
+        self.assertIn("line 0", plain_summary)
+        self.assertIn("line 119", plain_summary)
+        self.assertNotIn("line 120", plain_summary)
 
 
 def run_self_tests() -> int:

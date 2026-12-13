@@ -462,10 +462,10 @@ final class Tier4RealWorldSystemsDisplayTests: XCTestCase {
         let hubBox = LockedBox(hub)
         let lastObs = LockedBox<TelemetryObservation?>(nil)
         client.onObservation = { obs in
+            hubBox.value.publish(obs)
             if obs.powerEvidence != nil || obs.speedKmh != nil {
                 lastObs.set(obs)
             }
-            hubBox.value.publish(obs)
         }
         client.start()
         defer { client.stop() }

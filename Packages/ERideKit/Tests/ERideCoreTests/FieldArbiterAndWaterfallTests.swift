@@ -2439,4 +2439,105 @@ final class FieldArbiterAndWaterfallTests: XCTestCase {
 
         client.stop()
     }
+
+    func testTelemetryHubDiagnosticsOnlyObservationPreservesRealtimeTelemetryAndDoesNotSpoofFreshness() throws {
+        let hub = TelemetryHub()
+        let ctrlOrigin = TelemetryOrigin(domain: .controller, pluginID: "ctrl.diag", displayLabel: "控制器")
+
+        // 1. Diagnostics-only observation arriving first is stored so model/diagnostics are visible pre-telemetry.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 9.0,
+            diagnostics: ["ctrl.model": "FOC-72180"],
+            controllerSummary: ControllerTelemetrySummary(
+                protocolLabel: "FOC-V1",
+                controllerModel: "FOC-72180",
+                validFrames: 1,
+                checksumErrors: 0
+            )
+        ))
+        let initial = hub.produceSnapshot(profile: nil, nowUptime: 9.1)
+        XCTAssertEqual(initial.snapshot.controllerSummary?.controllerModel, "FOC-72180")
+        XCTAssertNil(initial.snapshot.speedKmh)
+
+        // 2. Realtime telemetry replaces initial diagnostics-only observation.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 10.0,
+            speedKmh: 36.5,
+            motorRPM: 620,
+            busVoltageVolts: 72.4,
+            lineCurrentAmps: 18.0,
+            powerWatts: 1303.2,
+            powerEvidence: PowerEvidence(
+                origin: ctrlOrigin,
+                state: .on,
+                tier: .motionDerived,
+                observedUptime: 10.0,
+                reason: "motion_active"
+            ),
+            diagnostics: ["ctrl.mode": "run"],
+            controllerSummary: ControllerTelemetrySummary(
+                protocolLabel: "FOC-V1",
+                controllerModel: "FOC-72180",
+                brakeActive: true,
+                throttleDisplayText: "2.40 V",
+                validFrames: 5,
+                checksumErrors: 0
+            )
+        ))
+
+        // 3. Later diagnostics-only frame (e.g. coeff retry or ACK at +1.2s) merges diagnostics/summary
+        //    WITHOUT wiping live telemetry or advancing observedUptime freshness.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 11.2,
+            diagnostics: ["ctrl.coeff": "494"],
+            controllerSummary: ControllerTelemetrySummary(
+                protocolLabel: "FOC-V1",
+                firmwareVersion: "V3.2",
+                rawFrameHex: "AA550D60",
+                validFrames: 6,
+                checksumErrors: 1
+            )
+        ))
+
+        let live = hub.produceSnapshot(profile: nil, nowUptime: 11.3)
+        XCTAssertEqual(live.snapshot.speedKmh ?? -1, 36.5, accuracy: 0.01)
+        XCTAssertEqual(live.snapshot.busVoltageVolts ?? -1, 72.4, accuracy: 0.01)
+        XCTAssertEqual(live.snapshot.powerWatts ?? -1, 1303.2, accuracy: 0.1)
+        XCTAssertEqual(live.powerEvidences.first?.state, .on)
+        XCTAssertEqual(live.snapshot.controllerSummary?.controllerModel, "FOC-72180")
+        XCTAssertEqual(live.snapshot.controllerSummary?.firmwareVersion, "V3.2")
+        XCTAssertEqual(live.snapshot.controllerSummary?.brakeActive, true)
+        XCTAssertEqual(live.snapshot.controllerSummary?.throttleDisplayText, "2.40 V")
+        XCTAssertEqual(live.snapshot.controllerSummary?.validFrames, 6)
+        XCTAssertEqual(live.snapshot.controllerSummary?.checksumErrors, 1)
+
+        let stored = try XCTUnwrap(hub.latestObservations().first)
+        XCTAssertEqual(stored.observedUptime, 10.0, accuracy: 0.001)
+        XCTAssertEqual(stored.diagnostics["ctrl.mode"], "run")
+        XCTAssertEqual(stored.diagnostics["ctrl.coeff"], "494")
+
+        // 4. Stale freshness check: at 13.0s (3.0s after last realtime at 10.0s, even though diag arrived at 11.2s),
+        //    FieldArbiter must treat telemetry as stale (TTL = 2.5s) rather than spoofed fresh.
+        let stale = hub.produceSnapshot(profile: nil, nowUptime: 13.0)
+        XCTAssertNil(stale.snapshot.speedKmh)
+
+        // 5. Explicit disconnect powerEvidence (.off) is NOT diagnostics-only and still replaces stored state.
+        hub.publish(TelemetryObservation(
+            origin: ctrlOrigin,
+            observedUptime: 13.5,
+            powerEvidence: PowerEvidence(
+                origin: ctrlOrigin,
+                state: .off,
+                tier: .ignitionSwitched,
+                observedUptime: 13.5,
+                reason: "controller_disconnected"
+            )
+        ))
+        let off = hub.produceSnapshot(profile: nil, nowUptime: 13.6)
+        XCTAssertNil(off.snapshot.speedKmh)
+        XCTAssertEqual(off.powerEvidences.first?.state, .off)
+    }
 }

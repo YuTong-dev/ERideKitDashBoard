@@ -63,15 +63,83 @@ public final class TelemetryHub: @unchecked Sendable {
     public init() {}
 
     /// Publishes an observation keyed by `(domain, pluginID)` with a monotonic `observedUptime` guard.
+    /// Diagnostics-only observations (carrying only `diagnostics` / `controllerSummary` without any
+    /// telemetry or power-evidence fields) merge into an existing observation without blanking live
+    /// telemetry or artificially extending `observedUptime` freshness.
     public func publish(_ observation: TelemetryObservation) {
         guard observation.observedUptime.isFinite else { return }
         let key = ObservationKey(domain: observation.origin.domain, pluginID: observation.origin.pluginID)
         lock.withLock {
-            if let existing = observations[key], observation.observedUptime < existing.observedUptime {
-                return
+            if var existing = observations[key] {
+                if observation.observedUptime < existing.observedUptime {
+                    return
+                }
+                if Self.isDiagnosticsOnly(observation) {
+                    for (diagKey, diagValue) in observation.diagnostics {
+                        existing.diagnostics[diagKey] = diagValue
+                    }
+                    existing.controllerSummary = Self.mergeControllerSummary(
+                        existing: existing.controllerSummary,
+                        incoming: observation.controllerSummary
+                    )
+                    observations[key] = existing
+                    return
+                }
             }
             observations[key] = observation
         }
+    }
+
+    private static func isDiagnosticsOnly(_ obs: TelemetryObservation) -> Bool {
+        obs.speedKmh == nil
+            && obs.altitudeMeters == nil
+            && obs.headingDegrees == nil
+            && obs.gpsAccuracyMeters == nil
+            && obs.hasGPSFix == nil
+            && obs.latitudeWGS84 == nil
+            && obs.longitudeWGS84 == nil
+            && obs.leanAngleDeg == nil
+            && obs.longitudinalG == nil
+            && obs.lateralG == nil
+            && obs.motorRPM == nil
+            && obs.busVoltageVolts == nil
+            && obs.lineCurrentAmps == nil
+            && obs.phaseCurrentAmps == nil
+            && obs.powerWatts == nil
+            && obs.controllerTempC == nil
+            && obs.motorTempC == nil
+            && obs.controllerFaultFlags == nil
+            && obs.controllerGear == nil
+            && obs.frameRateHz == nil
+            && obs.batteryPercent == nil
+            && obs.batteryVoltageVolts == nil
+            && obs.estimatedRangeKm == nil
+            && obs.tirePressure == nil
+            && obs.vehicleMainPowerOn == nil
+            && obs.vehicleStatusRaw == nil
+            && obs.referenceSpeedKmh == nil
+            && obs.powerEvidence == nil
+            && obs.bmsSummary == nil
+    }
+
+    private static func mergeControllerSummary(
+        existing: ControllerTelemetrySummary?,
+        incoming: ControllerTelemetrySummary?
+    ) -> ControllerTelemetrySummary? {
+        guard let incoming else { return existing }
+        guard var merged = existing else { return incoming }
+        if let v = incoming.protocolLabel { merged.protocolLabel = v }
+        if let v = incoming.controllerModel { merged.controllerModel = v }
+        if let v = incoming.firmwareVersion { merged.firmwareVersion = v }
+        if let v = incoming.brakeActive { merged.brakeActive = v }
+        if let v = incoming.throttleDisplayText { merged.throttleDisplayText = v }
+        if let v = incoming.faultSummary { merged.faultSummary = v }
+        if let v = incoming.rawFrameHex { merged.rawFrameHex = v }
+        if let v = incoming.validFrames { merged.validFrames = v }
+        if let v = incoming.checksumErrors { merged.checksumErrors = v }
+        if let v = incoming.autoSyncedSummary { merged.autoSyncedSummary = v }
+        if incoming.hasFault { merged.hasFault = true }
+        return merged
     }
 
     public func removeObservations(domain: TelemetryDomain, pluginID: String? = nil) {

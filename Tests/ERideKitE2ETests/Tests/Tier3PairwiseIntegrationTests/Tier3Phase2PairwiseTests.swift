@@ -1559,8 +1559,8 @@ final class Tier3Phase2PairwiseTests: XCTestCase {
         client.boundPeripheralID = fdID
         client.configure(profile: profile)
         client.onObservation = { obs in
-            latestObs.set(obs)
             hubBox.value.publish(obs)
+            latestObs.set(obs)
         }
         client.start()
         defer { client.stop() }

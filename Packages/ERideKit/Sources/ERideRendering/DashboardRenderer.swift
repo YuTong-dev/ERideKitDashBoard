@@ -200,7 +200,7 @@ public final class DashboardRenderer: @unchecked Sendable {
 
     /// Extracts a `CGImage` from a rendered 32BGRA `CVPixelBuffer`.
     public func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
@@ -310,7 +310,7 @@ public final class DashboardRenderer: @unchecked Sendable {
             }
             guard let buffer else { return nil }
 
-            CVPixelBufferLockBaseAddress(buffer, [])
+            guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
             defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
             guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
             let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
