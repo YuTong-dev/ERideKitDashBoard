@@ -28,6 +28,7 @@ public struct DashboardFrameGate: Sendable {
 
     private var lastAllowedUptime: TimeInterval = -Double.infinity
     private var lastForcedWakeUptime: TimeInterval = -Double.infinity
+    private var lastEffectiveInterval: TimeInterval = 1.0 / 15.0
     private var lastVisualKey: VisualStateKey?
     private var lastPowerActiveUptime: TimeInterval = -Double.infinity
     private var lastBoostActiveUptime: TimeInterval = -Double.infinity
@@ -41,6 +42,7 @@ public struct DashboardFrameGate: Sendable {
     public mutating func reset() {
         lastAllowedUptime = -Double.infinity
         lastForcedWakeUptime = -Double.infinity
+        lastEffectiveInterval = 1.0 / 15.0
         lastVisualKey = nil
         lastPowerActiveUptime = -Double.infinity
         lastBoostActiveUptime = -Double.infinity
@@ -53,6 +55,30 @@ public struct DashboardFrameGate: Sendable {
     public mutating func wakeImmediately(at now: TimeInterval) {
         guard now.isFinite else { return }
         lastForcedWakeUptime = now
+    }
+
+    /// Computes a beat-jitter-free delay until the next frame deadline relative to `now`,
+    /// bounded cleanly for both active high-FPS streaming and low-power idle wakeup polling.
+    public func nextFrameDelay(
+        at now: TimeInterval,
+        minDelay: TimeInterval = 0.002,
+        maxIdlePollDelay: TimeInterval = 0.050
+    ) -> TimeInterval {
+        guard now.isFinite, lastAllowedUptime.isFinite, lastEffectiveInterval.isFinite, lastEffectiveInterval > 0 else {
+            return minDelay
+        }
+        let targetDeadline = lastAllowedUptime + lastEffectiveInterval
+        let remaining = targetDeadline - now
+        if remaining <= minDelay {
+            return minDelay
+        }
+        // For active frame rates (>= 10 FPS), sleep straight to the exact next frame boundary
+        // so 15/20/24/30/60 FPS schedules have zero 16ms beat jitter. For low idle rates (< 10 FPS),
+        // cap sleep at `maxIdlePollDelay` so sudden telemetry changes still wake promptly.
+        if lastEffectiveInterval <= 0.105 {
+            return min(remaining, lastEffectiveInterval)
+        }
+        return min(remaining, max(minDelay, maxIdlePollDelay))
     }
 
     /// Legacy scalar frame gate preserved for 100% E2E compatibility.
@@ -85,6 +111,7 @@ public struct DashboardFrameGate: Sendable {
         }
 
         let interval = 1.0 / effectiveFPS
+        lastEffectiveInterval = interval
         guard now - lastAllowedUptime >= interval * 0.92 else { return false }
         lastAllowedUptime = now
         return true
@@ -172,6 +199,7 @@ public struct DashboardFrameGate: Sendable {
         }
 
         let interval = 1.0 / effectiveFPS
+        lastEffectiveInterval = interval
         guard now - lastAllowedUptime >= interval * 0.92 else { return false }
         lastAllowedUptime = now
         lastVisualKey = visualKey

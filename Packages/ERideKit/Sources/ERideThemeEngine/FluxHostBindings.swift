@@ -28,38 +28,42 @@ public final class FluxInstanceBox {
     }
 }
 
+/// Compact heap box for large read-only host value structs so `FluxHostObject`
+/// remains <= 24 bytes (preventing Debug `-Onone` stack blowups and copy churn).
+public final class FluxRefBox<T> {
+    public let value: T
+    public init(_ value: T) { self.value = value }
+}
+
 public enum FluxHostObject {
     case canvas(DashCanvas)
     case path(DashPath)
-    case color(DashColor)
-    case point(DashPoint)
-    case rect(DashRect)
-    case screenProfile(CanvasScreenProfile)
-    case scaleMetrics(DashScaleMetrics)
-    case reactiveSignals(DashReactiveSignals)
+    case screenProfile(FluxRefBox<CanvasScreenProfile>)
+    case scaleMetrics(FluxRefBox<DashScaleMetrics>)
+    case reactiveSignals(FluxRefBox<DashReactiveSignals>)
     case reactiveState(ReactiveThemeState)
-    case themePalette(DashThemePalette)
-    case themeContext(DashThemeContext)
-    case slotPlacement(SlotPlacement)
-    case responsiveStage(ResponsiveStage)
+    case themePalette(FluxRefBox<DashThemePalette>)
+    case themeContext(FluxRefBox<DashThemeContext>)
+    case slotPlacement(FluxRefBox<SlotPlacement>)
+    case responsiveStage(FluxRefBox<ResponsiveStage>)
     case powerFXState(CanvasPowerFXState)
-    case powerReading(CanvasPowerReading)
-    case powerValueText(PowerValueText)
-    case colorStop(ColorStop)
-    case resolvedMetricSlot(ResolvedMetricSlot)
-    case sourceIndicator(SourceIndicatorInfo)
-    case batteryPresentation(BatteryPresentation)
-    case telemetry(CanvasTelemetrySnapshot)
-    case navigationHUD(NavigationHUDState)
-    case navigationMapPoint(ProjectedRoutePoint)
-    case tirePressure(TirePressureReading)
-    case vehicleGear(VehicleGearReading)
-    case boostReading(BoostReading)
-    case weatherReading(CanvasWeatherSnapshot)
-    case wallpaperPresentation(WallpaperPresentation)
+    case powerReading(FluxRefBox<CanvasPowerReading>)
+    case powerValueText(FluxRefBox<PowerValueText>)
+    case colorStop(FluxRefBox<ColorStop>)
+    case resolvedMetricSlot(FluxRefBox<ResolvedMetricSlot>)
+    case sourceIndicator(FluxRefBox<SourceIndicatorInfo>)
+    case batteryPresentation(FluxRefBox<BatteryPresentation>)
+    case telemetry(FluxRefBox<CanvasTelemetrySnapshot>)
+    case navigationHUD(FluxRefBox<NavigationHUDState>)
+    case navigationMapPoint(FluxRefBox<ProjectedRoutePoint>)
+    case tirePressure(FluxRefBox<TirePressureReading>)
+    case vehicleGear(FluxRefBox<VehicleGearReading>)
+    case boostReading(FluxRefBox<BoostReading>)
+    case weatherReading(FluxRefBox<CanvasWeatherSnapshot>)
+    case wallpaperPresentation(FluxRefBox<WallpaperPresentation>)
     case boostOverlayFX(BoostOverlayFXState)
-    case boostColorScheme(BoostColorScheme)
-    case boostEffectContext(BoostEffectContext)
+    case boostColorScheme(FluxRefBox<BoostColorScheme>)
+    case boostEffectContext(FluxRefBox<BoostEffectContext>)
 }
 
 public final class FluxHostBox {
@@ -75,6 +79,10 @@ public enum FluxValue {
     case string(String)
     case hostEnum(String, String)
     case userEnum(Int, Int)
+    /// High-frequency geometry & color primitives stored inline (zero heap allocation).
+    case color(DashColor)
+    case point(DashPoint)
+    case rect(DashRect)
     case array(FluxArrayBox)
     case instance(FluxInstanceBox)
     case host(FluxHostBox)
@@ -82,6 +90,121 @@ public enum FluxValue {
     @inline(__always)
     public static func hostObj(_ obj: FluxHostObject) -> FluxValue {
         .host(FluxHostBox(obj))
+    }
+
+    @inline(__always)
+    public static func boxedScreenProfile(_ v: CanvasScreenProfile) -> FluxValue {
+        .hostObj(.screenProfile(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedScaleMetrics(_ v: DashScaleMetrics) -> FluxValue {
+        .hostObj(.scaleMetrics(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedReactiveSignals(_ v: DashReactiveSignals) -> FluxValue {
+        .hostObj(.reactiveSignals(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedThemePalette(_ v: DashThemePalette) -> FluxValue {
+        .hostObj(.themePalette(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedThemeContext(_ v: DashThemeContext) -> FluxValue {
+        .hostObj(.themeContext(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedSlotPlacement(_ v: SlotPlacement) -> FluxValue {
+        .hostObj(.slotPlacement(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedResponsiveStage(_ v: ResponsiveStage) -> FluxValue {
+        .hostObj(.responsiveStage(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedPowerReading(_ v: CanvasPowerReading) -> FluxValue {
+        .hostObj(.powerReading(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedPowerValueText(_ v: PowerValueText) -> FluxValue {
+        .hostObj(.powerValueText(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedColorStop(_ v: ColorStop) -> FluxValue {
+        .hostObj(.colorStop(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedResolvedMetricSlot(_ v: ResolvedMetricSlot) -> FluxValue {
+        .hostObj(.resolvedMetricSlot(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedSourceIndicator(_ v: SourceIndicatorInfo) -> FluxValue {
+        .hostObj(.sourceIndicator(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedBatteryPresentation(_ v: BatteryPresentation) -> FluxValue {
+        .hostObj(.batteryPresentation(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedTelemetry(_ v: CanvasTelemetrySnapshot) -> FluxValue {
+        .hostObj(.telemetry(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedNavigationHUD(_ v: NavigationHUDState) -> FluxValue {
+        .hostObj(.navigationHUD(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedNavigationMapPoint(_ v: ProjectedRoutePoint) -> FluxValue {
+        .hostObj(.navigationMapPoint(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedTirePressure(_ v: TirePressureReading) -> FluxValue {
+        .hostObj(.tirePressure(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedVehicleGear(_ v: VehicleGearReading) -> FluxValue {
+        .hostObj(.vehicleGear(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedBoostReading(_ v: BoostReading) -> FluxValue {
+        .hostObj(.boostReading(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedWeatherReading(_ v: CanvasWeatherSnapshot) -> FluxValue {
+        .hostObj(.weatherReading(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedWallpaperPresentation(_ v: WallpaperPresentation) -> FluxValue {
+        .hostObj(.wallpaperPresentation(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedBoostColorScheme(_ v: BoostColorScheme) -> FluxValue {
+        .hostObj(.boostColorScheme(FluxRefBox(v)))
+    }
+
+    @inline(__always)
+    public static func boxedBoostEffectContext(_ v: BoostEffectContext) -> FluxValue {
+        .hostObj(.boostEffectContext(FluxRefBox(v)))
     }
 
     public var isNull: Bool {
@@ -129,12 +252,16 @@ public enum FluxValue {
         case .string(let s): return s
         case .hostEnum(_, let c): return c
         case .userEnum(_, let c): return "\(c)"
+        case .color: return "<color>"
+        case .point: return "<point>"
+        case .rect: return "<rect>"
         case .array(let box): return "[\(box.elements.count)]"
         case .instance(let box): return "struct#\(box.typeId)"
         case .host: return "<host>"
         }
     }
 
+    @inline(__always)
     public func copyForValueSemantics() -> FluxValue {
         if case .instance(let box) = self, !box.isClass {
             return .instance(box.copyIfStruct())
@@ -153,13 +280,9 @@ public enum FluxValue {
         case (.string(let a), .string(let b)): return a == b
         case (.hostEnum(let ta, let ca), .hostEnum(let tb, let cb)): return ta == tb && ca == cb
         case (.userEnum(let ta, let ca), .userEnum(let tb, let cb)): return ta == tb && ca == cb
-        case (.host(let a), .host(let b)):
-            switch (a.object, b.object) {
-            case (.color(let ca), .color(let cb)): return ca == cb
-            case (.point(let pa), .point(let pb)): return pa == pb
-            case (.rect(let ra), .rect(let rb)): return ra == rb
-            default: return false
-            }
+        case (.color(let ca), .color(let cb)): return ca == cb
+        case (.point(let pa), .point(let pb)): return pa == pb
+        case (.rect(let ra), .rect(let rb)): return ra == rb
         default: return false
         }
     }
@@ -492,7 +615,7 @@ public enum FluxHostSchema {
     ]
 }
 
-// MARK: - Runtime Host Dispatcher
+// MARK: - Runtime Host Dispatcher (Domain-Split for < 2 KB Debug Stack Frames)
 
 public enum FluxHostBindings {
     public static func evalConstant(_ c: FluxHostConstant) -> FluxValue {
@@ -504,361 +627,504 @@ public enum FluxHostBindings {
     }
 
     public static func evalHostFunc(_ fn: FluxHostFunc, args: [FluxValue], line: Int) throws -> FluxValue {
+        try evalHostFunc(fn, stack: args, base: 0, line: line)
+    }
+
+    internal static func evalHostFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
+        case .rgba, .withAlpha, .mixColor, .lightenColor,
+             .dMin, .dMax, .dClamp, .dLerp, .smoothstep, .lerpPoint, .lerpRect,
+             .strLen, .iMin, .iMax, .iClamp,
+             .dAbs, .dSin, .dCos, .dExp, .dRem,
+             .roundInt, .ceilInt, .ceilDouble, .floorInt, .toDouble, .toInt,
+             .listMaxDouble, .truncateLabel, .hashUnit:
+            return try evalColorAndMathFunc(fn, stack: stack, base: base, line: line)
+
+        case .fmt0, .fmt1, .fmt2, .fmtSigned2, .fmtInt2, .fmtDeg3,
+             .formatPowerCompact, .snapshotClockSec, .snapshotClockText,
+             .computeWallpaperDrawRect, .telemetryFormatPower:
+            return try evalFormatAndClockFunc(fn, stack: stack, base: base, line: line)
+
+        case .makeDashColor, .makeDashPoint, .makeDashRect, .makeDashPath, .makeDashScreenProfile,
+             .makeDashThemePalette, .makeSlotPlacement, .makeColorStop, .makePowerFXState, .makeReactiveThemeState,
+             .makeNavigationHUDState, .makeNavigationMapPoint, .makeTirePressureReading, .makeVehicleGearReading:
+            return try evalHostConstructorFunc(fn, stack: stack, base: base, line: line)
+
+        case .adaptivePowerOutputScale, .adaptivePowerRegenScale, .computePowerReading, .splitPowerValue,
+             .powerRegenColor, .powerHeatColor, .powerAccent, .drawPowerArc, .drawPowerBar:
+            return try evalPowerFXFunc(fn, stack: stack, base: base, line: line)
+
+        case .computeScaleMetrics, .dashboardSpeedText, .mPx, .mWx, .mHy, .mSp, .mLine,
+             .isNavigationSessionActive, .evaluateReactiveSignals, .reactiveExpEase, .beginReactiveThemeFrame,
+             .slotX, .slotY, .resolveResponsiveStage:
+            return try evalReactiveLayoutFunc(fn, stack: stack, base: base, line: line)
+
+        case .formatSingleMetric, .resolveMetricSlot, .drawSharedLoadReadoutWidget, .drawCruiseWingWidget,
+             .hasPriorityTirePressure, .drawTirePressureWidget,
+             .resolveBatteryPresentation, .sourceIndicator, .drawSubTopStatusPill, .drawGForceMiniBar,
+             .speedZoneColor, .drawKeepoutDebugOverlay, .drawThemeBackdrop,
+             .drawNavViewportWidget, .drawNavTurnGlyph, .navManeuverActionLabel,
+             .navFormatLargeTurnDist, .navFormatRemainingDist, .navFormatRemainingTime,
+             .weatherAlertBannerAlpha, .drawWeatherAlertBanner, .drawMotoGearBadge:
+            return try evalWidgetsAndNavFunc(fn, stack: stack, base: base, line: line)
+
+        case .makeNitroEffectContext, .isNitroOverlayFXVisible, .defaultNitroEffectIsFullyOpaque,
+             .nitroPrismColor, .resolveNitroColorScheme, .nitroStrobePulseWave,
+             .hasNitroTankWidget, .drawNitroGaugeWidget, .drawDefaultNitroEdgeStrobes, .drawDefaultNitroEffect:
+            return try evalBoostFXFunc(fn, stack: stack, base: base, line: line)
+        }
+    }
+
+    @inline(never)
+    private static func evalColorAndMathFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
         switch fn {
         case .rgba:
-            return .hostObj(.color(rgba(try args[0].asDouble(line: line), try args[1].asDouble(line: line), try args[2].asDouble(line: line), try args[3].asDouble(line: line))))
+            return .color(rgba(
+                try stack[base].asDouble(line: line),
+                try stack[base + 1].asDouble(line: line),
+                try stack[base + 2].asDouble(line: line),
+                try stack[base + 3].asDouble(line: line)
+            ))
         case .withAlpha:
-            return .hostObj(.color(withAlpha(try asColor(args[0], line), try args[1].asDouble(line: line))))
+            return .color(withAlpha(try asColor(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .mixColor:
-            return .hostObj(.color(mixColor(try asColor(args[0], line), try asColor(args[1], line), try args[2].asDouble(line: line))))
+            return .color(mixColor(
+                try asColor(stack[base], line),
+                try asColor(stack[base + 1], line),
+                try stack[base + 2].asDouble(line: line)
+            ))
         case .lightenColor:
-            return .hostObj(.color(lightenColor(try asColor(args[0], line), try args[1].asDouble(line: line))))
+            return .color(lightenColor(try asColor(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .dMin:
-            return .double(dMin(try args[0].asDouble(line: line), try args[1].asDouble(line: line)))
+            return .double(dMin(try stack[base].asDouble(line: line), try stack[base + 1].asDouble(line: line)))
         case .dMax:
-            return .double(dMax(try args[0].asDouble(line: line), try args[1].asDouble(line: line)))
+            return .double(dMax(try stack[base].asDouble(line: line), try stack[base + 1].asDouble(line: line)))
         case .dClamp:
-            return .double(dClamp(try args[0].asDouble(line: line), try args[1].asDouble(line: line), try args[2].asDouble(line: line)))
+            return .double(dClamp(
+                try stack[base].asDouble(line: line),
+                try stack[base + 1].asDouble(line: line),
+                try stack[base + 2].asDouble(line: line)
+            ))
         case .dLerp:
-            return .double(dLerp(try args[0].asDouble(line: line), try args[1].asDouble(line: line), try args[2].asDouble(line: line)))
+            return .double(dLerp(
+                try stack[base].asDouble(line: line),
+                try stack[base + 1].asDouble(line: line),
+                try stack[base + 2].asDouble(line: line)
+            ))
         case .smoothstep:
-            return .double(smoothstep(try args[0].asDouble(line: line)))
+            return .double(smoothstep(try stack[base].asDouble(line: line)))
         case .lerpPoint:
-            return .hostObj(.point(lerpPoint(try asPoint(args[0], line), try asPoint(args[1], line), try args[2].asDouble(line: line))))
+            return .point(lerpPoint(
+                try asPoint(stack[base], line),
+                try asPoint(stack[base + 1], line),
+                try stack[base + 2].asDouble(line: line)
+            ))
         case .lerpRect:
-            return .hostObj(.rect(lerpRect(try asRect(args[0], line), try asRect(args[1], line), try args[2].asDouble(line: line))))
+            return .rect(lerpRect(
+                try asRect(stack[base], line),
+                try asRect(stack[base + 1], line),
+                try stack[base + 2].asDouble(line: line)
+            ))
         case .strLen:
-            return .int(strLen(try args[0].asString(line: line)))
+            return .int(strLen(try stack[base].asString(line: line)))
         case .iMin:
-            return .int(iMin(try args[0].asInt(line: line), try args[1].asInt(line: line)))
+            return .int(iMin(try stack[base].asInt(line: line), try stack[base + 1].asInt(line: line)))
         case .iMax:
-            return .int(iMax(try args[0].asInt(line: line), try args[1].asInt(line: line)))
+            return .int(iMax(try stack[base].asInt(line: line), try stack[base + 1].asInt(line: line)))
         case .iClamp:
-            return .int(iClamp(try args[0].asInt(line: line), try args[1].asInt(line: line), try args[2].asInt(line: line)))
+            return .int(iClamp(
+                try stack[base].asInt(line: line),
+                try stack[base + 1].asInt(line: line),
+                try stack[base + 2].asInt(line: line)
+            ))
         case .dAbs:
-            return .double(dAbs(try args[0].asDouble(line: line)))
+            return .double(dAbs(try stack[base].asDouble(line: line)))
         case .dSin:
-            return .double(dSin(try args[0].asDouble(line: line)))
+            return .double(dSin(try stack[base].asDouble(line: line)))
         case .dCos:
-            return .double(dCos(try args[0].asDouble(line: line)))
+            return .double(dCos(try stack[base].asDouble(line: line)))
         case .dExp:
-            return .double(dExp(try args[0].asDouble(line: line)))
+            return .double(dExp(try stack[base].asDouble(line: line)))
         case .dRem:
-            let denom = try args[1].asDouble(line: line)
+            let denom = try stack[base + 1].asDouble(line: line)
             if denom == 0.0 { return .double(0.0) }
-            return .double(dRem(try args[0].asDouble(line: line), denom))
+            return .double(dRem(try stack[base].asDouble(line: line), denom))
         case .roundInt:
-            return .int(roundInt(try args[0].asDouble(line: line)))
+            return .int(roundInt(try stack[base].asDouble(line: line)))
         case .ceilInt:
-            return .int(ceilInt(try args[0].asDouble(line: line)))
+            return .int(ceilInt(try stack[base].asDouble(line: line)))
         case .ceilDouble:
-            return .double(ceilDouble(try args[0].asDouble(line: line)))
+            return .double(ceilDouble(try stack[base].asDouble(line: line)))
         case .floorInt:
-            return .int(floorInt(try args[0].asDouble(line: line)))
+            return .int(floorInt(try stack[base].asDouble(line: line)))
         case .toDouble:
-            return .double(try args[0].asDouble(line: line))
+            return .double(try stack[base].asDouble(line: line))
         case .toInt:
-            return .int(try args[0].asInt(line: line))
-        case .fmt0:
-            return .string(fmt0(try args[0].asDouble(line: line)))
-        case .fmt1:
-            return .string(fmt1(try args[0].asDouble(line: line)))
-        case .fmt2:
-            return .string(fmt2(try args[0].asDouble(line: line)))
-        case .fmtSigned2:
-            return .string(fmtSigned2(try args[0].asDouble(line: line)))
-        case .fmtInt2:
-            return .string(fmtInt2(try args[0].asInt(line: line)))
-        case .fmtDeg3:
-            return .string(fmtDeg3(try args[0].asDouble(line: line)))
-        case .formatPowerCompact:
-            return .string(formatPowerCompact(try args[0].asOptionalDouble(line: line)))
-        case .snapshotClockSec:
-            return .double(snapshotClockSec(try asTelemetry(args[0], line)))
-        case .snapshotClockText:
-            return .string(snapshotClockText(try asTelemetry(args[0], line)))
+            return .int(try stack[base].asInt(line: line))
         case .listMaxDouble:
-            let vals = try asDoubleArray(args[0], line)
-            return .double(listMaxDouble(vals, try args[1].asDouble(line: line)))
+            let vals = try asDoubleArray(stack[base], line)
+            return .double(listMaxDouble(vals, try stack[base + 1].asDouble(line: line)))
         case .truncateLabel:
-            return .string(truncateLabel(try args[0].asString(line: line), try args[1].asInt(line: line)))
+            return .string(truncateLabel(try stack[base].asString(line: line), try stack[base + 1].asInt(line: line)))
         case .hashUnit:
-            return .double(hashUnit(try args[0].asInt(line: line), try args[1].asInt(line: line)))
+            return .double(hashUnit(try stack[base].asInt(line: line), try stack[base + 1].asInt(line: line)))
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的数学/颜色宿主函数：\(fn.rawValue)")
+        }
+    }
+
+    @inline(never)
+    private static func evalFormatAndClockFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
+        case .fmt0:
+            return .string(fmt0(try stack[base].asDouble(line: line)))
+        case .fmt1:
+            return .string(fmt1(try stack[base].asDouble(line: line)))
+        case .fmt2:
+            return .string(fmt2(try stack[base].asDouble(line: line)))
+        case .fmtSigned2:
+            return .string(fmtSigned2(try stack[base].asDouble(line: line)))
+        case .fmtInt2:
+            return .string(fmtInt2(try stack[base].asInt(line: line)))
+        case .fmtDeg3:
+            return .string(fmtDeg3(try stack[base].asDouble(line: line)))
+        case .formatPowerCompact:
+            return .string(formatPowerCompact(try stack[base].asOptionalDouble(line: line)))
+        case .snapshotClockSec:
+            return .double(snapshotClockSec(try asTelemetry(stack[base], line)))
+        case .snapshotClockText:
+            return .string(snapshotClockText(try asTelemetry(stack[base], line)))
         case .computeWallpaperDrawRect:
-            return .hostObj(.rect(computeWallpaperDrawRect(
-                imageWidth: try args[0].asDouble(line: line),
-                imageHeight: try args[1].asDouble(line: line),
-                target: try asRect(args[2], line),
-                zoom: try args[3].asDouble(line: line),
-                offsetX: try args[4].asDouble(line: line),
-                offsetY: try args[5].asDouble(line: line)
-            )))
+            return .rect(computeWallpaperDrawRect(
+                imageWidth: try stack[base].asDouble(line: line),
+                imageHeight: try stack[base + 1].asDouble(line: line),
+                target: try asRect(stack[base + 2], line),
+                zoom: try stack[base + 3].asDouble(line: line),
+                offsetX: try stack[base + 4].asDouble(line: line),
+                offsetY: try stack[base + 5].asDouble(line: line)
+            ))
+        case .telemetryFormatPower:
+            return .string(CanvasTelemetrySnapshot.formatPower(
+                try stack[base].asOptionalDouble(line: line),
+                compact: try stack[base + 1].asBool(line: line)
+            ))
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的格式化/时钟宿主函数：\(fn.rawValue)")
+        }
+    }
+
+    @inline(never)
+    private static func evalHostConstructorFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
         case .makeDashColor:
-            return .hostObj(.color(DashColor(r: try args[0].asDouble(line: line), g: try args[1].asDouble(line: line), b: try args[2].asDouble(line: line), a: try args[3].asDouble(line: line))))
+            return .color(DashColor(
+                r: try stack[base].asDouble(line: line),
+                g: try stack[base + 1].asDouble(line: line),
+                b: try stack[base + 2].asDouble(line: line),
+                a: try stack[base + 3].asDouble(line: line)
+            ))
         case .makeDashPoint:
-            return .hostObj(.point(DashPoint(x: try args[0].asDouble(line: line), y: try args[1].asDouble(line: line))))
+            return .point(DashPoint(
+                x: try stack[base].asDouble(line: line),
+                y: try stack[base + 1].asDouble(line: line)
+            ))
         case .makeDashRect:
-            return .hostObj(.rect(DashRect(x: try args[0].asDouble(line: line), y: try args[1].asDouble(line: line), width: try args[2].asDouble(line: line), height: try args[3].asDouble(line: line))))
+            return .rect(DashRect(
+                x: try stack[base].asDouble(line: line),
+                y: try stack[base + 1].asDouble(line: line),
+                width: try stack[base + 2].asDouble(line: line),
+                height: try stack[base + 3].asDouble(line: line)
+            ))
         case .makeDashPath:
             return .hostObj(.path(DashPath()))
         case .makeDashScreenProfile:
-            return .hostObj(.screenProfile(.standard5Inch))
+            return .boxedScreenProfile(.standard5Inch)
         case .makeDashThemePalette:
-            return .hostObj(.themePalette(DashThemePalette(
-                isDark: try args[0].asBool(line: line),
-                bgPrimary: try asColor(args[1], line),
-                surfaceFill: try asColor(args[2], line),
-                surfaceStroke: try asColor(args[3], line),
-                trackFill: try asColor(args[4], line),
-                textPrimary: try asColor(args[5], line),
-                textSecondary: try asColor(args[6], line),
-                textMuted: try asColor(args[7], line),
-                accentPrimary: try asColor(args[8], line),
-                accentSecondary: try asColor(args[9], line),
-                accentWarn: try asColor(args[10], line),
-                accentDanger: try asColor(args[11], line),
-                accentRegen: try asColor(args[12], line)
-            )))
+            return .boxedThemePalette(DashThemePalette(
+                isDark: try stack[base].asBool(line: line),
+                bgPrimary: try asColor(stack[base + 1], line),
+                surfaceFill: try asColor(stack[base + 2], line),
+                surfaceStroke: try asColor(stack[base + 3], line),
+                trackFill: try asColor(stack[base + 4], line),
+                textPrimary: try asColor(stack[base + 5], line),
+                textSecondary: try asColor(stack[base + 6], line),
+                textMuted: try asColor(stack[base + 7], line),
+                accentPrimary: try asColor(stack[base + 8], line),
+                accentSecondary: try asColor(stack[base + 9], line),
+                accentWarn: try asColor(stack[base + 10], line),
+                accentDanger: try asColor(stack[base + 11], line),
+                accentRegen: try asColor(stack[base + 12], line)
+            ))
         case .makeSlotPlacement:
-            return .hostObj(.slotPlacement(SlotPlacement(
-                rect: try asRect(args[0], line),
-                alpha: try args[1].asDouble(line: line),
-                scale: try args[2].asDouble(line: line)
-            )))
+            return .boxedSlotPlacement(SlotPlacement(
+                rect: try asRect(stack[base], line),
+                alpha: try stack[base + 1].asDouble(line: line),
+                scale: try stack[base + 2].asDouble(line: line)
+            ))
         case .makeColorStop:
-            return .hostObj(.colorStop(ColorStop(
-                pos: try args[0].asDouble(line: line),
-                r: try args[1].asDouble(line: line),
-                g: try args[2].asDouble(line: line),
-                b: try args[3].asDouble(line: line)
-            )))
+            return .boxedColorStop(ColorStop(
+                pos: try stack[base].asDouble(line: line),
+                r: try stack[base + 1].asDouble(line: line),
+                g: try stack[base + 2].asDouble(line: line),
+                b: try stack[base + 3].asDouble(line: line)
+            ))
         case .makePowerFXState:
             return .hostObj(.powerFXState(CanvasPowerFXState()))
         case .makeReactiveThemeState:
             return .hostObj(.reactiveState(ReactiveThemeState()))
         case .makeNavigationHUDState:
-            return .hostObj(.navigationHUD(NavigationHUDState()))
+            return .boxedNavigationHUD(NavigationHUDState())
         case .makeNavigationMapPoint:
-            return .hostObj(.navigationMapPoint(ProjectedRoutePoint(x: try args[0].asDouble(line: line), y: try args[1].asDouble(line: line))))
+            return .boxedNavigationMapPoint(ProjectedRoutePoint(
+                x: try stack[base].asDouble(line: line),
+                y: try stack[base + 1].asDouble(line: line)
+            ))
         case .makeTirePressureReading:
-            return .hostObj(.tirePressure(TirePressureReading()))
+            return .boxedTirePressure(TirePressureReading())
         case .makeVehicleGearReading:
-            return .hostObj(.vehicleGear(VehicleGearReading()))
+            return .boxedVehicleGear(VehicleGearReading())
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的宿主构造器：\(fn.rawValue)")
+        }
+    }
+
+    @inline(never)
+    private static func evalPowerFXFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
         case .adaptivePowerOutputScale:
-            return .double(adaptivePowerOutputScale(try args[0].asDouble(line: line)))
+            return .double(adaptivePowerOutputScale(try stack[base].asDouble(line: line)))
         case .adaptivePowerRegenScale:
-            return .double(adaptivePowerRegenScale(try args[0].asDouble(line: line)))
+            return .double(adaptivePowerRegenScale(try stack[base].asDouble(line: line)))
         case .computePowerReading:
-            return .hostObj(.powerReading(computePowerReading(state: try asPowerFX(args[0], line), s: try asTelemetry(args[1], line))))
+            return .boxedPowerReading(computePowerReading(
+                state: try asPowerFX(stack[base], line),
+                s: try asTelemetry(stack[base + 1], line)
+            ))
         case .splitPowerValue:
-            return .hostObj(.powerValueText(splitPowerValue(try args[0].asOptionalDouble(line: line))))
+            return .boxedPowerValueText(splitPowerValue(try stack[base].asOptionalDouble(line: line)))
         case .powerRegenColor:
-            return .hostObj(.color(powerRegenColor(dark: try args[0].asBool(line: line), alpha: try args[1].asDouble(line: line))))
+            return .color(powerRegenColor(
+                dark: try stack[base].asBool(line: line),
+                alpha: try stack[base + 1].asDouble(line: line)
+            ))
         case .powerHeatColor:
-            return .hostObj(.color(powerHeatColor(try args[0].asDouble(line: line), dark: try args[1].asBool(line: line), alpha: try args[2].asDouble(line: line))))
+            return .color(powerHeatColor(
+                try stack[base].asDouble(line: line),
+                dark: try stack[base + 1].asBool(line: line),
+                alpha: try stack[base + 2].asDouble(line: line)
+            ))
         case .powerAccent:
-            return .hostObj(.color(powerAccent(try asPowerReading(args[0], line), dark: try args[1].asBool(line: line))))
+            return .color(powerAccent(
+                try asPowerReading(stack[base], line),
+                dark: try stack[base + 1].asBool(line: line)
+            ))
         case .drawPowerArc:
             drawPowerArc(
-                canvas: try asCanvas(args[0], line),
-                cx: try args[1].asDouble(line: line), cy: try args[2].asDouble(line: line),
-                radius: try args[3].asDouble(line: line), lineWidth: try args[4].asDouble(line: line),
-                startDeg: try args[5].asDouble(line: line), regenSweep: try args[6].asDouble(line: line),
-                outputSweep: try args[7].asDouble(line: line), segments: try args[8].asInt(line: line),
-                reading: try asPowerReading(args[9], line), dark: try args[10].asBool(line: line)
+                canvas: try asCanvas(stack[base], line),
+                cx: try stack[base + 1].asDouble(line: line),
+                cy: try stack[base + 2].asDouble(line: line),
+                radius: try stack[base + 3].asDouble(line: line),
+                lineWidth: try stack[base + 4].asDouble(line: line),
+                startDeg: try stack[base + 5].asDouble(line: line),
+                regenSweep: try stack[base + 6].asDouble(line: line),
+                outputSweep: try stack[base + 7].asDouble(line: line),
+                segments: try stack[base + 8].asInt(line: line),
+                reading: try asPowerReading(stack[base + 9], line),
+                dark: try stack[base + 10].asBool(line: line)
             )
             return .null
         case .drawPowerBar:
             drawPowerBar(
-                canvas: try asCanvas(args[0], line), rect: try asRect(args[1], line),
-                segments: try args[2].asInt(line: line), reading: try asPowerReading(args[3], line),
-                dark: try args[4].asBool(line: line), regenShare: try args[5].asDouble(line: line),
-                skew: try args[6].asDouble(line: line)
+                canvas: try asCanvas(stack[base], line),
+                rect: try asRect(stack[base + 1], line),
+                segments: try stack[base + 2].asInt(line: line),
+                reading: try asPowerReading(stack[base + 3], line),
+                dark: try stack[base + 4].asBool(line: line),
+                regenShare: try stack[base + 5].asDouble(line: line),
+                skew: try stack[base + 6].asDouble(line: line)
             )
             return .null
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的功率特效宿主函数：\(fn.rawValue)")
+        }
+    }
+
+    @inline(never)
+    private static func evalReactiveLayoutFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
         case .computeScaleMetrics:
-            return .hostObj(.scaleMetrics(computeScaleMetrics(screen: try asScreen(args[0], line))))
+            return .boxedScaleMetrics(computeScaleMetrics(screen: try asScreen(stack[base], line)))
         case .dashboardSpeedText:
-            return .string(dashboardSpeedText(try asTelemetry(args[0], line)))
+            return .string(dashboardSpeedText(try asTelemetry(stack[base], line)))
         case .mPx:
-            return .double(mPx(try asMetrics(args[0], line), try args[1].asDouble(line: line)))
+            return .double(mPx(try asMetrics(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .mWx:
-            return .double(mWx(try asMetrics(args[0], line), try args[1].asDouble(line: line)))
+            return .double(mWx(try asMetrics(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .mHy:
-            return .double(mHy(try asMetrics(args[0], line), try args[1].asDouble(line: line)))
+            return .double(mHy(try asMetrics(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .mSp:
-            return .double(mSp(try asMetrics(args[0], line), try args[1].asDouble(line: line)))
+            return .double(mSp(try asMetrics(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .mLine:
-            return .double(mLine(try asMetrics(args[0], line), try args[1].asDouble(line: line)))
+            return .double(mLine(try asMetrics(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .isNavigationSessionActive:
-            let nav: NavigationHUDState? = args[0].isNull ? nil : try asNavHUD(args[0], line)
+            let nav: NavigationHUDState? = stack[base].isNull ? nil : try asNavHUD(stack[base], line)
             return .bool(isNavigationSessionActive(nav))
         case .evaluateReactiveSignals:
-            return .hostObj(.reactiveSignals(evaluateReactiveSignals(s: try asTelemetry(args[0], line), bat: try asBattery(args[1], line))))
+            return .boxedReactiveSignals(evaluateReactiveSignals(
+                s: try asTelemetry(stack[base], line),
+                bat: try asBattery(stack[base + 1], line)
+            ))
         case .reactiveExpEase:
-            return .double(reactiveExpEase(try args[0].asDouble(line: line), try args[1].asDouble(line: line), try args[2].asDouble(line: line), try args[3].asDouble(line: line)))
+            return .double(reactiveExpEase(
+                try stack[base].asDouble(line: line),
+                try stack[base + 1].asDouble(line: line),
+                try stack[base + 2].asDouble(line: line),
+                try stack[base + 3].asDouble(line: line)
+            ))
         case .beginReactiveThemeFrame:
-            return .hostObj(.themeContext(beginReactiveThemeFrame(
-                themeKey: try args[0].asString(line: line),
-                canvas: try asCanvas(args[1], line),
-                state: try asReactiveState(args[2], line),
-                powerFX: try asPowerFX(args[3], line),
-                s: try asTelemetry(args[4], line)
-            )))
+            return .boxedThemeContext(beginReactiveThemeFrame(
+                themeKey: try stack[base].asString(line: line),
+                canvas: try asCanvas(stack[base + 1], line),
+                state: try asReactiveState(stack[base + 2], line),
+                powerFX: try asPowerFX(stack[base + 3], line),
+                s: try asTelemetry(stack[base + 4], line)
+            ))
         case .slotX:
-            return .double(slotX(try asSlot(args[0], line), try args[1].asDouble(line: line)))
+            return .double(slotX(try asSlot(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .slotY:
-            return .double(slotY(try asSlot(args[0], line), try args[1].asDouble(line: line)))
+            return .double(slotY(try asSlot(stack[base], line), try stack[base + 1].asDouble(line: line)))
         case .resolveResponsiveStage:
-            return .hostObj(.responsiveStage(resolveResponsiveStage(
-                ctx: try asThemeContext(args[0], line),
-                policy: try asUpperPolicy(args[1], line)
-            )))
+            return .boxedResponsiveStage(resolveResponsiveStage(
+                ctx: try asThemeContext(stack[base], line),
+                policy: try asUpperPolicy(stack[base + 1], line)
+            ))
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的响应式布局宿主函数：\(fn.rawValue)")
+        }
+    }
+
+    @inline(never)
+    private static func evalWidgetsAndNavFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
         case .formatSingleMetric:
-            return .hostObj(.resolvedMetricSlot(formatSingleMetric(
-                kind: try asMetricKind(args[0], line),
-                ctx: try asThemeContext(args[1], line),
-                pal: try asPalette(args[2], line)
-            )))
+            return .boxedResolvedMetricSlot(formatSingleMetric(
+                kind: try asMetricKind(stack[base], line),
+                ctx: try asThemeContext(stack[base + 1], line),
+                pal: try asPalette(stack[base + 2], line)
+            ))
         case .resolveMetricSlot:
-            return .hostObj(.resolvedMetricSlot(resolveMetricSlot(
-                blePrimary: try asMetricKind(args[0], line),
-                gpsFallback: try asMetricKind(args[1], line),
-                ctx: try asThemeContext(args[2], line),
-                pal: try asPalette(args[3], line)
-            )))
+            return .boxedResolvedMetricSlot(resolveMetricSlot(
+                blePrimary: try asMetricKind(stack[base], line),
+                gpsFallback: try asMetricKind(stack[base + 1], line),
+                ctx: try asThemeContext(stack[base + 2], line),
+                pal: try asPalette(stack[base + 3], line)
+            ))
         case .drawSharedLoadReadoutWidget:
             drawSharedLoadReadoutWidget(
-                canvas: try asCanvas(args[0], line), slot: try asSlot(args[1], line),
-                ctx: try asThemeContext(args[2], line), pal: try asPalette(args[3], line),
-                skew: try args[4].asDouble(line: line), showSubtitle: try args[5].asBool(line: line)
+                canvas: try asCanvas(stack[base], line),
+                slot: try asSlot(stack[base + 1], line),
+                ctx: try asThemeContext(stack[base + 2], line),
+                pal: try asPalette(stack[base + 3], line),
+                skew: try stack[base + 4].asDouble(line: line),
+                showSubtitle: try stack[base + 5].asBool(line: line)
             )
             return .null
         case .drawCruiseWingWidget:
             drawCruiseWingWidget(
-                canvas: try asCanvas(args[0], line), slot: try asSlot(args[1], line),
-                ctx: try asThemeContext(args[2], line), pal: try asPalette(args[3], line)
+                canvas: try asCanvas(stack[base], line),
+                slot: try asSlot(stack[base + 1], line),
+                ctx: try asThemeContext(stack[base + 2], line),
+                pal: try asPalette(stack[base + 3], line)
             )
             return .null
         case .hasPriorityTirePressure:
-            return .bool(hasPriorityTirePressure(try asThemeContext(args[0], line)))
+            return .bool(hasPriorityTirePressure(try asThemeContext(stack[base], line)))
         case .drawTirePressureWidget:
             drawTirePressureWidget(
-                canvas: try asCanvas(args[0], line), rect: try asRect(args[1], line),
-                ctx: try asThemeContext(args[2], line), pal: try asPalette(args[3], line),
-                showFrame: try args[4].asBool(line: line)
+                canvas: try asCanvas(stack[base], line),
+                rect: try asRect(stack[base + 1], line),
+                ctx: try asThemeContext(stack[base + 2], line),
+                pal: try asPalette(stack[base + 3], line),
+                showFrame: try stack[base + 4].asBool(line: line)
             )
             return .null
         case .resolveBatteryPresentation:
-            return .hostObj(.batteryPresentation(resolveBatteryPresentation(s: try asTelemetry(args[0], line))))
+            return .boxedBatteryPresentation(resolveBatteryPresentation(s: try asTelemetry(stack[base], line)))
         case .sourceIndicator:
-            return .hostObj(.sourceIndicator(sourceIndicator(s: try asTelemetry(args[0], line), darkStyle: try args[1].asBool(line: line))))
+            return .boxedSourceIndicator(sourceIndicator(
+                s: try asTelemetry(stack[base], line),
+                darkStyle: try stack[base + 1].asBool(line: line)
+            ))
         case .drawSubTopStatusPill:
             drawSubTopStatusPill(
-                canvas: try asCanvas(args[0], line), rect: try asRect(args[1], line),
-                s: try asTelemetry(args[2], line), darkStyle: try args[3].asBool(line: line)
+                canvas: try asCanvas(stack[base], line),
+                rect: try asRect(stack[base + 1], line),
+                s: try asTelemetry(stack[base + 2], line),
+                darkStyle: try stack[base + 3].asBool(line: line)
             )
             return .null
         case .drawGForceMiniBar:
             drawGForceMiniBar(
-                canvas: try asCanvas(args[0], line), centerX: try args[1].asDouble(line: line),
-                y: try args[2].asDouble(line: line), width: try args[3].asDouble(line: line),
-                g: try args[4].asDouble(line: line), dark: try args[5].asBool(line: line)
+                canvas: try asCanvas(stack[base], line),
+                centerX: try stack[base + 1].asDouble(line: line),
+                y: try stack[base + 2].asDouble(line: line),
+                width: try stack[base + 3].asDouble(line: line),
+                g: try stack[base + 4].asDouble(line: line),
+                dark: try stack[base + 5].asBool(line: line)
             )
             return .null
         case .speedZoneColor:
-            return .hostObj(.color(speedZoneColor(try args[0].asDouble(line: line))))
+            return .color(speedZoneColor(try stack[base].asDouble(line: line)))
         case .drawKeepoutDebugOverlay:
-            drawKeepoutDebugOverlay(canvas: try asCanvas(args[0], line))
+            drawKeepoutDebugOverlay(canvas: try asCanvas(stack[base], line))
             return .null
         case .drawThemeBackdrop:
             return .bool(drawThemeBackdrop(
-                canvas: try asCanvas(args[0], line),
-                ctx: try asThemeContext(args[1], line),
-                fallbackOuterColor: try asColor(args[2], line)
+                canvas: try asCanvas(stack[base], line),
+                ctx: try asThemeContext(stack[base + 1], line),
+                fallbackOuterColor: try asColor(stack[base + 2], line)
             ))
         case .drawNavViewportWidget:
             drawNavViewportWidget(
-                canvas: try asCanvas(args[0], line), slot: try asSlot(args[1], line),
-                slideOffsetX: try args[2].asDouble(line: line),
-                ctx: try asThemeContext(args[3], line), pal: try asPalette(args[4], line),
-                frameStyle: try asNavFrameStyle(args[5], line)
+                canvas: try asCanvas(stack[base], line),
+                slot: try asSlot(stack[base + 1], line),
+                slideOffsetX: try stack[base + 2].asDouble(line: line),
+                ctx: try asThemeContext(stack[base + 3], line),
+                pal: try asPalette(stack[base + 4], line),
+                frameStyle: try asNavFrameStyle(stack[base + 5], line)
             )
             return .null
         case .drawNavTurnGlyph:
             drawNavTurnGlyph(
-                canvas: try asCanvas(args[0], line), cx: try args[1].asDouble(line: line),
-                cy: try args[2].asDouble(line: line), scale: try args[3].asDouble(line: line),
-                maneuver: try asManeuver(args[4], line), color: try asColor(args[5], line)
+                canvas: try asCanvas(stack[base], line),
+                cx: try stack[base + 1].asDouble(line: line),
+                cy: try stack[base + 2].asDouble(line: line),
+                scale: try stack[base + 3].asDouble(line: line),
+                maneuver: try asManeuver(stack[base + 4], line),
+                color: try asColor(stack[base + 5], line)
             )
             return .null
         case .navManeuverActionLabel:
-            return .string(navManeuverActionLabel(try asManeuver(args[0], line)))
+            return .string(navManeuverActionLabel(try asManeuver(stack[base], line)))
         case .navFormatLargeTurnDist:
-            return .string(navFormatLargeTurnDist(try args[0].asDouble(line: line)))
+            return .string(navFormatLargeTurnDist(try stack[base].asDouble(line: line)))
         case .navFormatRemainingDist:
-            return .string(navFormatRemainingDist(try args[0].asDouble(line: line)))
+            return .string(navFormatRemainingDist(try stack[base].asDouble(line: line)))
         case .navFormatRemainingTime:
-            return .string(navFormatRemainingTime(try args[0].asDouble(line: line)))
-        case .makeNitroEffectContext:
-            return .hostObj(.boostEffectContext(makeBoostEffectContext(
-                canvas: try asCanvas(args[0], line),
-                boostFX: try asBoostFX(args[1], line),
-                powerFX: try asPowerFX(args[2], line),
-                reactiveFX: try asReactiveState(args[3], line),
-                s: try asTelemetry(args[4], line),
-                isLightTheme: try args[5].asBool(line: line)
-            )))
-        case .isNitroOverlayFXVisible:
-            return .bool(isBoostOverlayFXVisible(try asBoostFX(args[0], line)))
-        case .defaultNitroEffectIsFullyOpaque:
-            return .bool(defaultBoostEffectIsFullyOpaque(try asBoostFX(args[0], line)))
-        case .nitroPrismColor:
-            return .hostObj(.color(boostPrismColor(
-                hueTurn: try args[0].asDouble(line: line),
-                sat: try args[1].asDouble(line: line),
-                bri: try args[2].asDouble(line: line)
-            )))
-        case .resolveNitroColorScheme:
-            return .hostObj(.boostColorScheme(resolveBoostColorScheme(colorId: try args[0].asString(line: line))))
-        case .nitroStrobePulseWave:
-            return .double(boostStrobePulseWave(phase: try args[0].asDouble(line: line)))
-        case .hasNitroTankWidget:
-            return .bool(hasBoostTankWidget(s: try asTelemetry(args[0], line)))
-        case .drawNitroGaugeWidget:
-            drawCompatBoostGaugeWidget(
-                canvas: try asCanvas(args[0], line),
-                rect: try asRect(args[1], line),
-                m: try asMetrics(args[2], line),
-                pal: try asPalette(args[3], line),
-                s: try asTelemetry(args[4], line),
-                showLabel: try args[5].asBool(line: line)
-            )
-            return .null
-        case .drawDefaultNitroEdgeStrobes:
-            drawDefaultBoostEdgeStrobes(canvas: try asCanvas(args[0], line), ctx: try asBoostCtx(args[1], line))
-            return .null
-        case .drawDefaultNitroEffect:
-            drawDefaultBoostEffect(canvas: try asCanvas(args[0], line), ctx: try asBoostCtx(args[1], line))
-            return .null
-        case .telemetryFormatPower:
-            return .string(CanvasTelemetrySnapshot.formatPower(
-                try args[0].asOptionalDouble(line: line),
-                compact: try args[1].asBool(line: line)
-            ))
+            return .string(navFormatRemainingTime(try stack[base].asDouble(line: line)))
         case .weatherAlertBannerAlpha:
-            return .double(weatherAlertBannerAlpha(s: try asTelemetry(args[0], line)))
+            return .double(weatherAlertBannerAlpha(s: try asTelemetry(stack[base], line)))
         case .drawWeatherAlertBanner:
-            drawWeatherAlertBanner(canvas: try asCanvas(args[0], line), s: try asTelemetry(args[1], line))
+            drawWeatherAlertBanner(canvas: try asCanvas(stack[base], line), s: try asTelemetry(stack[base + 1], line))
             return .null
         case .drawMotoGearBadge:
-            let canvas = try asCanvas(args[0], line)
-            let bx = try args[1].asDouble(line: line)
-            let by = try args[2].asDouble(line: line)
-            let bw = try args[3].asDouble(line: line)
-            let bh = try args[4].asDouble(line: line)
-            let compact = try args[5].asBool(line: line)
-            let ctx = try asThemeContext(args[6], line)
+            let canvas = try asCanvas(stack[base], line)
+            let bx = try stack[base + 1].asDouble(line: line)
+            let by = try stack[base + 2].asDouble(line: line)
+            let bw = try stack[base + 3].asDouble(line: line)
+            let bh = try stack[base + 4].asDouble(line: line)
+            let compact = try stack[base + 5].asBool(line: line)
+            let ctx = try asThemeContext(stack[base + 6], line)
             let pal = DashThemePalette(
                 isDark: true,
                 bgPrimary: rgba(0, 0, 0),
@@ -883,6 +1149,57 @@ public enum FluxHostBindings {
                 pal: pal
             )
             return .null
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的组件/导航宿主函数：\(fn.rawValue)")
+        }
+    }
+
+    @inline(never)
+    private static func evalBoostFXFunc(_ fn: FluxHostFunc, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch fn {
+        case .makeNitroEffectContext:
+            return .boxedBoostEffectContext(makeBoostEffectContext(
+                canvas: try asCanvas(stack[base], line),
+                boostFX: try asBoostFX(stack[base + 1], line),
+                powerFX: try asPowerFX(stack[base + 2], line),
+                reactiveFX: try asReactiveState(stack[base + 3], line),
+                s: try asTelemetry(stack[base + 4], line),
+                isLightTheme: try stack[base + 5].asBool(line: line)
+            ))
+        case .isNitroOverlayFXVisible:
+            return .bool(isBoostOverlayFXVisible(try asBoostFX(stack[base], line)))
+        case .defaultNitroEffectIsFullyOpaque:
+            return .bool(defaultBoostEffectIsFullyOpaque(try asBoostFX(stack[base], line)))
+        case .nitroPrismColor:
+            return .color(boostPrismColor(
+                hueTurn: try stack[base].asDouble(line: line),
+                sat: try stack[base + 1].asDouble(line: line),
+                bri: try stack[base + 2].asDouble(line: line)
+            ))
+        case .resolveNitroColorScheme:
+            return .boxedBoostColorScheme(resolveBoostColorScheme(colorId: try stack[base].asString(line: line)))
+        case .nitroStrobePulseWave:
+            return .double(boostStrobePulseWave(phase: try stack[base].asDouble(line: line)))
+        case .hasNitroTankWidget:
+            return .bool(hasBoostTankWidget(s: try asTelemetry(stack[base], line)))
+        case .drawNitroGaugeWidget:
+            drawCompatBoostGaugeWidget(
+                canvas: try asCanvas(stack[base], line),
+                rect: try asRect(stack[base + 1], line),
+                m: try asMetrics(stack[base + 2], line),
+                pal: try asPalette(stack[base + 3], line),
+                s: try asTelemetry(stack[base + 4], line),
+                showLabel: try stack[base + 5].asBool(line: line)
+            )
+            return .null
+        case .drawDefaultNitroEdgeStrobes:
+            drawDefaultBoostEdgeStrobes(canvas: try asCanvas(stack[base], line), ctx: try asBoostCtx(stack[base + 1], line))
+            return .null
+        case .drawDefaultNitroEffect:
+            drawDefaultBoostEffect(canvas: try asCanvas(stack[base], line), ctx: try asBoostCtx(stack[base + 1], line))
+            return .null
+        default:
+            throw FluxVMError.runtimeError(line: line, message: "不支持的增压特效宿主函数：\(fn.rawValue)")
         }
     }
 
@@ -927,371 +1244,338 @@ public enum FluxHostBindings {
         }
     }
 
+    // MARK: - Canvas & Path Method Dispatch (Domain-Split)
+
     public static func evalCanvasMethod(
         canvas: DashCanvas,
         method: FluxCanvasMethod,
         args: [FluxValue],
         line: Int
     ) throws -> FluxValue {
+        try evalCanvasMethod(canvas: canvas, method: method, stack: args, base: 0, line: line)
+    }
+
+    internal static func evalCanvasMethod(
+        canvas: DashCanvas,
+        method: FluxCanvasMethod,
+        stack: [FluxValue],
+        base: Int,
+        line: Int
+    ) throws -> FluxValue {
         switch method {
-        case .save: canvas.save()
-        case .restore: canvas.restore()
-        case .translate: canvas.translate(dx: try args[0].asDouble(line: line), dy: try args[1].asDouble(line: line))
-        case .scale: canvas.scale(sx: try args[0].asDouble(line: line), sy: try args[1].asDouble(line: line))
-        case .clipRect: canvas.clipRect(rect: try asRect(args[0], line))
-        case .clipPath: canvas.clipPath(path: try asPath(args[0], line), evenOdd: try args[1].asBool(line: line))
-        case .clipStrokedPath:
-            canvas.clipStrokedPath(
-                path: try asPath(args[0], line),
-                lineWidth: try args[1].asDouble(line: line),
-                cap: try asLineCap(args[2], line),
-                join: try asLineJoin(args[3], line)
-            )
-        case .clipOutKeepouts: canvas.clipOutKeepouts()
-        case .setShadow: canvas.setShadow(blur: try args[0].asDouble(line: line), color: try asColor(args[1], line))
-        case .clearShadow: canvas.clearShadow()
-        case .setFontDesign: canvas.setFontDesign(design: try asFontDesign(args[0], line))
-        case .fillRect: canvas.fillRect(rect: try asRect(args[0], line), color: try asColor(args[1], line))
-        case .fillPath: canvas.fillPath(path: try asPath(args[0], line), color: try asColor(args[1], line))
-        case .strokePath:
-            let dash: [Double]? = args[5].isNull ? nil : try asDoubleArray(args[5], line)
-            canvas.strokePath(
-                path: try asPath(args[0], line),
-                color: try asColor(args[1], line),
-                lineWidth: try args[2].asDouble(line: line),
-                cap: try asLineCap(args[3], line),
-                join: try asLineJoin(args[4], line),
-                dash: dash
-            )
-        case .fillCircle:
-            canvas.fillCircle(
-                cx: try args[0].asDouble(line: line), cy: try args[1].asDouble(line: line),
-                radius: try args[2].asDouble(line: line), color: try asColor(args[3], line)
-            )
-        case .drawLine:
-            canvas.drawLine(
-                x1: try args[0].asDouble(line: line), y1: try args[1].asDouble(line: line),
-                x2: try args[2].asDouble(line: line), y2: try args[3].asDouble(line: line),
-                color: try asColor(args[4], line), width: try args[5].asDouble(line: line),
-                cap: try asLineCap(args[6], line)
-            )
-        case .drawArc:
-            canvas.drawArc(
-                cx: try args[0].asDouble(line: line), cy: try args[1].asDouble(line: line),
-                radius: try args[2].asDouble(line: line), startDeg: try args[3].asDouble(line: line),
-                endDeg: try args[4].asDouble(line: line), color: try asColor(args[5], line),
-                lineWidth: try args[6].asDouble(line: line), cap: try asLineCap(args[7], line)
-            )
-        case .drawPill:
-            canvas.drawPill(
-                rect: try asRect(args[0], line), fill: try asColor(args[1], line),
-                stroke: try asColor(args[2], line), radius: try args[3].asDouble(line: line)
-            )
-        case .drawSolidCard:
-            canvas.drawSolidCard(
-                rect: try asRect(args[0], line), fill: try asColor(args[1], line),
-                stroke: try asColor(args[2], line), radius: try args[3].asDouble(line: line)
-            )
-        case .drawGlassCard:
-            canvas.drawGlassCard(rect: try asRect(args[0], line))
-        case .fillLinearGradient:
-            let locs: [Double]? = args[6].isNull ? nil : try asDoubleArray(args[6], line)
-            canvas.fillLinearGradient(
-                rect: try asRect(args[0], line),
-                x1: try args[1].asDouble(line: line), y1: try args[2].asDouble(line: line),
-                x2: try args[3].asDouble(line: line), y2: try args[4].asDouble(line: line),
-                colors: try asColorArray(args[5], line), locations: locs
-            )
-        case .drawRadialGlow:
-            canvas.drawRadialGlow(
-                cx: try args[0].asDouble(line: line), cy: try args[1].asDouble(line: line),
-                radius: try args[2].asDouble(line: line), innerColor: try asColor(args[3], line),
-                outerColor: try asColor(args[4], line)
-            )
-        case .drawRadialGradient:
-            canvas.drawRadialGradient(
-                cx: try args[0].asDouble(line: line), cy: try args[1].asDouble(line: line),
-                radius: try args[2].asDouble(line: line),
-                colors: try asColorArray(args[3], line), locations: try asDoubleArray(args[4], line)
-            )
-        case .drawText:
-            let glow: DashColor? = args[8].isNull ? nil : try asColor(args[8], line)
-            let stroke: DashColor? = args[11].isNull ? nil : try asColor(args[11], line)
-            canvas.drawText(
-                text: try args[0].asString(line: line),
-                x: try args[1].asDouble(line: line), y: try args[2].asDouble(line: line),
-                size: try args[3].asDouble(line: line), weight: try asFontWeight(args[4], line),
-                color: try asColor(args[5], line), align: try asTextAlign(args[6], line),
-                monoDigits: try args[7].asBool(line: line), glowColor: glow,
-                skew: try args[9].asDouble(line: line), kern: try args[10].asDouble(line: line),
-                strokeColor: stroke, strokeWidthPercent: try args[12].asDouble(line: line)
-            )
-        case .drawGradientText:
-            canvas.drawGradientText(
-                text: try args[0].asString(line: line),
-                x: try args[1].asDouble(line: line), y: try args[2].asDouble(line: line),
-                size: try args[3].asDouble(line: line), colors: try asColorArray(args[4], line),
-                glowColor: try asColor(args[5], line), skew: try args[6].asDouble(line: line),
-                align: try asTextAlign(args[7], line), kern: try args[8].asDouble(line: line),
-                horizontal: try args[9].asBool(line: line)
-            )
-        case .drawImage:
-            canvas.drawImage(
-                name: try args[0].asString(line: line),
-                cx: try args[1].asDouble(line: line), cy: try args[2].asDouble(line: line),
-                width: try args[3].asDouble(line: line), height: try args[4].asDouble(line: line),
-                anchorX: try args[5].asDouble(line: line), anchorY: try args[6].asDouble(line: line),
-                rotationDeg: try args[7].asDouble(line: line),
-                scaleX: try args[8].asDouble(line: line), scaleY: try args[9].asDouble(line: line),
-                alpha: try args[10].asDouble(line: line), additive: try args[11].asBool(line: line)
-            )
-        case .drawCustomWallpaper:
-            canvas.drawCustomWallpaper(rect: try asRect(args[0], line))
+        case .save, .restore, .translate, .scale,
+             .clipRect, .clipPath, .clipStrokedPath, .clipOutKeepouts,
+             .setShadow, .clearShadow, .setFontDesign:
+            try evalCanvasStateMethod(canvas: canvas, method: method, stack: stack, base: base, line: line)
+        case .fillRect, .fillPath, .strokePath, .fillCircle,
+             .drawLine, .drawArc, .drawPill, .drawSolidCard, .drawGlassCard,
+             .fillLinearGradient, .drawRadialGlow, .drawRadialGradient:
+            try evalCanvasShapeMethod(canvas: canvas, method: method, stack: stack, base: base, line: line)
+        case .drawText, .drawGradientText, .drawImage, .drawCustomWallpaper:
+            try evalCanvasTextAndImageMethod(canvas: canvas, method: method, stack: stack, base: base, line: line)
         }
         return .null
     }
 
-    public static func evalPathMethod(path: DashPath, method: FluxPathMethod, args: [FluxValue], line: Int) throws -> FluxValue {
+    @inline(never)
+    private static func evalCanvasStateMethod(
+        canvas: DashCanvas,
+        method: FluxCanvasMethod,
+        stack: [FluxValue],
+        base: Int,
+        line: Int
+    ) throws {
         switch method {
-        case .moveTo: path.moveTo(try args[0].asDouble(line: line), try args[1].asDouble(line: line))
-        case .lineTo: path.lineTo(try args[0].asDouble(line: line), try args[1].asDouble(line: line))
+        case .save: canvas.save()
+        case .restore: canvas.restore()
+        case .translate:
+            canvas.translate(dx: try stack[base].asDouble(line: line), dy: try stack[base + 1].asDouble(line: line))
+        case .scale:
+            canvas.scale(sx: try stack[base].asDouble(line: line), sy: try stack[base + 1].asDouble(line: line))
+        case .clipRect:
+            canvas.clipRect(rect: try asRect(stack[base], line))
+        case .clipPath:
+            canvas.clipPath(path: try asPath(stack[base], line), evenOdd: try stack[base + 1].asBool(line: line))
+        case .clipStrokedPath:
+            canvas.clipStrokedPath(
+                path: try asPath(stack[base], line),
+                lineWidth: try stack[base + 1].asDouble(line: line),
+                cap: try asLineCap(stack[base + 2], line),
+                join: try asLineJoin(stack[base + 3], line)
+            )
+        case .clipOutKeepouts: canvas.clipOutKeepouts()
+        case .setShadow:
+            canvas.setShadow(blur: try stack[base].asDouble(line: line), color: try asColor(stack[base + 1], line))
+        case .clearShadow: canvas.clearShadow()
+        case .setFontDesign:
+            canvas.setFontDesign(design: try asFontDesign(stack[base], line))
+        default: break
+        }
+    }
+
+    @inline(never)
+    private static func evalCanvasShapeMethod(
+        canvas: DashCanvas,
+        method: FluxCanvasMethod,
+        stack: [FluxValue],
+        base: Int,
+        line: Int
+    ) throws {
+        switch method {
+        case .fillRect:
+            canvas.fillRect(rect: try asRect(stack[base], line), color: try asColor(stack[base + 1], line))
+        case .fillPath:
+            canvas.fillPath(path: try asPath(stack[base], line), color: try asColor(stack[base + 1], line))
+        case .strokePath:
+            let dash: [Double]? = stack[base + 5].isNull ? nil : try asDoubleArray(stack[base + 5], line)
+            canvas.strokePath(
+                path: try asPath(stack[base], line),
+                color: try asColor(stack[base + 1], line),
+                lineWidth: try stack[base + 2].asDouble(line: line),
+                cap: try asLineCap(stack[base + 3], line),
+                join: try asLineJoin(stack[base + 4], line),
+                dash: dash
+            )
+        case .fillCircle:
+            canvas.fillCircle(
+                cx: try stack[base].asDouble(line: line),
+                cy: try stack[base + 1].asDouble(line: line),
+                radius: try stack[base + 2].asDouble(line: line),
+                color: try asColor(stack[base + 3], line)
+            )
+        case .drawLine:
+            canvas.drawLine(
+                x1: try stack[base].asDouble(line: line),
+                y1: try stack[base + 1].asDouble(line: line),
+                x2: try stack[base + 2].asDouble(line: line),
+                y2: try stack[base + 3].asDouble(line: line),
+                color: try asColor(stack[base + 4], line),
+                width: try stack[base + 5].asDouble(line: line),
+                cap: try asLineCap(stack[base + 6], line)
+            )
+        case .drawArc:
+            canvas.drawArc(
+                cx: try stack[base].asDouble(line: line),
+                cy: try stack[base + 1].asDouble(line: line),
+                radius: try stack[base + 2].asDouble(line: line),
+                startDeg: try stack[base + 3].asDouble(line: line),
+                endDeg: try stack[base + 4].asDouble(line: line),
+                color: try asColor(stack[base + 5], line),
+                lineWidth: try stack[base + 6].asDouble(line: line),
+                cap: try asLineCap(stack[base + 7], line)
+            )
+        case .drawPill:
+            canvas.drawPill(
+                rect: try asRect(stack[base], line),
+                fill: try asColor(stack[base + 1], line),
+                stroke: try asColor(stack[base + 2], line),
+                radius: try stack[base + 3].asDouble(line: line)
+            )
+        case .drawSolidCard:
+            canvas.drawSolidCard(
+                rect: try asRect(stack[base], line),
+                fill: try asColor(stack[base + 1], line),
+                stroke: try asColor(stack[base + 2], line),
+                radius: try stack[base + 3].asDouble(line: line)
+            )
+        case .drawGlassCard:
+            canvas.drawGlassCard(rect: try asRect(stack[base], line))
+        case .fillLinearGradient:
+            let locs: [Double]? = stack[base + 6].isNull ? nil : try asDoubleArray(stack[base + 6], line)
+            canvas.fillLinearGradient(
+                rect: try asRect(stack[base], line),
+                x1: try stack[base + 1].asDouble(line: line),
+                y1: try stack[base + 2].asDouble(line: line),
+                x2: try stack[base + 3].asDouble(line: line),
+                y2: try stack[base + 4].asDouble(line: line),
+                colors: try asColorArray(stack[base + 5], line),
+                locations: locs
+            )
+        case .drawRadialGlow:
+            canvas.drawRadialGlow(
+                cx: try stack[base].asDouble(line: line),
+                cy: try stack[base + 1].asDouble(line: line),
+                radius: try stack[base + 2].asDouble(line: line),
+                innerColor: try asColor(stack[base + 3], line),
+                outerColor: try asColor(stack[base + 4], line)
+            )
+        case .drawRadialGradient:
+            canvas.drawRadialGradient(
+                cx: try stack[base].asDouble(line: line),
+                cy: try stack[base + 1].asDouble(line: line),
+                radius: try stack[base + 2].asDouble(line: line),
+                colors: try asColorArray(stack[base + 3], line),
+                locations: try asDoubleArray(stack[base + 4], line)
+            )
+        default: break
+        }
+    }
+
+    @inline(never)
+    private static func evalCanvasTextAndImageMethod(
+        canvas: DashCanvas,
+        method: FluxCanvasMethod,
+        stack: [FluxValue],
+        base: Int,
+        line: Int
+    ) throws {
+        switch method {
+        case .drawText:
+            let glow: DashColor? = stack[base + 8].isNull ? nil : try asColor(stack[base + 8], line)
+            let stroke: DashColor? = stack[base + 11].isNull ? nil : try asColor(stack[base + 11], line)
+            canvas.drawText(
+                text: try stack[base].asString(line: line),
+                x: try stack[base + 1].asDouble(line: line),
+                y: try stack[base + 2].asDouble(line: line),
+                size: try stack[base + 3].asDouble(line: line),
+                weight: try asFontWeight(stack[base + 4], line),
+                color: try asColor(stack[base + 5], line),
+                align: try asTextAlign(stack[base + 6], line),
+                monoDigits: try stack[base + 7].asBool(line: line),
+                glowColor: glow,
+                skew: try stack[base + 9].asDouble(line: line),
+                kern: try stack[base + 10].asDouble(line: line),
+                strokeColor: stroke,
+                strokeWidthPercent: try stack[base + 12].asDouble(line: line)
+            )
+        case .drawGradientText:
+            canvas.drawGradientText(
+                text: try stack[base].asString(line: line),
+                x: try stack[base + 1].asDouble(line: line),
+                y: try stack[base + 2].asDouble(line: line),
+                size: try stack[base + 3].asDouble(line: line),
+                colors: try asColorArray(stack[base + 4], line),
+                glowColor: try asColor(stack[base + 5], line),
+                skew: try stack[base + 6].asDouble(line: line),
+                align: try asTextAlign(stack[base + 7], line),
+                kern: try stack[base + 8].asDouble(line: line),
+                horizontal: try stack[base + 9].asBool(line: line)
+            )
+        case .drawImage:
+            canvas.drawImage(
+                name: try stack[base].asString(line: line),
+                cx: try stack[base + 1].asDouble(line: line),
+                cy: try stack[base + 2].asDouble(line: line),
+                width: try stack[base + 3].asDouble(line: line),
+                height: try stack[base + 4].asDouble(line: line),
+                anchorX: try stack[base + 5].asDouble(line: line),
+                anchorY: try stack[base + 6].asDouble(line: line),
+                rotationDeg: try stack[base + 7].asDouble(line: line),
+                scaleX: try stack[base + 8].asDouble(line: line),
+                scaleY: try stack[base + 9].asDouble(line: line),
+                alpha: try stack[base + 10].asDouble(line: line),
+                additive: try stack[base + 11].asBool(line: line)
+            )
+        case .drawCustomWallpaper:
+            canvas.drawCustomWallpaper(rect: try asRect(stack[base], line))
+        default: break
+        }
+    }
+
+    public static func evalPathMethod(path: DashPath, method: FluxPathMethod, args: [FluxValue], line: Int) throws -> FluxValue {
+        try evalPathMethod(path: path, method: method, stack: args, base: 0, line: line)
+    }
+
+    internal static func evalPathMethod(path: DashPath, method: FluxPathMethod, stack: [FluxValue], base: Int, line: Int) throws -> FluxValue {
+        switch method {
+        case .moveTo:
+            path.moveTo(try stack[base].asDouble(line: line), try stack[base + 1].asDouble(line: line))
+        case .lineTo:
+            path.lineTo(try stack[base].asDouble(line: line), try stack[base + 1].asDouble(line: line))
         case .quadTo:
             path.quadTo(
-                try args[0].asDouble(line: line), try args[1].asDouble(line: line),
-                try args[2].asDouble(line: line), try args[3].asDouble(line: line)
+                try stack[base].asDouble(line: line), try stack[base + 1].asDouble(line: line),
+                try stack[base + 2].asDouble(line: line), try stack[base + 3].asDouble(line: line)
             )
-        case .addRect: path.addRect(try asRect(args[0], line))
-        case .addRoundedRect: path.addRoundedRect(try asRect(args[0], line), try args[1].asDouble(line: line))
-        case .addPath: path.addPath(try asPath(args[0], line))
-        case .close: path.close()
+        case .addRect:
+            path.addRect(try asRect(stack[base], line))
+        case .addRoundedRect:
+            path.addRoundedRect(try asRect(stack[base], line), try stack[base + 1].asDouble(line: line))
+        case .addPath:
+            path.addPath(try asPath(stack[base], line))
+        case .close:
+            path.close()
         }
         return .null
     }
+
+    // MARK: - Inline Geometry/Color Property Accessors
+
+    @inline(__always)
+    public static func getColorProperty(_ c: DashColor, name: String, line: Int) throws -> FluxValue {
+        switch name {
+        case "r": return .double(c.r)
+        case "g": return .double(c.g)
+        case "b": return .double(c.b)
+        case "a": return .double(c.a)
+        default: throw FluxVMError.runtimeError(line: line, message: "DashColor 不包含属性 `.\(name)`")
+        }
+    }
+
+    @inline(__always)
+    public static func getPointProperty(_ p: DashPoint, name: String, line: Int) throws -> FluxValue {
+        switch name {
+        case "x": return .double(p.x)
+        case "y": return .double(p.y)
+        default: throw FluxVMError.runtimeError(line: line, message: "DashPoint 不包含属性 `.\(name)`")
+        }
+    }
+
+    @inline(__always)
+    public static func getRectProperty(_ r: DashRect, name: String, line: Int) throws -> FluxValue {
+        switch name {
+        case "x": return .double(r.x)
+        case "y": return .double(r.y)
+        case "width": return .double(r.width)
+        case "height": return .double(r.height)
+        case "minX": return .double(r.minX)
+        case "minY": return .double(r.minY)
+        case "maxX": return .double(r.maxX)
+        case "maxY": return .double(r.maxY)
+        case "midX": return .double(r.midX)
+        case "midY": return .double(r.midY)
+        default: throw FluxVMError.runtimeError(line: line, message: "DashRect 不包含属性 `.\(name)`")
+        }
+    }
+
+    // MARK: - Host Property Dispatch (Domain-Split)
 
     public static func getHostProperty(_ obj: FluxHostObject, name: String, line: Int) throws -> FluxValue {
         switch obj {
         case .canvas(let c):
             switch name {
-            case "screen": return .hostObj(.screenProfile(c.screen))
+            case "screen": return .boxedScreenProfile(c.screen)
             case "hasCustomWallpaper": return .bool(c.hasCustomWallpaper)
             default: break
             }
-        case .color(let c):
-            switch name {
-            case "r": return .double(c.r)
-            case "g": return .double(c.g)
-            case "b": return .double(c.b)
-            case "a": return .double(c.a)
-            default: break
-            }
-        case .point(let p):
-            switch name {
-            case "x": return .double(p.x)
-            case "y": return .double(p.y)
-            default: break
-            }
-        case .rect(let r):
-            switch name {
-            case "x": return .double(r.x)
-            case "y": return .double(r.y)
-            case "width": return .double(r.width)
-            case "height": return .double(r.height)
-            case "minX": return .double(r.minX)
-            case "minY": return .double(r.minY)
-            case "maxX": return .double(r.maxX)
-            case "maxY": return .double(r.maxY)
-            case "midX": return .double(r.midX)
-            case "midY": return .double(r.midY)
-            default: break
-            }
-        case .screenProfile(let sp):
-            switch name {
-            case "id": return .string(sp.id)
-            case "displayName": return .string(sp.displayName)
-            case "width": return .double(sp.width)
-            case "height": return .double(sp.height)
-            case "physicalInches": return .double(sp.physicalInches)
-            case "topInset": return .double(sp.topInset)
-            case "bottomInset": return .double(sp.bottomInset)
-            case "leftInset": return .double(sp.leftInset)
-            case "rightInset": return .double(sp.rightInset)
-            case "floatingAnchor": return .hostEnum("KeepoutAnchor", sp.floatingAnchor.rawValue)
-            case "floatingKeepout": return sp.floatingKeepout.map { .hostObj(.rect($0)) } ?? .null
-            case "extraKeepouts": return .array(FluxArrayBox(sp.extraKeepouts.map { .hostObj(.rect($0)) }))
-            default: break
-            }
-        case .scaleMetrics(let m):
-            switch name {
-            case "widthScale": return .double(m.widthScale)
-            case "heightScale": return .double(m.heightScale)
-            case "geomScale": return .double(m.geomScale)
-            case "fontScale": return .double(m.fontScale)
-            case "isCompactScreen": return .bool(m.isCompactScreen)
-            case "isWideScreen": return .bool(m.isWideScreen)
-            default: break
-            }
-        case .reactiveSignals(let sig):
-            switch name {
-            case "isNavActive": return .bool(sig.isNavActive)
-            case "isSimpleNav": return .bool(sig.isSimpleNav)
-            case "hasMapBackdrop": return .bool(sig.hasMapBackdrop)
-            case "hasPower": return .bool(sig.hasPower)
-            case "hasBLEMode": return .bool(sig.hasBLEMode)
-            case "hasVehicleBattery": return .bool(sig.hasVehicleBattery)
-            case "hasRange": return .bool(sig.hasRange)
-            case "hasVoltage": return .bool(sig.hasVoltage)
-            case "hasTirePressure": return .bool(sig.hasTirePressure)
-            case "hasVehicleGear": return .bool(sig.hasVehicleGear)
-            case "isNitroActive", "isBoostActive": return .bool(sig.isBoostActive)
-            default: break
-            }
+        case .screenProfile(let box):
+            if let v = getScreenProfileProperty(box.value, name: name) { return v }
+        case .scaleMetrics(let box):
+            if let v = getScaleMetricsProperty(box.value, name: name) { return v }
+        case .reactiveSignals(let box):
+            if let v = getReactiveSignalsProperty(box.value, name: name) { return v }
         case .reactiveState(let fx):
-            switch name {
-            case "activeThemeKey": return .string(fx.activeThemeKey)
-            case "activeScreenId": return .string(fx.activeScreenId)
-            case "lastStamp": return .double(fx.lastStamp)
-            case "dt": return .double(fx.dt)
-            case "didSnap": return .bool(fx.didSnap)
-            case "navMix": return .double(fx.navMix)
-            case "powerMix": return .double(fx.powerMix)
-            case "bleMix": return .double(fx.bleMix)
-            case "batteryMix": return .double(fx.batteryMix)
-            case "tireMix": return .double(fx.tireMix)
-            case "gearMix": return .double(fx.gearMix)
-            case "nitroMix", "boostMix": return .double(fx.boostMix)
-            case "wallpaperRideMix": return .double(fx.wallpaperRideMix)
-            case "wallpaperRideTarget": return .double(fx.wallpaperRideTarget)
-            case "activeGearLabel": return .string(fx.activeGearLabel)
-            case "activeGearRaw": return .int(fx.activeGearRaw)
-            case "previousGearLabel": return .string(fx.previousGearLabel)
-            case "gearShiftDirection": return .int(fx.gearShiftDirection)
-            case "gearShiftElapsedSec": return .double(fx.gearShiftElapsedSec)
-            case "gearShiftProgress": return .double(fx.gearShiftProgress)
-            case "gearShiftPulse": return .double(fx.gearShiftPulse)
-            case "speedFrac": return .double(fx.speedFrac)
-            case "loadOutFrac": return .double(fx.loadOutFrac)
-            case "loadRegenFrac": return .double(fx.loadRegenFrac)
-            case "loadHoldFrac": return .double(fx.loadHoldFrac)
-            case "scaleKW": return .double(fx.scaleKW)
-            case "redlineGlow": return .double(fx.redlineGlow)
-            case "batFrac": return .double(fx.batFrac)
-            case "deltaSpeedFrac": return .double(fx.deltaSpeedFrac)
-            case "headingSmooth": return .double(fx.headingSmooth)
-            case "gPeak": return .double(fx.gPeak)
-            case "gPeakStamp": return .double(fx.gPeakStamp)
-            case "ambientPhase": return .double(fx.ambientPhase)
-            case "warpPhase": return .double(fx.warpPhase)
-            case "starPhase": return .double(fx.starPhase)
-            case "railPulsePhase": return .double(fx.railPulsePhase)
-            case "lastHeading": return .double(fx.lastHeading)
-            case "rollOffset": return .double(fx.rollOffset)
-            case "warpSurge": return .double(fx.warpSurge)
-            case "lastValidPowerWatts": return .double(fx.lastValidPowerWatts)
-            case "lastActiveNav": return .hostObj(.navigationHUD(fx.lastActiveNav))
-            case "lastValidTires": return .hostObj(.tirePressure(fx.lastValidTires))
-            case "lastValidGear": return .hostObj(.vehicleGear(fx.lastValidGear))
-            case "powerDialWattsSmooth": return .double(fx.powerDialWattsSmooth)
-            case "powerDialGSmooth": return .double(fx.powerDialGSmooth)
-            case "powerDialNeedleFrac": return .double(fx.powerDialNeedleFrac)
-            case "powerDialShiftReset": return .bool(fx.powerDialShiftReset)
-            case "powerDialGearHoldSec": return .double(fx.powerDialGearHoldSec)
-            case "powerDialRegenActive": return .bool(fx.powerDialRegenActive)
-            case "virtualPowerGear": return .int(fx.virtualPowerGear)
-            case "rheoActiveTier": return .int(fx.rheoActiveTier)
-            case "rheoPeakHoldSec": return .double(fx.rheoPeakHoldSec)
-            case "rheoW1": return .double(fx.rheoW1)
-            case "rheoW2": return .double(fx.rheoW2)
-            case "rheoW3": return .double(fx.rheoW3)
-            case "rheoSliderPos": return .double(fx.rheoSliderPos)
-            default: break
-            }
-        case .themePalette(let p):
-            switch name {
-            case "isDark": return .bool(p.isDark)
-            case "bgPrimary": return .hostObj(.color(p.bgPrimary))
-            case "surfaceFill": return .hostObj(.color(p.surfaceFill))
-            case "surfaceStroke": return .hostObj(.color(p.surfaceStroke))
-            case "trackFill": return .hostObj(.color(p.trackFill))
-            case "textPrimary": return .hostObj(.color(p.textPrimary))
-            case "textSecondary": return .hostObj(.color(p.textSecondary))
-            case "textMuted": return .hostObj(.color(p.textMuted))
-            case "accentPrimary": return .hostObj(.color(p.accentPrimary))
-            case "accentSecondary": return .hostObj(.color(p.accentSecondary))
-            case "accentWarn": return .hostObj(.color(p.accentWarn))
-            case "accentDanger": return .hostObj(.color(p.accentDanger))
-            case "accentRegen": return .hostObj(.color(p.accentRegen))
-            default: break
-            }
-        case .themeContext(let ctx):
-            switch name {
-            case "screen": return .hostObj(.screenProfile(ctx.screen))
-            case "metrics": return .hostObj(.scaleMetrics(ctx.metrics))
-            case "s": return .hostObj(.telemetry(ctx.s))
-            case "signals": return .hostObj(.reactiveSignals(ctx.signals))
-            case "power": return .hostObj(.powerReading(ctx.power))
-            case "battery": return .hostObj(.batteryPresentation(ctx.battery))
-            case "effectiveNav": return .hostObj(.navigationHUD(ctx.effectiveNav))
-            case "effectiveTires": return .hostObj(.tirePressure(ctx.effectiveTires))
-            case "effectiveGear": return .hostObj(.vehicleGear(ctx.effectiveGear))
-            case "fx": return .hostObj(.reactiveState(ctx.fx))
-            case "now": return .double(ctx.now)
-            default: break
-            }
-        case .slotPlacement(let sp):
-            switch name {
-            case "rect": return .hostObj(.rect(sp.rect))
-            case "alpha": return .double(sp.alpha)
-            case "scale": return .double(sp.scale)
-            case "isVisible": return .bool(sp.isVisible)
-            default: break
-            }
-        case .responsiveStage(let st):
-            switch name {
-            case "workRect": return .hostObj(.rect(st.workRect))
-            case "upperFreeRect": return .hostObj(.rect(st.upperFreeRect))
-            case "navMixEase": return .double(st.navMixEase)
-            case "navDockedLeft": return .bool(st.navDockedLeft)
-            case "navSlideOffsetX": return .double(st.navSlideOffsetX)
-            case "navSlot": return .hostObj(.slotPlacement(st.navSlot))
-            case "upperAltSlot": return .hostObj(.slotPlacement(st.upperAltSlot))
-            case "upperHeroSlot": return .hostObj(.slotPlacement(st.upperHeroSlot))
-            case "midLoadSlot": return .hostObj(.slotPlacement(st.midLoadSlot))
-            case "lowerLeftSlot": return .hostObj(.slotPlacement(st.lowerLeftSlot))
-            case "lowerRightSlot": return .hostObj(.slotPlacement(st.lowerRightSlot))
-            default: break
-            }
+            if let v = getReactiveStateProperty(fx, name: name) { return v }
+        case .themePalette(let box):
+            if let v = getThemePaletteProperty(box.value, name: name) { return v }
+        case .themeContext(let box):
+            if let v = getThemeContextProperty(box.value, name: name) { return v }
+        case .slotPlacement(let box):
+            if let v = getSlotPlacementProperty(box.value, name: name) { return v }
+        case .responsiveStage(let box):
+            if let v = getResponsiveStageProperty(box.value, name: name) { return v }
         case .powerFXState(let p):
+            if let v = getPowerFXStateProperty(p, name: name) { return v }
+        case .powerReading(let box):
+            if let v = getPowerReadingProperty(box.value, name: name) { return v }
+        case .powerValueText(let box):
             switch name {
-            case "holdWatts": return .double(p.holdWatts)
-            case "holdStamp": return .double(p.holdStamp)
-            case "lastStamp": return .double(p.lastStamp)
-            case "lastWatts": return p.lastWatts.map { .double($0) } ?? .null
-            case "lastPeakWatts": return .double(p.lastPeakWatts)
-            case "lastPeakRegenWatts": return .double(p.lastPeakRegenWatts)
-            case "cached": return p.cached.map { .hostObj(.powerReading($0)) } ?? .null
+            case "value": return .string(box.value.value)
+            case "unit": return .string(box.value.unit)
             default: break
             }
-        case .powerReading(let r):
-            switch name {
-            case "watts": return r.watts.map { .double($0) } ?? .null
-            case "outputScale": return .double(r.outputScale)
-            case "regenScale": return .double(r.regenScale)
-            case "outputFrac": return .double(r.outputFrac)
-            case "regenFrac": return .double(r.regenFrac)
-            case "holdFrac": return .double(r.holdFrac)
-            case "level": return .hostEnum("PowerLevel", r.level.rawValue)
-            case "flash": return .double(r.flash)
-            case "isRegen": return .bool(r.isRegen)
-            case "isOutput": return .bool(r.isOutput)
-            default: break
-            }
-        case .powerValueText(let p):
-            switch name {
-            case "value": return .string(p.value)
-            case "unit": return .string(p.unit)
-            default: break
-            }
-        case .colorStop(let c):
+        case .colorStop(let box):
+            let c = box.value
             switch name {
             case "pos": return .double(c.pos)
             case "r": return .double(c.r)
@@ -1299,127 +1583,39 @@ public enum FluxHostBindings {
             case "b": return .double(c.b)
             default: break
             }
-        case .resolvedMetricSlot(let m):
+        case .resolvedMetricSlot(let box):
+            let m = box.value
             switch name {
             case "kind": return .hostEnum("MetricKind", m.kind.rawValue)
             case "label": return .string(m.label)
             case "value": return .string(m.value)
             case "unit": return .string(m.unit)
-            case "color": return .hostObj(.color(m.color))
+            case "color": return .color(m.color)
             case "isPlaceholder": return .bool(m.isPlaceholder)
             default: break
             }
-        case .sourceIndicator(let s):
+        case .sourceIndicator(let box):
+            let s = box.value
             switch name {
-            case "color": return .hostObj(.color(s.color))
+            case "color": return .color(s.color)
             case "label": return .string(s.label)
             default: break
             }
-        case .batteryPresentation(let b):
-            switch name {
-            case "hasData": return .bool(b.hasData)
-            case "percent": return b.percent.map { .int($0) } ?? .null
-            case "voltageVolts": return b.voltageVolts.map { .double($0) } ?? .null
-            case "isEstimated": return .bool(b.isEstimated)
-            case "tag": return .string(b.tag)
-            case "percentText": return .string(b.percentText)
-            case "voltageText": return b.voltageText.map { .string($0) } ?? .null
-            case "compactLabel": return .string(b.compactLabel)
-            default: break
-            }
-        case .telemetry(let s):
-            switch name {
-            case "speedKmh": return .double(s.speedKmh)
-            case "hasSpeedData": return .bool(s.hasSpeedData)
-            case "maxSpeedKmh": return .double(s.maxSpeedKmh)
-            case "avgSpeedKmh": return .double(s.avgSpeedKmh)
-            case "tripDistanceKm": return .double(s.tripDistanceKm)
-            case "tripDurationSec": return .double(s.tripDurationSec)
-            case "altitudeMeters": return .double(s.altitudeMeters)
-            case "headingDegrees": return .double(s.headingDegrees)
-            case "gpsAccuracyMeters": return .double(s.gpsAccuracyMeters)
-            case "hasGPSFix": return .bool(s.hasGPSFix)
-            case "longitudinalG": return .double(s.longitudinalG)
-            case "telemetrySource": return .hostEnum("TelemetrySource", telemetrySourceCaseName(s.telemetrySource))
-            case "vehiclePowerWatts": return s.vehiclePowerWatts.map { .double($0) } ?? .null
-            case "peakPowerWatts": return .double(s.peakPowerWatts)
-            case "peakRegenWatts": return .double(s.peakRegenWatts)
-            case "vehicleBatteryPercent": return s.vehicleBatteryPercent.map { .int($0) } ?? .null
-            case "vehicleBatteryVoltage": return s.vehicleBatteryVoltage.map { .double($0) } ?? .null
-            case "batterySourceKind": return .hostEnum("BatterySourceKind", batterySourceCaseName(s.batterySourceKind))
-            case "batteryNominalVoltage": return s.batteryNominalVoltage.map { .int($0) } ?? .null
-            case "batteryIsEstimated": return .bool(s.batteryIsEstimated)
-            case "vehicleRangeKm": return s.vehicleRangeKm.map { .double($0) } ?? .null
-            case "vehicleMainPowerOn": return s.vehicleMainPowerOn.map { .bool($0) } ?? .null
-            case "bleConnected": return .bool(s.bleConnected)
-            case "batteryLevel": return .double(s.batteryLevel)
-            case "isCharging": return .bool(s.isCharging)
-            case "speedHistory": return .array(FluxArrayBox(s.speedHistory.map { .double($0) }))
-            case "isSimulated": return .bool(s.isSimulated)
-            case "dashboardConnected": return .bool(s.dashboardConnected)
-            case "maxScaleKmh": return .double(s.maxScaleKmh)
-            case "leanAngleDeg": return .double(s.leanAngleDeg)
-            case "maxLeftLeanDeg": return .double(s.maxLeftLeanDeg)
-            case "maxRightLeanDeg": return .double(s.maxRightLeanDeg)
-            case "navigation": return s.navigation.map { .hostObj(.navigationHUD($0)) } ?? .null
-            case "tirePressure": return .hostObj(.tirePressure(s.tirePressure))
-            case "vehicleTripDistanceKm": return s.vehicleTripDistanceKm.map { .double($0) } ?? .null
-            case "vehicleRunningTimeSec": return s.vehicleRunningTimeSec.map { .double($0) } ?? .null
-            case "weather": return .hostObj(.weatherReading(s.weather))
-            case "nitro", "boost": return .hostObj(.boostReading(s.boost))
-            case "vehicleGear": return .hostObj(.vehicleGear(s.vehicleGear))
-            case "wallpaper": return .hostObj(.wallpaperPresentation(s.wallpaper))
-            case "displayedTripDistanceKm": return .double(s.displayedTripDistanceKm)
-            case "usesVehicleTripDistance": return .bool(s.vehicleTripDistanceKm != nil)
-            case "displayedTripDurationSec": return .double(s.displayedTripDurationSec)
-            case "usesVehicleRunningTime": return .bool(s.vehicleRunningTimeSec != nil)
-            case "rideDurationLabel": return .string(s.vehicleRunningTimeSec != nil ? "运行时间" : "骑行时间")
-            case "compassLabel": return .string(s.compassLabel)
-            case "formattedDuration": return .string(s.formattedDuration)
-            default: break
-            }
-        case .navigationHUD(let n):
-            switch name {
-            case "status": return .hostEnum("NavigationStatus", n.status.rawValue)
-            case "travelMode": return .hostEnum("NavigationTravelMode", travelModeCaseName(n.travelMode))
-            case "destinationName": return .string(n.destinationName)
-            case "maneuver": return .hostEnum("NavigationManeuver", maneuverCaseName(n.maneuver))
-            case "nextTurnDistanceMeters", "distanceToManeuverMeters": return .double(n.distanceToManeuverMeters)
-            case "nextRoadName": return .string(n.nextRoadName)
-            case "instructionText", "instruction": return .string(n.instruction)
-            case "remainingDistanceMeters": return .double(n.remainingDistanceMeters)
-            case "remainingDurationSeconds": return .double(n.remainingDurationSeconds)
-            case "routeProgress": return .double(n.routeProgress)
-            case "offRouteMeters": return .double(n.offRouteMeters)
-            case "hasMapBackdrop": return .bool(n.hasMapBackdrop)
-            case "mapBackdropOffsetX": return .double(n.mapBackdropOffsetX)
-            case "mapBackdropOffsetY": return .double(n.mapBackdropOffsetY)
-            case "mapBackdropScale": return .double(n.mapBackdropScale)
-            case "mapBackdropTilePx": return .double(n.mapBackdropTilePx)
-            case "mapBackdropToken": return .int(n.mapBackdropToken)
-            case "mapHeadingDeg": return .double(n.mapHeadingDeg)
-            case "riderHeadingDeg": return .double(n.riderHeadingDeg)
-            case "isNorthUp": return .bool(n.isNorthUp)
-            case "mapScaleMetersPerPx": return .double(n.mapScaleMetersPerPx)
-            case "upcomingPoints": return .array(FluxArrayBox(n.upcomingPoints.map { .hostObj(.navigationMapPoint($0)) }))
-            case "passedPoints": return .array(FluxArrayBox(n.passedPoints.map { .hostObj(.navigationMapPoint($0)) }))
-            case "hasNextTurnPoint": return .bool(n.hasNextTurnPoint)
-            case "nextTurnX": return .double(n.nextTurnX)
-            case "nextTurnY": return .double(n.nextTurnY)
-            case "hasDestPoint": return .bool(n.hasDestPoint)
-            case "destX": return .double(n.destX)
-            case "destY": return .double(n.destY)
-            case "isDemoRoute": return .bool(n.isDemoRoute)
-            case "simpleMode": return .bool(n.simpleMode)
-            default: break
-            }
-        case .navigationMapPoint(let p):
+        case .batteryPresentation(let box):
+            if let v = getBatteryPresentationProperty(box.value, name: name) { return v }
+        case .telemetry(let box):
+            if let v = getTelemetryProperty(box.value, name: name) { return v }
+        case .navigationHUD(let box):
+            if let v = getNavigationHUDProperty(box.value, name: name) { return v }
+        case .navigationMapPoint(let box):
+            let p = box.value
             switch name {
             case "x": return .double(p.x)
             case "y": return .double(p.y)
             default: break
             }
-        case .tirePressure(let tp):
+        case .tirePressure(let box):
+            let tp = box.value
             switch name {
             case "frontPressureBar": return tp.frontPressureBar.map { .double($0) } ?? .null
             case "frontTemperatureC": return tp.frontTemperatureC.map { .double($0) } ?? .null
@@ -1429,7 +1625,8 @@ public enum FluxHostBindings {
             case "hasSamples": return .bool(tp.hasSamples)
             default: break
             }
-        case .vehicleGear(let g):
+        case .vehicleGear(let box):
+            let g = box.value
             switch name {
             case "rawValue": return g.rawValue.map { .int($0) } ?? .null
             case "label": return .string(g.label)
@@ -1438,7 +1635,8 @@ public enum FluxHostBindings {
             case "hasData": return .bool(g.hasData)
             default: break
             }
-        case .boostReading(let n):
+        case .boostReading(let box):
+            let n = box.value
             switch name {
             case "isEnabled": return .bool(n.isEnabled)
             case "hasTank": return .bool(n.hasTank)
@@ -1451,7 +1649,8 @@ public enum FluxHostBindings {
             case "strobeDelaySec": return .double(n.strobeDelaySec)
             default: break
             }
-        case .weatherReading(let w):
+        case .weatherReading(let box):
+            let w = box.value
             switch name {
             case "conditionText": return .string(w.conditionText)
             case "temperatureC": return w.temperatureC.map { .double($0) } ?? .null
@@ -1461,7 +1660,8 @@ public enum FluxHostBindings {
             case "hasData": return .bool(w.hasData)
             default: break
             }
-        case .wallpaperPresentation(let wp):
+        case .wallpaperPresentation(let box):
+            let wp = box.value
             switch name {
             case "hasWallpaper": return .bool(wp.hasWallpaper)
             case "dimStrength": return .double(wp.dimStrength)
@@ -1471,157 +1671,511 @@ public enum FluxHostBindings {
             default: break
             }
         case .boostOverlayFX(let fx):
-            switch name {
-            case "lastStamp": return .double(fx.lastStamp)
-            case "dt": return .double(fx.dt)
-            case "didSnap": return .bool(fx.didSnap)
-            case "activeMix": return .double(fx.activeMix)
-            case "strobeMix": return .double(fx.strobeMix)
-            case "edgeSteadyMix": return .double(fx.edgeSteadyMix)
-            case "shuttleMix": return .double(fx.shuttleMix)
-            case "takeoverMix": return .double(fx.takeoverMix)
-            case "entryElapsed": return .double(fx.entryElapsed)
-            case "effectTime": return .double(fx.effectTime)
-            case "ignitionFlash": return .double(fx.ignitionFlash)
-            case "shuttlePhase": return .double(fx.shuttlePhase)
-            case "strobePhase": return .double(fx.strobePhase)
-            case "smoothedIntensity": return .double(fx.smoothedIntensity)
-            case "wasActive": return .bool(fx.wasActive)
-            case "lastThemeKey": return .string(fx.lastThemeKey)
-            default: break
-            }
-        case .boostColorScheme(let sc):
-            switch name {
-            case "isPrism": return .bool(sc.isPrism)
-            case "voidR": return .double(sc.voidR)
-            case "voidG": return .double(sc.voidG)
-            case "voidB": return .double(sc.voidB)
-            case "nebulaInner": return .hostObj(.color(sc.nebulaInner))
-            case "strobeDeepDark": return .hostObj(.color(sc.strobeDeepDark))
-            case "strobeDeepLight": return .hostObj(.color(sc.strobeDeepLight))
-            case "strobeBloomDark": return .hostObj(.color(sc.strobeBloomDark))
-            case "strobeBloomLight": return .hostObj(.color(sc.strobeBloomLight))
-            case "strobeAuraDark": return .hostObj(.color(sc.strobeAuraDark))
-            case "strobeAuraLight": return .hostObj(.color(sc.strobeAuraLight))
-            case "strobeCoreDark": return .hostObj(.color(sc.strobeCoreDark))
-            case "strobeCoreLight": return .hostObj(.color(sc.strobeCoreLight))
-            case "streakDeepDark": return .hostObj(.color(sc.streakDeepDark))
-            case "streakDeepLight": return .hostObj(.color(sc.streakDeepLight))
-            case "streakSecDark": return .hostObj(.color(sc.streakSecDark))
-            case "streakSecLight": return .hostObj(.color(sc.streakSecLight))
-            case "streakPriDark": return .hostObj(.color(sc.streakPriDark))
-            case "streakPriLight": return .hostObj(.color(sc.streakPriLight))
-            case "streakCoreDark": return .hostObj(.color(sc.streakCoreDark))
-            case "streakCoreLight": return .hostObj(.color(sc.streakCoreLight))
-            case "speedGlow": return .hostObj(.color(sc.speedGlow))
-            case "powerText": return .hostObj(.color(sc.powerText))
-            case "powerGlow": return .hostObj(.color(sc.powerGlow))
-            case "regenText": return .hostObj(.color(sc.regenText))
-            case "regenGlow": return .hostObj(.color(sc.regenGlow))
-            case "gaugeStartDark": return .hostObj(.color(sc.gaugeStartDark))
-            case "gaugeStartLight": return .hostObj(.color(sc.gaugeStartLight))
-            case "gaugeEndDark": return .hostObj(.color(sc.gaugeEndDark))
-            case "gaugeEndLight": return .hostObj(.color(sc.gaugeEndLight))
-            case "gaugeAccumDark": return .hostObj(.color(sc.gaugeAccumDark))
-            case "gaugeAccumLight": return .hostObj(.color(sc.gaugeAccumLight))
-            default: break
-            }
-        case .boostEffectContext(let nc):
-            switch name {
-            case "screen": return .hostObj(.screenProfile(nc.screen))
-            case "metrics": return .hostObj(.scaleMetrics(nc.metrics))
-            case "fx": return .hostObj(.boostOverlayFX(nc.fx))
-            case "powerFX": return .hostObj(.powerFXState(nc.powerFX))
-            case "reactiveFX": return .hostObj(.reactiveState(nc.reactiveFX))
-            case "s": return .hostObj(.telemetry(nc.s))
-            case "isLightTheme": return .bool(nc.isLightTheme)
-            case "scheme": return .hostObj(.boostColorScheme(nc.scheme))
-            case "now": return .double(nc.now)
-            default: break
-            }
+            if let v = getBoostOverlayFXProperty(fx, name: name) { return v }
+        case .boostColorScheme(let box):
+            if let v = getBoostColorSchemeProperty(box.value, name: name) { return v }
+        case .boostEffectContext(let box):
+            if let v = getBoostEffectContextProperty(box.value, name: name) { return v }
         case .path:
             break
         }
         throw FluxVMError.runtimeError(line: line, message: "宿主对象不包含属性 `.\(name)`")
     }
 
+    @inline(never)
+    private static func getScreenProfileProperty(_ sp: CanvasScreenProfile, name: String) -> FluxValue? {
+        switch name {
+        case "id": return .string(sp.id)
+        case "displayName": return .string(sp.displayName)
+        case "width": return .double(sp.width)
+        case "height": return .double(sp.height)
+        case "physicalInches": return .double(sp.physicalInches)
+        case "topInset": return .double(sp.topInset)
+        case "bottomInset": return .double(sp.bottomInset)
+        case "leftInset": return .double(sp.leftInset)
+        case "rightInset": return .double(sp.rightInset)
+        case "floatingAnchor": return .hostEnum("KeepoutAnchor", sp.floatingAnchor.rawValue)
+        case "floatingKeepout": return sp.floatingKeepout.map { .rect($0) } ?? .null
+        case "extraKeepouts": return .array(FluxArrayBox(sp.extraKeepouts.map { .rect($0) }))
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getScaleMetricsProperty(_ m: DashScaleMetrics, name: String) -> FluxValue? {
+        switch name {
+        case "widthScale": return .double(m.widthScale)
+        case "heightScale": return .double(m.heightScale)
+        case "geomScale": return .double(m.geomScale)
+        case "fontScale": return .double(m.fontScale)
+        case "isCompactScreen": return .bool(m.isCompactScreen)
+        case "isWideScreen": return .bool(m.isWideScreen)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getReactiveSignalsProperty(_ sig: DashReactiveSignals, name: String) -> FluxValue? {
+        switch name {
+        case "isNavActive": return .bool(sig.isNavActive)
+        case "isSimpleNav": return .bool(sig.isSimpleNav)
+        case "hasMapBackdrop": return .bool(sig.hasMapBackdrop)
+        case "hasPower": return .bool(sig.hasPower)
+        case "hasBLEMode": return .bool(sig.hasBLEMode)
+        case "hasVehicleBattery": return .bool(sig.hasVehicleBattery)
+        case "hasRange": return .bool(sig.hasRange)
+        case "hasVoltage": return .bool(sig.hasVoltage)
+        case "hasTirePressure": return .bool(sig.hasTirePressure)
+        case "hasVehicleGear": return .bool(sig.hasVehicleGear)
+        case "isNitroActive", "isBoostActive": return .bool(sig.isBoostActive)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getReactiveStateProperty(_ fx: ReactiveThemeState, name: String) -> FluxValue? {
+        switch name {
+        case "activeThemeKey": return .string(fx.activeThemeKey)
+        case "activeScreenId": return .string(fx.activeScreenId)
+        case "lastStamp": return .double(fx.lastStamp)
+        case "dt": return .double(fx.dt)
+        case "didSnap": return .bool(fx.didSnap)
+        case "navMix": return .double(fx.navMix)
+        case "powerMix": return .double(fx.powerMix)
+        case "bleMix": return .double(fx.bleMix)
+        case "batteryMix": return .double(fx.batteryMix)
+        case "tireMix": return .double(fx.tireMix)
+        case "gearMix": return .double(fx.gearMix)
+        case "nitroMix", "boostMix": return .double(fx.boostMix)
+        case "wallpaperRideMix": return .double(fx.wallpaperRideMix)
+        case "wallpaperRideTarget": return .double(fx.wallpaperRideTarget)
+        case "activeGearLabel": return .string(fx.activeGearLabel)
+        case "activeGearRaw": return .int(fx.activeGearRaw)
+        case "previousGearLabel": return .string(fx.previousGearLabel)
+        case "gearShiftDirection": return .int(fx.gearShiftDirection)
+        case "gearShiftElapsedSec": return .double(fx.gearShiftElapsedSec)
+        case "gearShiftProgress": return .double(fx.gearShiftProgress)
+        case "gearShiftPulse": return .double(fx.gearShiftPulse)
+        case "speedFrac": return .double(fx.speedFrac)
+        case "loadOutFrac": return .double(fx.loadOutFrac)
+        case "loadRegenFrac": return .double(fx.loadRegenFrac)
+        case "loadHoldFrac": return .double(fx.loadHoldFrac)
+        case "scaleKW": return .double(fx.scaleKW)
+        case "redlineGlow": return .double(fx.redlineGlow)
+        case "batFrac": return .double(fx.batFrac)
+        case "deltaSpeedFrac": return .double(fx.deltaSpeedFrac)
+        case "headingSmooth": return .double(fx.headingSmooth)
+        case "gPeak": return .double(fx.gPeak)
+        case "gPeakStamp": return .double(fx.gPeakStamp)
+        case "ambientPhase": return .double(fx.ambientPhase)
+        case "warpPhase": return .double(fx.warpPhase)
+        case "starPhase": return .double(fx.starPhase)
+        case "railPulsePhase": return .double(fx.railPulsePhase)
+        case "lastHeading": return .double(fx.lastHeading)
+        case "rollOffset": return .double(fx.rollOffset)
+        case "warpSurge": return .double(fx.warpSurge)
+        case "lastValidPowerWatts": return .double(fx.lastValidPowerWatts)
+        case "lastActiveNav": return .boxedNavigationHUD(fx.lastActiveNav)
+        case "lastValidTires": return .boxedTirePressure(fx.lastValidTires)
+        case "lastValidGear": return .boxedVehicleGear(fx.lastValidGear)
+        case "powerDialWattsSmooth": return .double(fx.powerDialWattsSmooth)
+        case "powerDialGSmooth": return .double(fx.powerDialGSmooth)
+        case "powerDialNeedleFrac": return .double(fx.powerDialNeedleFrac)
+        case "powerDialShiftReset": return .bool(fx.powerDialShiftReset)
+        case "powerDialGearHoldSec": return .double(fx.powerDialGearHoldSec)
+        case "powerDialRegenActive": return .bool(fx.powerDialRegenActive)
+        case "virtualPowerGear": return .int(fx.virtualPowerGear)
+        case "rheoActiveTier": return .int(fx.rheoActiveTier)
+        case "rheoPeakHoldSec": return .double(fx.rheoPeakHoldSec)
+        case "rheoW1": return .double(fx.rheoW1)
+        case "rheoW2": return .double(fx.rheoW2)
+        case "rheoW3": return .double(fx.rheoW3)
+        case "rheoSliderPos": return .double(fx.rheoSliderPos)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getThemePaletteProperty(_ p: DashThemePalette, name: String) -> FluxValue? {
+        switch name {
+        case "isDark": return .bool(p.isDark)
+        case "bgPrimary": return .color(p.bgPrimary)
+        case "surfaceFill": return .color(p.surfaceFill)
+        case "surfaceStroke": return .color(p.surfaceStroke)
+        case "trackFill": return .color(p.trackFill)
+        case "textPrimary": return .color(p.textPrimary)
+        case "textSecondary": return .color(p.textSecondary)
+        case "textMuted": return .color(p.textMuted)
+        case "accentPrimary": return .color(p.accentPrimary)
+        case "accentSecondary": return .color(p.accentSecondary)
+        case "accentWarn": return .color(p.accentWarn)
+        case "accentDanger": return .color(p.accentDanger)
+        case "accentRegen": return .color(p.accentRegen)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getThemeContextProperty(_ ctx: DashThemeContext, name: String) -> FluxValue? {
+        switch name {
+        case "screen": return .boxedScreenProfile(ctx.screen)
+        case "metrics": return .boxedScaleMetrics(ctx.metrics)
+        case "s": return .boxedTelemetry(ctx.s)
+        case "signals": return .boxedReactiveSignals(ctx.signals)
+        case "power": return .boxedPowerReading(ctx.power)
+        case "battery": return .boxedBatteryPresentation(ctx.battery)
+        case "effectiveNav": return .boxedNavigationHUD(ctx.effectiveNav)
+        case "effectiveTires": return .boxedTirePressure(ctx.effectiveTires)
+        case "effectiveGear": return .boxedVehicleGear(ctx.effectiveGear)
+        case "fx": return .hostObj(.reactiveState(ctx.fx))
+        case "now": return .double(ctx.now)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getSlotPlacementProperty(_ sp: SlotPlacement, name: String) -> FluxValue? {
+        switch name {
+        case "rect": return .rect(sp.rect)
+        case "alpha": return .double(sp.alpha)
+        case "scale": return .double(sp.scale)
+        case "isVisible": return .bool(sp.isVisible)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getResponsiveStageProperty(_ st: ResponsiveStage, name: String) -> FluxValue? {
+        switch name {
+        case "workRect": return .rect(st.workRect)
+        case "upperFreeRect": return .rect(st.upperFreeRect)
+        case "navMixEase": return .double(st.navMixEase)
+        case "navDockedLeft": return .bool(st.navDockedLeft)
+        case "navSlideOffsetX": return .double(st.navSlideOffsetX)
+        case "navSlot": return .boxedSlotPlacement(st.navSlot)
+        case "upperAltSlot": return .boxedSlotPlacement(st.upperAltSlot)
+        case "upperHeroSlot": return .boxedSlotPlacement(st.upperHeroSlot)
+        case "midLoadSlot": return .boxedSlotPlacement(st.midLoadSlot)
+        case "lowerLeftSlot": return .boxedSlotPlacement(st.lowerLeftSlot)
+        case "lowerRightSlot": return .boxedSlotPlacement(st.lowerRightSlot)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getPowerFXStateProperty(_ p: CanvasPowerFXState, name: String) -> FluxValue? {
+        switch name {
+        case "holdWatts": return .double(p.holdWatts)
+        case "holdStamp": return .double(p.holdStamp)
+        case "lastStamp": return .double(p.lastStamp)
+        case "lastWatts": return p.lastWatts.map { .double($0) } ?? .null
+        case "lastPeakWatts": return .double(p.lastPeakWatts)
+        case "lastPeakRegenWatts": return .double(p.lastPeakRegenWatts)
+        case "cached": return p.cached.map { .boxedPowerReading($0) } ?? .null
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getPowerReadingProperty(_ r: CanvasPowerReading, name: String) -> FluxValue? {
+        switch name {
+        case "watts": return r.watts.map { .double($0) } ?? .null
+        case "outputScale": return .double(r.outputScale)
+        case "regenScale": return .double(r.regenScale)
+        case "outputFrac": return .double(r.outputFrac)
+        case "regenFrac": return .double(r.regenFrac)
+        case "holdFrac": return .double(r.holdFrac)
+        case "level": return .hostEnum("PowerLevel", r.level.rawValue)
+        case "flash": return .double(r.flash)
+        case "isRegen": return .bool(r.isRegen)
+        case "isOutput": return .bool(r.isOutput)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getBatteryPresentationProperty(_ b: BatteryPresentation, name: String) -> FluxValue? {
+        switch name {
+        case "hasData": return .bool(b.hasData)
+        case "percent": return b.percent.map { .int($0) } ?? .null
+        case "voltageVolts": return b.voltageVolts.map { .double($0) } ?? .null
+        case "isEstimated": return .bool(b.isEstimated)
+        case "tag": return .string(b.tag)
+        case "percentText": return .string(b.percentText)
+        case "voltageText": return b.voltageText.map { .string($0) } ?? .null
+        case "compactLabel": return .string(b.compactLabel)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getTelemetryProperty(_ s: CanvasTelemetrySnapshot, name: String) -> FluxValue? {
+        switch name {
+        case "speedKmh": return .double(s.speedKmh)
+        case "hasSpeedData": return .bool(s.hasSpeedData)
+        case "maxSpeedKmh": return .double(s.maxSpeedKmh)
+        case "avgSpeedKmh": return .double(s.avgSpeedKmh)
+        case "tripDistanceKm": return .double(s.tripDistanceKm)
+        case "tripDurationSec": return .double(s.tripDurationSec)
+        case "altitudeMeters": return .double(s.altitudeMeters)
+        case "headingDegrees": return .double(s.headingDegrees)
+        case "gpsAccuracyMeters": return .double(s.gpsAccuracyMeters)
+        case "hasGPSFix": return .bool(s.hasGPSFix)
+        case "longitudinalG": return .double(s.longitudinalG)
+        case "telemetrySource": return .hostEnum("TelemetrySource", telemetrySourceCaseName(s.telemetrySource))
+        case "vehiclePowerWatts": return s.vehiclePowerWatts.map { .double($0) } ?? .null
+        case "peakPowerWatts": return .double(s.peakPowerWatts)
+        case "peakRegenWatts": return .double(s.peakRegenWatts)
+        case "vehicleBatteryPercent": return s.vehicleBatteryPercent.map { .int($0) } ?? .null
+        case "vehicleBatteryVoltage": return s.vehicleBatteryVoltage.map { .double($0) } ?? .null
+        case "batterySourceKind": return .hostEnum("BatterySourceKind", batterySourceCaseName(s.batterySourceKind))
+        case "batteryNominalVoltage": return s.batteryNominalVoltage.map { .int($0) } ?? .null
+        case "batteryIsEstimated": return .bool(s.batteryIsEstimated)
+        case "vehicleRangeKm": return s.vehicleRangeKm.map { .double($0) } ?? .null
+        case "vehicleMainPowerOn": return s.vehicleMainPowerOn.map { .bool($0) } ?? .null
+        case "bleConnected": return .bool(s.bleConnected)
+        case "batteryLevel": return .double(s.batteryLevel)
+        case "isCharging": return .bool(s.isCharging)
+        case "speedHistory": return .array(FluxArrayBox(s.speedHistory.map { .double($0) }))
+        case "renderUptime": return .double(s.renderUptime)
+        case "isSimulated": return .bool(s.isSimulated)
+        case "dashboardConnected": return .bool(s.dashboardConnected)
+        case "maxScaleKmh": return .double(s.maxScaleKmh)
+        case "leanAngleDeg": return .double(s.leanAngleDeg)
+        case "maxLeftLeanDeg": return .double(s.maxLeftLeanDeg)
+        case "maxRightLeanDeg": return .double(s.maxRightLeanDeg)
+        case "navigation": return s.navigation.map { .boxedNavigationHUD($0) } ?? .null
+        case "tirePressure": return .boxedTirePressure(s.tirePressure)
+        case "vehicleTripDistanceKm": return s.vehicleTripDistanceKm.map { .double($0) } ?? .null
+        case "vehicleRunningTimeSec": return s.vehicleRunningTimeSec.map { .double($0) } ?? .null
+        case "weather": return .boxedWeatherReading(s.weather)
+        case "nitro", "boost": return .boxedBoostReading(s.boost)
+        case "vehicleGear": return .boxedVehicleGear(s.vehicleGear)
+        case "wallpaper": return .boxedWallpaperPresentation(s.wallpaper)
+        case "displayedTripDistanceKm": return .double(s.displayedTripDistanceKm)
+        case "usesVehicleTripDistance": return .bool(s.vehicleTripDistanceKm != nil)
+        case "displayedTripDurationSec": return .double(s.displayedTripDurationSec)
+        case "usesVehicleRunningTime": return .bool(s.vehicleRunningTimeSec != nil)
+        case "rideDurationLabel": return .string(s.vehicleRunningTimeSec != nil ? "运行时间" : "骑行时间")
+        case "compassLabel": return .string(s.compassLabel)
+        case "formattedDuration": return .string(s.formattedDuration)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getNavigationHUDProperty(_ n: NavigationHUDState, name: String) -> FluxValue? {
+        switch name {
+        case "status": return .hostEnum("NavigationStatus", n.status.rawValue)
+        case "travelMode": return .hostEnum("NavigationTravelMode", travelModeCaseName(n.travelMode))
+        case "destinationName": return .string(n.destinationName)
+        case "maneuver": return .hostEnum("NavigationManeuver", maneuverCaseName(n.maneuver))
+        case "nextTurnDistanceMeters", "distanceToManeuverMeters": return .double(n.distanceToManeuverMeters)
+        case "nextRoadName": return .string(n.nextRoadName)
+        case "instructionText", "instruction": return .string(n.instruction)
+        case "remainingDistanceMeters": return .double(n.remainingDistanceMeters)
+        case "remainingDurationSeconds": return .double(n.remainingDurationSeconds)
+        case "routeProgress": return .double(n.routeProgress)
+        case "offRouteMeters": return .double(n.offRouteMeters)
+        case "hasMapBackdrop": return .bool(n.hasMapBackdrop)
+        case "mapBackdropOffsetX": return .double(n.mapBackdropOffsetX)
+        case "mapBackdropOffsetY": return .double(n.mapBackdropOffsetY)
+        case "mapBackdropScale": return .double(n.mapBackdropScale)
+        case "mapBackdropTilePx": return .double(n.mapBackdropTilePx)
+        case "mapBackdropToken": return .int(n.mapBackdropToken)
+        case "mapHeadingDeg": return .double(n.mapHeadingDeg)
+        case "riderHeadingDeg": return .double(n.riderHeadingDeg)
+        case "isNorthUp": return .bool(n.isNorthUp)
+        case "mapScaleMetersPerPx": return .double(n.mapScaleMetersPerPx)
+        case "upcomingPoints": return .array(FluxArrayBox(n.upcomingPoints.map { .boxedNavigationMapPoint($0) }))
+        case "passedPoints": return .array(FluxArrayBox(n.passedPoints.map { .boxedNavigationMapPoint($0) }))
+        case "hasNextTurnPoint": return .bool(n.hasNextTurnPoint)
+        case "nextTurnX": return .double(n.nextTurnX)
+        case "nextTurnY": return .double(n.nextTurnY)
+        case "hasDestPoint": return .bool(n.hasDestPoint)
+        case "destX": return .double(n.destX)
+        case "destY": return .double(n.destY)
+        case "isDemoRoute": return .bool(n.isDemoRoute)
+        case "simpleMode": return .bool(n.simpleMode)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getBoostOverlayFXProperty(_ fx: BoostOverlayFXState, name: String) -> FluxValue? {
+        switch name {
+        case "lastStamp": return .double(fx.lastStamp)
+        case "dt": return .double(fx.dt)
+        case "didSnap": return .bool(fx.didSnap)
+        case "activeMix": return .double(fx.activeMix)
+        case "strobeMix": return .double(fx.strobeMix)
+        case "edgeSteadyMix": return .double(fx.edgeSteadyMix)
+        case "shuttleMix": return .double(fx.shuttleMix)
+        case "takeoverMix": return .double(fx.takeoverMix)
+        case "entryElapsed": return .double(fx.entryElapsed)
+        case "effectTime": return .double(fx.effectTime)
+        case "ignitionFlash": return .double(fx.ignitionFlash)
+        case "shuttlePhase": return .double(fx.shuttlePhase)
+        case "strobePhase": return .double(fx.strobePhase)
+        case "smoothedIntensity": return .double(fx.smoothedIntensity)
+        case "wasActive": return .bool(fx.wasActive)
+        case "lastThemeKey": return .string(fx.lastThemeKey)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getBoostColorSchemeProperty(_ sc: BoostColorScheme, name: String) -> FluxValue? {
+        switch name {
+        case "isPrism": return .bool(sc.isPrism)
+        case "voidR": return .double(sc.voidR)
+        case "voidG": return .double(sc.voidG)
+        case "voidB": return .double(sc.voidB)
+        case "nebulaInner": return .color(sc.nebulaInner)
+        case "strobeDeepDark": return .color(sc.strobeDeepDark)
+        case "strobeDeepLight": return .color(sc.strobeDeepLight)
+        case "strobeBloomDark": return .color(sc.strobeBloomDark)
+        case "strobeBloomLight": return .color(sc.strobeBloomLight)
+        case "strobeAuraDark": return .color(sc.strobeAuraDark)
+        case "strobeAuraLight": return .color(sc.strobeAuraLight)
+        case "strobeCoreDark": return .color(sc.strobeCoreDark)
+        case "strobeCoreLight": return .color(sc.strobeCoreLight)
+        case "streakDeepDark": return .color(sc.streakDeepDark)
+        case "streakDeepLight": return .color(sc.streakDeepLight)
+        case "streakSecDark": return .color(sc.streakSecDark)
+        case "streakSecLight": return .color(sc.streakSecLight)
+        case "streakPriDark": return .color(sc.streakPriDark)
+        case "streakPriLight": return .color(sc.streakPriLight)
+        case "streakCoreDark": return .color(sc.streakCoreDark)
+        case "streakCoreLight": return .color(sc.streakCoreLight)
+        case "speedGlow": return .color(sc.speedGlow)
+        case "powerText": return .color(sc.powerText)
+        case "powerGlow": return .color(sc.powerGlow)
+        case "regenText": return .color(sc.regenText)
+        case "regenGlow": return .color(sc.regenGlow)
+        case "gaugeStartDark": return .color(sc.gaugeStartDark)
+        case "gaugeStartLight": return .color(sc.gaugeStartLight)
+        case "gaugeEndDark": return .color(sc.gaugeEndDark)
+        case "gaugeEndLight": return .color(sc.gaugeEndLight)
+        case "gaugeAccumDark": return .color(sc.gaugeAccumDark)
+        case "gaugeAccumLight": return .color(sc.gaugeAccumLight)
+        default: return nil
+        }
+    }
+
+    @inline(never)
+    private static func getBoostEffectContextProperty(_ nc: BoostEffectContext, name: String) -> FluxValue? {
+        switch name {
+        case "screen": return .boxedScreenProfile(nc.screen)
+        case "metrics": return .boxedScaleMetrics(nc.metrics)
+        case "fx": return .hostObj(.boostOverlayFX(nc.fx))
+        case "powerFX": return .hostObj(.powerFXState(nc.powerFX))
+        case "reactiveFX": return .hostObj(.reactiveState(nc.reactiveFX))
+        case "s": return .boxedTelemetry(nc.s)
+        case "isLightTheme": return .bool(nc.isLightTheme)
+        case "scheme": return .boxedBoostColorScheme(nc.scheme)
+        case "now": return .double(nc.now)
+        default: return nil
+        }
+    }
+
+    // MARK: - Host Property Mutation (Domain-Split)
+
     public static func setHostProperty(_ obj: FluxHostObject, name: String, value: FluxValue, line: Int) throws {
         switch obj {
         case .reactiveState(let fx):
-            switch name {
-            case "navMix": fx.navMix = try value.asDouble(line: line); return
-            case "powerMix": fx.powerMix = try value.asDouble(line: line); return
-            case "bleMix": fx.bleMix = try value.asDouble(line: line); return
-            case "batteryMix": fx.batteryMix = try value.asDouble(line: line); return
-            case "tireMix": fx.tireMix = try value.asDouble(line: line); return
-            case "gearMix": fx.gearMix = try value.asDouble(line: line); return
-            case "nitroMix", "boostMix": fx.boostMix = try value.asDouble(line: line); return
-            case "wallpaperRideMix": fx.wallpaperRideMix = try value.asDouble(line: line); return
-            case "wallpaperRideTarget": fx.wallpaperRideTarget = try value.asDouble(line: line); return
-            case "gearShiftDirection": fx.gearShiftDirection = try value.asInt(line: line); return
-            case "gearShiftElapsedSec": fx.gearShiftElapsedSec = try value.asDouble(line: line); return
-            case "gearShiftProgress": fx.gearShiftProgress = try value.asDouble(line: line); return
-            case "gearShiftPulse": fx.gearShiftPulse = try value.asDouble(line: line); return
-            case "speedFrac": fx.speedFrac = try value.asDouble(line: line); return
-            case "loadOutFrac": fx.loadOutFrac = try value.asDouble(line: line); return
-            case "loadRegenFrac": fx.loadRegenFrac = try value.asDouble(line: line); return
-            case "loadHoldFrac": fx.loadHoldFrac = try value.asDouble(line: line); return
-            case "scaleKW": fx.scaleKW = try value.asDouble(line: line); return
-            case "redlineGlow": fx.redlineGlow = try value.asDouble(line: line); return
-            case "batFrac": fx.batFrac = try value.asDouble(line: line); return
-            case "deltaSpeedFrac": fx.deltaSpeedFrac = try value.asDouble(line: line); return
-            case "headingSmooth": fx.headingSmooth = try value.asDouble(line: line); return
-            case "gPeak": fx.gPeak = try value.asDouble(line: line); return
-            case "gPeakStamp": fx.gPeakStamp = try value.asDouble(line: line); return
-            case "ambientPhase": fx.ambientPhase = try value.asDouble(line: line); return
-            case "warpPhase": fx.warpPhase = try value.asDouble(line: line); return
-            case "starPhase": fx.starPhase = try value.asDouble(line: line); return
-            case "railPulsePhase": fx.railPulsePhase = try value.asDouble(line: line); return
-            case "lastHeading": fx.lastHeading = try value.asDouble(line: line); return
-            case "rollOffset": fx.rollOffset = try value.asDouble(line: line); return
-            case "warpSurge": fx.warpSurge = try value.asDouble(line: line); return
-            case "lastValidPowerWatts": fx.lastValidPowerWatts = try value.asDouble(line: line); return
-            case "powerDialWattsSmooth": fx.powerDialWattsSmooth = try value.asDouble(line: line); return
-            case "powerDialGSmooth": fx.powerDialGSmooth = try value.asDouble(line: line); return
-            case "powerDialNeedleFrac": fx.powerDialNeedleFrac = try value.asDouble(line: line); return
-            case "powerDialShiftReset": fx.powerDialShiftReset = try value.asBool(line: line); return
-            case "powerDialGearHoldSec": fx.powerDialGearHoldSec = try value.asDouble(line: line); return
-            case "powerDialRegenActive": fx.powerDialRegenActive = try value.asBool(line: line); return
-            case "virtualPowerGear": fx.virtualPowerGear = try value.asInt(line: line); return
-            case "rheoActiveTier": fx.rheoActiveTier = try value.asInt(line: line); return
-            case "rheoPeakHoldSec": fx.rheoPeakHoldSec = try value.asDouble(line: line); return
-            case "rheoW1": fx.rheoW1 = try value.asDouble(line: line); return
-            case "rheoW2": fx.rheoW2 = try value.asDouble(line: line); return
-            case "rheoW3": fx.rheoW3 = try value.asDouble(line: line); return
-            case "rheoSliderPos": fx.rheoSliderPos = try value.asDouble(line: line); return
-            default: break
-            }
+            if try setReactiveStateProperty(fx, name: name, value: value, line: line) { return }
         case .boostOverlayFX(let fx):
-            switch name {
-            case "strobeMix": fx.strobeMix = try value.asDouble(line: line); return
-            case "edgeSteadyMix": fx.edgeSteadyMix = try value.asDouble(line: line); return
-            case "shuttleMix": fx.shuttleMix = try value.asDouble(line: line); return
-            case "takeoverMix": fx.takeoverMix = try value.asDouble(line: line); return
-            case "entryElapsed": fx.entryElapsed = try value.asDouble(line: line); return
-            case "effectTime": fx.effectTime = try value.asDouble(line: line); return
-            case "ignitionFlash": fx.ignitionFlash = try value.asDouble(line: line); return
-            case "shuttlePhase": fx.shuttlePhase = try value.asDouble(line: line); return
-            case "strobePhase": fx.strobePhase = try value.asDouble(line: line); return
-            case "smoothedIntensity": fx.smoothedIntensity = try value.asDouble(line: line); return
-            default: break
-            }
+            if try setBoostOverlayProperty(fx, name: name, value: value, line: line) { return }
         case .powerFXState(let p):
-            switch name {
-            case "holdWatts": p.holdWatts = try value.asDouble(line: line); return
-            case "holdStamp": p.holdStamp = try value.asDouble(line: line); return
-            case "lastPeakWatts": p.lastPeakWatts = try value.asDouble(line: line); return
-            case "lastPeakRegenWatts": p.lastPeakRegenWatts = try value.asDouble(line: line); return
-            default: break
-            }
+            if try setPowerFXProperty(p, name: name, value: value, line: line) { return }
         default:
             break
         }
         throw FluxVMError.runtimeError(line: line, message: "不支持修改宿主属性 `.\(name)`")
+    }
+
+    @inline(never)
+    private static func setReactiveStateProperty(_ fx: ReactiveThemeState, name: String, value: FluxValue, line: Int) throws -> Bool {
+        switch name {
+        case "navMix": fx.navMix = try value.asDouble(line: line)
+        case "powerMix": fx.powerMix = try value.asDouble(line: line)
+        case "bleMix": fx.bleMix = try value.asDouble(line: line)
+        case "batteryMix": fx.batteryMix = try value.asDouble(line: line)
+        case "tireMix": fx.tireMix = try value.asDouble(line: line)
+        case "gearMix": fx.gearMix = try value.asDouble(line: line)
+        case "nitroMix", "boostMix": fx.boostMix = try value.asDouble(line: line)
+        case "wallpaperRideMix": fx.wallpaperRideMix = try value.asDouble(line: line)
+        case "wallpaperRideTarget": fx.wallpaperRideTarget = try value.asDouble(line: line)
+        case "gearShiftDirection": fx.gearShiftDirection = try value.asInt(line: line)
+        case "gearShiftElapsedSec": fx.gearShiftElapsedSec = try value.asDouble(line: line)
+        case "gearShiftProgress": fx.gearShiftProgress = try value.asDouble(line: line)
+        case "gearShiftPulse": fx.gearShiftPulse = try value.asDouble(line: line)
+        case "speedFrac": fx.speedFrac = try value.asDouble(line: line)
+        case "loadOutFrac": fx.loadOutFrac = try value.asDouble(line: line)
+        case "loadRegenFrac": fx.loadRegenFrac = try value.asDouble(line: line)
+        case "loadHoldFrac": fx.loadHoldFrac = try value.asDouble(line: line)
+        case "scaleKW": fx.scaleKW = try value.asDouble(line: line)
+        case "redlineGlow": fx.redlineGlow = try value.asDouble(line: line)
+        case "batFrac": fx.batFrac = try value.asDouble(line: line)
+        case "deltaSpeedFrac": fx.deltaSpeedFrac = try value.asDouble(line: line)
+        case "headingSmooth": fx.headingSmooth = try value.asDouble(line: line)
+        case "gPeak": fx.gPeak = try value.asDouble(line: line)
+        case "gPeakStamp": fx.gPeakStamp = try value.asDouble(line: line)
+        case "ambientPhase": fx.ambientPhase = try value.asDouble(line: line)
+        case "warpPhase": fx.warpPhase = try value.asDouble(line: line)
+        case "starPhase": fx.starPhase = try value.asDouble(line: line)
+        case "railPulsePhase": fx.railPulsePhase = try value.asDouble(line: line)
+        case "lastHeading": fx.lastHeading = try value.asDouble(line: line)
+        case "rollOffset": fx.rollOffset = try value.asDouble(line: line)
+        case "warpSurge": fx.warpSurge = try value.asDouble(line: line)
+        case "lastValidPowerWatts": fx.lastValidPowerWatts = try value.asDouble(line: line)
+        case "powerDialWattsSmooth": fx.powerDialWattsSmooth = try value.asDouble(line: line)
+        case "powerDialGSmooth": fx.powerDialGSmooth = try value.asDouble(line: line)
+        case "powerDialNeedleFrac": fx.powerDialNeedleFrac = try value.asDouble(line: line)
+        case "powerDialShiftReset": fx.powerDialShiftReset = try value.asBool(line: line)
+        case "powerDialGearHoldSec": fx.powerDialGearHoldSec = try value.asDouble(line: line)
+        case "powerDialRegenActive": fx.powerDialRegenActive = try value.asBool(line: line)
+        case "virtualPowerGear": fx.virtualPowerGear = try value.asInt(line: line)
+        case "rheoActiveTier": fx.rheoActiveTier = try value.asInt(line: line)
+        case "rheoPeakHoldSec": fx.rheoPeakHoldSec = try value.asDouble(line: line)
+        case "rheoW1": fx.rheoW1 = try value.asDouble(line: line)
+        case "rheoW2": fx.rheoW2 = try value.asDouble(line: line)
+        case "rheoW3": fx.rheoW3 = try value.asDouble(line: line)
+        case "rheoSliderPos": fx.rheoSliderPos = try value.asDouble(line: line)
+        default: return false
+        }
+        return true
+    }
+
+    @inline(never)
+    private static func setBoostOverlayProperty(_ fx: BoostOverlayFXState, name: String, value: FluxValue, line: Int) throws -> Bool {
+        switch name {
+        case "strobeMix": fx.strobeMix = try value.asDouble(line: line)
+        case "edgeSteadyMix": fx.edgeSteadyMix = try value.asDouble(line: line)
+        case "shuttleMix": fx.shuttleMix = try value.asDouble(line: line)
+        case "takeoverMix": fx.takeoverMix = try value.asDouble(line: line)
+        case "entryElapsed": fx.entryElapsed = try value.asDouble(line: line)
+        case "effectTime": fx.effectTime = try value.asDouble(line: line)
+        case "ignitionFlash": fx.ignitionFlash = try value.asDouble(line: line)
+        case "shuttlePhase": fx.shuttlePhase = try value.asDouble(line: line)
+        case "strobePhase": fx.strobePhase = try value.asDouble(line: line)
+        case "smoothedIntensity": fx.smoothedIntensity = try value.asDouble(line: line)
+        default: return false
+        }
+        return true
+    }
+
+    @inline(never)
+    private static func setPowerFXProperty(_ p: CanvasPowerFXState, name: String, value: FluxValue, line: Int) throws -> Bool {
+        switch name {
+        case "holdWatts": p.holdWatts = try value.asDouble(line: line)
+        case "holdStamp": p.holdStamp = try value.asDouble(line: line)
+        case "lastPeakWatts": p.lastPeakWatts = try value.asDouble(line: line)
+        case "lastPeakRegenWatts": p.lastPeakRegenWatts = try value.asDouble(line: line)
+        default: return false
+        }
+        return true
     }
 
     // MARK: - Typed Unwrappers
@@ -1635,23 +2189,23 @@ public enum FluxHostBindings {
         throw FluxVMError.runtimeError(line: line, message: "期望 DashPath 参数")
     }
     private static func asColor(_ v: FluxValue, _ line: Int) throws -> DashColor {
-        if case .host(let hb) = v, case .color(let c) = hb.object { return c }
+        if case .color(let c) = v { return c }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashColor 参数")
     }
     private static func asPoint(_ v: FluxValue, _ line: Int) throws -> DashPoint {
-        if case .host(let hb) = v, case .point(let p) = hb.object { return p }
+        if case .point(let p) = v { return p }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashPoint 参数")
     }
     private static func asRect(_ v: FluxValue, _ line: Int) throws -> DashRect {
-        if case .host(let hb) = v, case .rect(let r) = hb.object { return r }
+        if case .rect(let r) = v { return r }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashRect 参数")
     }
     private static func asScreen(_ v: FluxValue, _ line: Int) throws -> CanvasScreenProfile {
-        if case .host(let hb) = v, case .screenProfile(let s) = hb.object { return s }
+        if case .host(let hb) = v, case .screenProfile(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashScreenProfile 参数")
     }
     private static func asMetrics(_ v: FluxValue, _ line: Int) throws -> DashScaleMetrics {
-        if case .host(let hb) = v, case .scaleMetrics(let m) = hb.object { return m }
+        if case .host(let hb) = v, case .scaleMetrics(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashScaleMetrics 参数")
     }
     private static func asReactiveState(_ v: FluxValue, _ line: Int) throws -> ReactiveThemeState {
@@ -1663,31 +2217,31 @@ public enum FluxHostBindings {
         throw FluxVMError.runtimeError(line: line, message: "期望 PowerFXState 参数")
     }
     private static func asPowerReading(_ v: FluxValue, _ line: Int) throws -> CanvasPowerReading {
-        if case .host(let hb) = v, case .powerReading(let r) = hb.object { return r }
+        if case .host(let hb) = v, case .powerReading(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 PowerReading 参数")
     }
     private static func asPalette(_ v: FluxValue, _ line: Int) throws -> DashThemePalette {
-        if case .host(let hb) = v, case .themePalette(let p) = hb.object { return p }
+        if case .host(let hb) = v, case .themePalette(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashThemePalette 参数")
     }
     private static func asThemeContext(_ v: FluxValue, _ line: Int) throws -> DashThemeContext {
-        if case .host(let hb) = v, case .themeContext(let c) = hb.object { return c }
+        if case .host(let hb) = v, case .themeContext(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 DashThemeContext 参数")
     }
     private static func asSlot(_ v: FluxValue, _ line: Int) throws -> SlotPlacement {
-        if case .host(let hb) = v, case .slotPlacement(let s) = hb.object { return s }
+        if case .host(let hb) = v, case .slotPlacement(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 SlotPlacement 参数")
     }
     private static func asBattery(_ v: FluxValue, _ line: Int) throws -> BatteryPresentation {
-        if case .host(let hb) = v, case .batteryPresentation(let b) = hb.object { return b }
+        if case .host(let hb) = v, case .batteryPresentation(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 BatteryPresentation 参数")
     }
     private static func asTelemetry(_ v: FluxValue, _ line: Int) throws -> CanvasTelemetrySnapshot {
-        if case .host(let hb) = v, case .telemetry(let s) = hb.object { return s }
+        if case .host(let hb) = v, case .telemetry(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 TelemetrySnapshot 参数")
     }
     private static func asNavHUD(_ v: FluxValue, _ line: Int) throws -> NavigationHUDState {
-        if case .host(let hb) = v, case .navigationHUD(let n) = hb.object { return n }
+        if case .host(let hb) = v, case .navigationHUD(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 NavigationHUDState 参数")
     }
     private static func asBoostFX(_ v: FluxValue, _ line: Int) throws -> BoostOverlayFXState {
@@ -1695,7 +2249,7 @@ public enum FluxHostBindings {
         throw FluxVMError.runtimeError(line: line, message: "期望 BoostOverlayFXState 参数")
     }
     private static func asBoostCtx(_ v: FluxValue, _ line: Int) throws -> BoostEffectContext {
-        if case .host(let hb) = v, case .boostEffectContext(let c) = hb.object { return c }
+        if case .host(let hb) = v, case .boostEffectContext(let box) = hb.object { return box.value }
         throw FluxVMError.runtimeError(line: line, message: "期望 BoostEffectContext 参数")
     }
     private static func asDoubleArray(_ v: FluxValue, _ line: Int) throws -> [Double] {

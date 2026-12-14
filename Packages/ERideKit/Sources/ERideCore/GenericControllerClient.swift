@@ -1368,9 +1368,12 @@ public final class GenericControllerClient: @unchecked Sendable {
     }
 
     private func emitLog(_ message: String) {
-        logger?.log(message, category: "CTRL")
         let callback = lock.withLock { _onLog }
-        callback?(message)
+        if let callback {
+            callback(message)
+        } else {
+            logger?.log(message, category: "CTRL")
+        }
     }
 
     private static func carriesRealtimeTelemetry(_ obs: TelemetryObservation) -> Bool {

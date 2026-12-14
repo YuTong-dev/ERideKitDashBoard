@@ -45,12 +45,14 @@ public enum FluxCompiler {
         source: String,
         entryName: String,
         nitroEntryName: String? = nil,
+        staticEntryName: String? = nil,
         dialects: [any ThemeMarketDialectPlugin] = []
     ) throws -> FluxProgram {
         try compile(
             source: source,
             entryName: entryName,
             nitroEntryName: nitroEntryName,
+            staticEntryName: staticEntryName,
             aliases: mergeAliases(from: dialects)
         )
     }
@@ -59,11 +61,16 @@ public enum FluxCompiler {
         source: String,
         entryName: String,
         nitroEntryName: String? = nil,
+        staticEntryName: String? = nil,
         aliases: DialectHostAliasTable
     ) throws -> FluxProgram {
         let ast = try FluxParser.parse(source: source)
         let binder = ModuleBinder(ast: ast, sourceSha256: sha256Hex(source), aliases: aliases)
-        return try binder.compile(entryName: entryName, nitroEntryName: nitroEntryName)
+        return try binder.compile(
+            entryName: entryName,
+            nitroEntryName: nitroEntryName,
+            staticEntryName: staticEntryName
+        )
     }
 
     private final class Scope {
@@ -133,7 +140,7 @@ public enum FluxCompiler {
             self.enumCaseAliases = eMap
         }
 
-        func compile(entryName: String, nitroEntryName: String?) throws -> FluxProgram {
+        func compile(entryName: String, nitroEntryName: String?, staticEntryName: String?) throws -> FluxProgram {
             // Pass 1: Register all structs, classes, enums, globals, and function signatures.
             for (idx, s) in ast.structs.enumerated() {
                 if structMap[s.name] != nil {
@@ -195,6 +202,21 @@ public enum FluxCompiler {
                     )
                 }
                 boostId = nInfo.id
+            }
+
+            var staticEntryId: Int? = nil
+            if let staticName = staticEntryName?.trimmingCharacters(in: .whitespacesAndNewlines), !staticName.isEmpty {
+                guard let sInfo = funcMap[staticName] else {
+                    throw FluxVMError.missingEntryFunction(staticName)
+                }
+                let pCount = sInfo.decl.params.count
+                if pCount != 1 && pCount != 2 && pCount != 4 {
+                    throw FluxVMError.compileError(
+                        line: sInfo.decl.line,
+                        message: "静态层入口函数 \(staticName) 必须接受 1 (canvas)、2 (canvas, s) 或 4 (canvas, powerFX, reactiveFX, s) 个参数"
+                    )
+                }
+                staticEntryId = sInfo.id
             }
 
             // Pass 2: Compile user function bodies first (allocating slots 0..<ast.functions.count).
@@ -260,14 +282,20 @@ public enum FluxCompiler {
                 compiledGlobals.append(FluxCompiledGlobal(name: g.name, slot: idx, initExpr: resolvedInit))
             }
 
+            let bytecode = FluxBytecodeCompiler.compile(
+                globals: compiledGlobals,
+                functions: compiledFuncs
+            )
+
             return FluxProgram(
                 engineVersion: FluxProgram.engineVersion,
                 sourceSha256: sourceSha256,
                 structs: compiledStructs,
                 enums: compiledEnums,
-                globals: compiledGlobals,
-                functions: compiledFuncs,
+                globalCount: compiledGlobals.count,
+                bytecode: bytecode,
                 entryFunctionId: entryInfo.id,
+                staticEntryFunctionId: staticEntryId,
                 boostFunctionId: boostId
             )
         }
@@ -413,27 +441,46 @@ public enum FluxCompiler {
                 return .exprStmt(try resolveExpr(expr, scope: scope, expectedEnumType: nil))
 
             case .ifStmt(let conds, let thenBody, let elseBody, _):
-                scope.pushScope()
-                var resolvedConds: [FluxResolvedBinding] = []
-                for c in conds {
-                    let rExpr = try resolveExpr(c.expr, scope: scope, expectedEnumType: nil)
-                    if let bName = c.name {
-                        let slot = scope.declare(bName)
-                        resolvedConds.append(FluxResolvedBinding(localSlot: slot, expr: rExpr))
-                    } else {
-                        resolvedConds.append(FluxResolvedBinding(localSlot: nil, expr: rExpr))
-                    }
+                // Flatten long `else if` chains iteratively to avoid deep recursive stack frames under Debug `-Onone`.
+                var chain: [([FluxBindingCondition], [FluxStmt])] = [(conds, thenBody)]
+                var tailElse: [FluxStmt]? = elseBody
+                while let eb = tailElse, eb.count == 1,
+                      case .ifStmt(let nextConds, let nextThen, let nextElse, _) = eb[0] {
+                    chain.append((nextConds, nextThen))
+                    tailElse = nextElse
                 }
-                let rThen = try resolveBlock(thenBody, scope: scope, inSwitchEnumType: inSwitchEnumType)
-                scope.popScope()
 
-                var rElse: [FluxResolvedStmt]? = nil
-                if let elseBody {
+                var resolvedChain: [([FluxResolvedBinding], [FluxResolvedStmt])] = []
+                resolvedChain.reserveCapacity(chain.count)
+                for (branchConds, branchThen) in chain {
                     scope.pushScope()
-                    rElse = try resolveBlock(elseBody, scope: scope, inSwitchEnumType: inSwitchEnumType)
+                    var resolvedConds: [FluxResolvedBinding] = []
+                    resolvedConds.reserveCapacity(branchConds.count)
+                    for c in branchConds {
+                        let rExpr = try resolveExpr(c.expr, scope: scope, expectedEnumType: nil)
+                        if let bName = c.name {
+                            let slot = scope.declare(bName)
+                            resolvedConds.append(FluxResolvedBinding(localSlot: slot, expr: rExpr))
+                        } else {
+                            resolvedConds.append(FluxResolvedBinding(localSlot: nil, expr: rExpr))
+                        }
+                    }
+                    let rThen = try resolveBlock(branchThen, scope: scope, inSwitchEnumType: inSwitchEnumType)
+                    scope.popScope()
+                    resolvedChain.append((resolvedConds, rThen))
+                }
+
+                var currentElse: [FluxResolvedStmt]? = nil
+                if let tailElse {
+                    scope.pushScope()
+                    currentElse = try resolveBlock(tailElse, scope: scope, inSwitchEnumType: inSwitchEnumType)
                     scope.popScope()
                 }
-                return .ifStmt(conditions: resolvedConds, thenBody: rThen, elseBody: rElse)
+
+                for (rConds, rThen) in resolvedChain.reversed() {
+                    currentElse = [.ifStmt(conditions: rConds, thenBody: rThen, elseBody: currentElse)]
+                }
+                return currentElse?[0] ?? .ifStmt(conditions: [], thenBody: [], elseBody: nil)
 
             case .guardStmt(let conds, let elseBody, _):
                 var pendingSlots: [(String?, FluxResolvedExpr)] = []

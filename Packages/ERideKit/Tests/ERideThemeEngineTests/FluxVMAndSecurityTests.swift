@@ -1,3 +1,4 @@
+import CoreVideo
 import CryptoKit
 import ERideDomain
 import ERideRendering
@@ -703,5 +704,571 @@ final class FluxVMAndSecurityTests: XCTestCase {
         )
         XCTAssertNil(negErr)
         XCTAssertTrue(negCanvas.drawnTexts.contains("NEG_RANGE_OK"))
+    }
+
+    // MARK: - Bytecode VM, Memory Layout, Dual-Entry Static Layer & Isolated Preview Tests
+
+    func testFluxValueAndHostObjectCompactMemoryLayout() {
+        // Guard against regressions back to multi-kilobyte enum strides under Debug `-Onone`.
+        XCTAssertLessThanOrEqual(MemoryLayout<FluxHostObject>.stride, 32)
+        XCTAssertLessThanOrEqual(MemoryLayout<FluxValue>.stride, 48)
+    }
+
+    func testDeepElseIfChainBytecodeEquivalenceAndV3CacheRoundTrip() throws {
+        var branches: [String] = []
+        branches.append("if code == 0 { out = 100 }")
+        for i in 1..<65 {
+            branches.append("else if code == \(i) { out = \(100 + i) }")
+        }
+        branches.append("else { out = -1 }")
+
+        let src = """
+        struct Vec2 {
+            var x: Double = 1.0
+            var y: Double = 2.0
+            var magSq: Double { x * x + y * y }
+        }
+        enum Zone {
+            case low
+            case high
+            var tag: String {
+                switch self {
+                case .low: return "LO"
+                case .high: return "HI"
+                }
+            }
+        }
+        func pickBranch(code: Int) -> Int {
+            var out = 0
+            \(branches.joined(separator: " "))
+            return out
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let b = pickBranch(code: 63)
+            let v = Vec2(x: 3.0, y: 4.0)
+            var sum = 0
+            for i in 0...5 {
+                if i == 2 { continue }
+                if i == 5 { break }
+                sum += i
+            }
+            let arr = [10, 20, 30]
+            var arrSum = 0
+            for item in arr {
+                arrSum += item
+            }
+            var charCount = 0
+            for ch in "AB" {
+                if ch == "A" || ch == "B" { charCount += 1 }
+            }
+            let z = Zone.high
+            let fallback: Int? = nil
+            let picked = fallback ?? 7
+            if b == 163 && v.magSq == 25.0 && sum == 8 && arrSum == 60 && charCount == 2 && z.tag == "HI" && picked == 7 {
+                canvas.drawText(text: "BYTECODE_VM_OK", x: 10.0, y: 10.0, size: 14.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+            }
+        }
+        """
+
+        let program = try FluxCompiler.compile(source: src, entryName: "drawTheme")
+        XCTAssertEqual(program.engineVersion, 3)
+
+        // Verify v3 `.fluxbc` encode/decode round-trip and rejection of stale v2 cache header.
+        let cacheBytes = try program.encodeCacheData()
+        let decoded = try XCTUnwrap(FluxProgram.decodeCacheData(cacheBytes, expectedSha256: program.sourceSha256))
+        XCTAssertEqual(decoded, program)
+
+        var staleV2 = [UInt8](cacheBytes)
+        staleV2[4] = 2
+        XCTAssertNil(FluxProgram.decodeCacheData(Data(staleV2), expectedSha256: program.sourceSha256))
+
+        let instance = try FluxRuntime.instantiate(program: decoded)
+        let canvas = RecordingDashCanvas()
+        let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 30.0), nowUptime: 2.0))
+        let err = FluxRuntime.renderTheme(
+            instance: instance,
+            installId: "hot.test.bytecode",
+            canvas: canvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNil(err)
+        XCTAssertTrue(canvas.drawnTexts.contains("BYTECODE_VM_OK"))
+    }
+
+    func testStaticEntryDualLayerAndIsolatedPreviewDelegate() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("eride_static_entry_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let src = """
+        // @eride-theme
+        // id: dual_layer_demo
+        // name: Dual Layer Demo
+        // entry: drawDynamic
+        // staticEntry: drawStatic
+        // reactive: true
+        func drawStatic(canvas: DashCanvas) {
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: canvas.screen.width, height: canvas.screen.height), color: rgba(8.0, 10.0, 16.0, 1.0))
+            canvas.drawText(text: "STATIC_BG", x: 40.0, y: 40.0, size: 16.0, weight: .bold, color: rgba(180.0, 200.0, 255.0, 1.0), align: .left)
+        }
+        func drawDynamic(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            canvas.drawText(text: "DYN_\\(roundInt(s.speedKmh))", x: 100.0, y: 100.0, size: 28.0, weight: .heavy, color: rgba(255.0, 255.0, 255.0, 1.0), align: .center)
+        }
+        """
+
+        let store = HotThemeStore(baseDirectory: tempDir)
+        let installed = try store.installFromFileMap(
+            ["theme.swift": Data(src.utf8)],
+            sourceKind: .directory,
+            ownerSlug: "tester"
+        )
+        XCTAssertEqual(installed.manifest.staticEntry, "drawStatic")
+        XCTAssertTrue(installed.manifest.hasStaticLayerEntry)
+        XCTAssertTrue(store.hasStaticLayer(forInstallID: installed.installId))
+
+        // 1. Render via DashboardRenderer on RecordingDashCanvas -> both static and dynamic run.
+        let renderer = DashboardRenderer()
+        renderer.hotThemeDelegate = store
+        let recCanvas = RecordingDashCanvas()
+        let signals = RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 54.0), nowUptime: 10.0)
+        renderer.renderCanvasTheme(themeID: installed.installId, canvas: recCanvas, signals: signals)
+        XCTAssertTrue(recCanvas.drawnTexts.contains("STATIC_BG"))
+        XCTAssertTrue(recCanvas.drawnTexts.contains("DYN_54"))
+
+        // 2. Render via CGImage twice (exercises offscreen static layer cache hit on second frame).
+        let img1 = try XCTUnwrap(renderer.renderCGImage(themeID: installed.installId, signals: signals))
+        let signals2 = RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 58.0), nowUptime: 10.033)
+        let img2 = try XCTUnwrap(renderer.renderCGImage(themeID: installed.installId, signals: signals2))
+        XCTAssertEqual(img1.width, DashScreenProfiles.standard848x480.width)
+        XCTAssertEqual(img2.height, DashScreenProfiles.standard848x480.height)
+
+        // 3. Isolated preview delegate renders cleanly & independently from HotThemeStore's casting instances.
+        let previewDelegate = store.makeIsolatedPreviewDelegate()
+        XCTAssertTrue(previewDelegate.hasStaticLayer(forInstallID: installed.installId))
+        let previewRenderer = DashboardRenderer()
+        previewRenderer.hotThemeDelegate = previewDelegate
+        let previewImg = try XCTUnwrap(previewRenderer.renderCGImage(themeID: installed.installId, signals: signals2))
+        XCTAssertEqual(previewImg.width, DashScreenProfiles.standard848x480.width)
+
+        // 4. Evicting inactive runtime instances preserves active theme and allows reload on demand.
+        store.evictInactiveRuntimeInstances(keeping: nil)
+        XCTAssertNotNil(store.executable(for: installed.installId))
+    }
+
+    func testWholeFrameReuseGuardForDynamicClockMutableGlobalsAndPureHotThemes() throws {
+        let tempDir = try makeTempDir()
+        let store = HotThemeStore(baseDirectory: tempDir)
+        let renderer = DashboardRenderer()
+        renderer.hotThemeDelegate = store
+        let profile = DashScreenProfiles.standard848x480
+        let baseRide = UnifiedRideSnapshot(
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+            uptime: 10.0,
+            speedKmh: 0.0,
+            powerWatts: 0.0,
+            batteryPercent: 85.0
+        )
+
+        // (a1) Hot theme with continuousDynamic=false calling snapshotClockSec(s) must NOT reuse whole frames.
+        let clockSrc = """
+        // @eride-theme
+        // id: clock_pulse_theme
+        // name: Clock Pulse Theme
+        // entry: drawTheme
+        // continuousDynamic: false
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let t = snapshotClockSec(s)
+            let pulse = 0.5 + 0.5 * dSin(t * 2.0)
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 100.0, height: 40.0), color: rgba(255.0, 80.0, 80.0, pulse))
+        }
+        """
+        let clockInstalled = try store.installFromFileMap(
+            ["theme.swift": Data(clockSrc.utf8)],
+            sourceKind: .directory,
+            ownerSlug: "tester"
+        )
+        XCTAssertFalse(clockInstalled.manifest.capabilities.continuousDynamic)
+        let clockProg = try XCTUnwrap(store.compiledProgram(for: clockInstalled.installId))
+        XCTAssertTrue(clockProg.bytecode.usesDynamicClockOrMutableState)
+        XCTAssertFalse(store.allowsWholeFrameReuse(forInstallID: clockInstalled.installId))
+        XCTAssertFalse(store.makeIsolatedPreviewDelegate().allowsWholeFrameReuse(forInstallID: clockInstalled.installId))
+
+        let clockSurface = RenderSurfaceContext()
+        let clockPB1 = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: clockInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.0),
+            screenProfile: profile,
+            surface: clockSurface
+        ))
+        let clockPB2 = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: clockInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.033),
+            screenProfile: profile,
+            surface: clockSurface
+        ))
+        XCTAssertEqual(clockSurface.cachedFrameHitCount, 0)
+        XCTAssertTrue((clockPB1 as AnyObject) !== (clockPB2 as AnyObject))
+
+        // (a2) Hot theme with continuousDynamic=false mutating a global must NOT reuse whole frames.
+        let mutableGlobalSrc = """
+        // @eride-theme
+        // id: mutable_global_theme
+        // name: Mutable Global Theme
+        // entry: drawTheme
+        // continuousDynamic: false
+        var tickCounter: Int = 0
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            tickCounter += 1
+            canvas.drawText(text: "\\(tickCounter)", x: 100.0, y: 100.0, size: 24.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .center)
+        }
+        """
+        let mutInstalled = try store.installFromFileMap(
+            ["theme.swift": Data(mutableGlobalSrc.utf8)],
+            sourceKind: .directory,
+            ownerSlug: "tester"
+        )
+        XCTAssertFalse(mutInstalled.manifest.capabilities.continuousDynamic)
+        XCTAssertEqual(store.compiledProgram(for: mutInstalled.installId)?.bytecode.usesDynamicClockOrMutableState, true)
+        XCTAssertFalse(store.allowsWholeFrameReuse(forInstallID: mutInstalled.installId))
+
+        let mutSurface = RenderSurfaceContext()
+        let mutPB1 = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: mutInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.0),
+            screenProfile: profile,
+            surface: mutSurface
+        ))
+        let mutPB2 = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: mutInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.033),
+            screenProfile: profile,
+            surface: mutSurface
+        ))
+        XCTAssertEqual(mutSurface.cachedFrameHitCount, 0)
+        XCTAssertTrue((mutPB1 as AnyObject) !== (mutPB2 as AnyObject))
+
+        // (a3) Hot theme reading s.renderUptime directly gets monotonic uptime and disables whole-frame reuse.
+        let renderUptimeSrc = """
+        // @eride-theme
+        // id: render_uptime_theme
+        // name: Render Uptime Theme
+        // entry: drawTheme
+        // continuousDynamic: false
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            canvas.drawText(text: fmt1(s.renderUptime), x: 100.0, y: 100.0, size: 18.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .center)
+        }
+        """
+        let uptimeInstalled = try store.installFromFileMap(
+            ["theme.swift": Data(renderUptimeSrc.utf8)],
+            sourceKind: .directory,
+            ownerSlug: "tester"
+        )
+        XCTAssertEqual(store.compiledProgram(for: uptimeInstalled.installId)?.bytecode.usesDynamicClockOrMutableState, true)
+        XCTAssertFalse(store.allowsWholeFrameReuse(forInstallID: uptimeInstalled.installId))
+        let recCanvas = RecordingDashCanvas()
+        renderer.renderCanvasTheme(
+            themeID: uptimeInstalled.installId,
+            canvas: recCanvas,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 12.5)
+        )
+        XCTAssertTrue(recCanvas.drawnTexts.contains("12.5"), "Expected s.renderUptime=12.5, got \(recCanvas.drawnTexts)")
+
+        // (a4) Hot theme reading ctx.now from beginReactiveThemeFrame with continuousDynamic=false must NOT reuse whole frames.
+        let ctxNowSrc = """
+        // @eride-theme
+        // id: ctx_now_theme
+        // name: Ctx Now Theme
+        // entry: drawTheme
+        // continuousDynamic: false
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let ctx = beginReactiveThemeFrame(themeKey: "ctx_now_theme", canvas: canvas, state: reactiveFX, powerFX: powerFX, s: s)
+            let alpha = 0.5 + 0.5 * dSin(ctx.now * 3.0)
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 60.0, height: 20.0), color: rgba(0.0, 220.0, 255.0, alpha))
+        }
+        """
+        let ctxNowProg = try FluxCompiler.compile(source: ctxNowSrc, entryName: "drawTheme")
+        XCTAssertTrue(ctxNowProg.bytecode.usesDynamicClockOrMutableState)
+
+        // (a5) Hot theme mutating a global class via local alias OR helper function parameter must NOT reuse whole frames.
+        let localAliasSrc = """
+        class AnimBox {
+            var phase: Double = 0.0
+        }
+        let sharedBox = AnimBox()
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let alias = sharedBox
+            alias.phase += 0.05
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 40.0, height: 20.0), color: rgba(255.0, 200.0, 0.0, 1.0))
+        }
+        """
+        let localAliasProg = try FluxCompiler.compile(source: localAliasSrc, entryName: "drawTheme")
+        XCTAssertTrue(localAliasProg.bytecode.usesDynamicClockOrMutableState)
+
+        let helperMutSrc = """
+        class AnimBox {
+            var phase: Double = 0.0
+        }
+        let sharedBox = AnimBox()
+        func stepInner(_ b: AnimBox) {
+            b.phase += 0.1
+        }
+        func stepOuter(_ b: AnimBox) {
+            stepInner(b)
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            stepOuter(sharedBox)
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 40.0, height: 20.0), color: rgba(255.0, 200.0, 0.0, 1.0))
+        }
+        """
+        let helperMutProg = try FluxCompiler.compile(source: helperMutSrc, entryName: "drawTheme")
+        XCTAssertTrue(helperMutProg.bytecode.usesDynamicClockOrMutableState)
+
+        // (a6) Direct mutation of persistent host reactiveFX state must NOT reuse whole frames.
+        let hostMutSrc = """
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            reactiveFX.rollOffset = 0.2
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: 20.0, height: 20.0), color: rgba(255.0, 255.0, 255.0, 1.0))
+        }
+        """
+        let hostMutProg = try FluxCompiler.compile(source: hostMutSrc, entryName: "drawTheme")
+        XCTAssertTrue(hostMutProg.bytecode.usesDynamicClockOrMutableState)
+
+        // (b) Pure telemetry hot theme (even with immutable top-level constants) allows whole-frame reuse.
+        let pureSrc = """
+        // @eride-theme
+        // id: pure_telemetry_theme
+        // name: Pure Telemetry Theme
+        // entry: drawTheme
+        // continuousDynamic: false
+        let ACCENT_COLOR = rgba(56.0, 189.0, 248.0, 1.0)
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            canvas.fillRect(rect: DashRect(x: 0.0, y: 0.0, width: canvas.screen.width, height: canvas.screen.height), color: rgba(10.0, 14.0, 22.0, 1.0))
+            canvas.drawText(text: dashboardSpeedText(s), x: 200.0, y: 140.0, size: 64.0, weight: .heavy, color: ACCENT_COLOR, align: .center)
+        }
+        """
+        let pureInstalled = try store.installFromFileMap(
+            ["theme.swift": Data(pureSrc.utf8)],
+            sourceKind: .directory,
+            ownerSlug: "tester"
+        )
+        XCTAssertFalse(pureInstalled.manifest.capabilities.continuousDynamic)
+        let pureProg = try XCTUnwrap(store.compiledProgram(for: pureInstalled.installId))
+        XCTAssertFalse(pureProg.bytecode.usesDynamicClockOrMutableState)
+        XCTAssertTrue(store.allowsWholeFrameReuse(forInstallID: pureInstalled.installId))
+        XCTAssertTrue(store.makeIsolatedPreviewDelegate().allowsWholeFrameReuse(forInstallID: pureInstalled.installId))
+
+        // Verify v3 .fluxbc disk cache round-trip preserves usesDynamicClockOrMutableState accurately.
+        let clockCache = try clockProg.encodeCacheData()
+        let clockDecoded = try XCTUnwrap(FluxProgram.decodeCacheData(clockCache, expectedSha256: clockProg.sourceSha256))
+        XCTAssertTrue(clockDecoded.bytecode.usesDynamicClockOrMutableState)
+        let pureCache = try pureProg.encodeCacheData()
+        let pureDecoded = try XCTUnwrap(FluxProgram.decodeCacheData(pureCache, expectedSha256: pureProg.sourceSha256))
+        XCTAssertFalse(pureDecoded.bytecode.usesDynamicClockOrMutableState)
+
+        let pureSurface = RenderSurfaceContext()
+        let purePB1 = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: pureInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.0),
+            screenProfile: profile,
+            surface: pureSurface
+        ))
+        let purePB2 = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: pureInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.033),
+            screenProfile: profile,
+            surface: pureSurface
+        ))
+        XCTAssertEqual(pureSurface.cachedFrameHitCount, 1)
+        XCTAssertTrue((purePB1 as AnyObject) === (purePB2 as AnyObject))
+
+        // (b2) Pure reactive hot theme using beginReactiveThemeFrame with its own script themeKey
+        // allows whole-frame reuse once settled, yet MUST NOT freeze mid-easing on speed changes.
+        let reactivePureSrc = """
+        // @eride-theme
+        // id: smooth_reactive_pure
+        // name: Smooth Reactive Pure
+        // entry: drawTheme
+        // continuousDynamic: false
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let ctx = beginReactiveThemeFrame(themeKey: "custom_script_key", canvas: canvas, state: reactiveFX, powerFX: powerFX, s: s)
+            let barW = 10.0 + ctx.fx.speedFrac * 200.0
+            canvas.fillRect(rect: DashRect(x: 20.0, y: 20.0, width: barW, height: 24.0), color: rgba(56.0, 189.0, 248.0, 1.0))
+        }
+        """
+        let reactiveInstalled = try store.installFromFileMap(
+            ["theme.swift": Data(reactivePureSrc.utf8)],
+            sourceKind: .directory,
+            ownerSlug: "tester"
+        )
+        XCTAssertTrue(store.allowsWholeFrameReuse(forInstallID: reactiveInstalled.installId))
+        let reactiveSurface = RenderSurfaceContext()
+        _ = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: reactiveInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.0),
+            screenProfile: profile,
+            surface: reactiveSurface
+        ))
+        _ = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: reactiveInstalled.installId,
+            signals: RenderSignals(snapshot: baseRide, nowUptime: 10.033),
+            screenProfile: profile,
+            surface: reactiveSurface
+        ))
+        XCTAssertEqual(reactiveSurface.cachedFrameHitCount, 1)
+
+        var fasterRide = baseRide
+        fasterRide.speedKmh = 45.0
+        _ = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: reactiveInstalled.installId,
+            signals: RenderSignals(snapshot: fasterRide, nowUptime: 10.066),
+            screenProfile: profile,
+            surface: reactiveSurface
+        ))
+        _ = try XCTUnwrap(renderer.renderPixelBuffer(
+            themeID: reactiveInstalled.installId,
+            signals: RenderSignals(snapshot: fasterRide, nowUptime: 10.099),
+            screenProfile: profile,
+            surface: reactiveSurface
+        ))
+        XCTAssertEqual(reactiveSurface.cachedFrameHitCount, 1, "Reactive hot theme must not freeze mid-easing when script themeKey != installID")
+
+        // (c) Pre-Round-2 v3 .fluxbc cache missing `usesDynamicClockOrMutableState` cleanly returns nil to force recompile.
+        let rawCacheBytes = [UInt8](clockCache)
+        let jsonBody = Data(rawCacheBytes[5..<rawCacheBytes.count])
+        var jsonObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: jsonBody) as? [String: Any])
+        var bcObj = try XCTUnwrap(jsonObj["bytecode"] as? [String: Any])
+        bcObj.removeValue(forKey: "usesDynamicClockOrMutableState")
+        jsonObj["bytecode"] = bcObj
+        let strippedJSON = try JSONSerialization.data(withJSONObject: jsonObj)
+        var legacyV3 = Data(rawCacheBytes[0..<5])
+        legacyV3.append(strippedJSON)
+        XCTAssertNil(FluxProgram.decodeCacheData(legacyV3, expectedSha256: clockProg.sourceSha256))
+    }
+
+    func testSwitchNonFinalDefaultDoesNotShadowSubsequentCases() throws {
+        let src = """
+        func classify(_ x: Int) -> String {
+            var label = "INIT"
+            switch x {
+            default:
+                label = "DEFAULT"
+                break
+                label = "UNREACHABLE"
+            case 1:
+                label = "ONE"
+                break
+                label = "UNREACHABLE_1"
+            case 2, 3:
+                return "TWO_OR_THREE"
+            }
+            return label
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let r1 = classify(1)
+            let r2 = classify(3)
+            let r3 = classify(99)
+            canvas.drawText(text: "\\(r1)_\\(r2)_\\(r3)", x: 10.0, y: 10.0, size: 14.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+        }
+        """
+        let prog = try FluxCompiler.compile(source: src, entryName: "drawTheme")
+        let inst = try FluxRuntime.instantiate(program: prog)
+        let canvas = RecordingDashCanvas()
+        let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 0.0), nowUptime: 1.0))
+        let err = FluxRuntime.renderTheme(
+            instance: inst,
+            installId: "hot.test.switchdefault",
+            canvas: canvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNil(err)
+        XCTAssertTrue(canvas.drawnTexts.contains("ONE_TWO_OR_THREE_DEFAULT"), "Unexpected switch result: \(canvas.drawnTexts)")
+    }
+
+    func testStructComputedPropertyValueSemanticsAliasPassThroughAndCorruptedBytecodeValidation() throws {
+        // 1. Pass-through alias function & wrapper struct/array taint must disable whole-frame reuse.
+        let aliasSrc = """
+        class Counter {
+            var n: Int = 0
+        }
+        struct Wrap {
+            var box: Counter
+        }
+        let gCounter = Counter(n: 0)
+        func passThrough(_ c: Counter) -> Counter {
+            return c
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let w = Wrap(box: passThrough(gCounter))
+            let arr = [w.box]
+            arr[0].n += 1
+            canvas.drawText(text: "N=\\(gCounter.n)", x: 10.0, y: 10.0, size: 14.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+        }
+        """
+        let aliasProg = try FluxCompiler.compile(source: aliasSrc, entryName: "drawTheme")
+        XCTAssertTrue(
+            aliasProg.bytecode.usesDynamicClockOrMutableState,
+            "Pass-through helper + wrapper struct/array mutation of global box must mark program as stateful"
+        )
+
+        // 2. Struct computed property receives a value copy of `self` (no mutation leak to caller).
+        let valueSemSrc = """
+        struct Pair {
+            var a: Int = 10
+            var bumped: Int { bumpCopy(self) }
+        }
+        func bumpCopy(_ p: Pair) -> Int {
+            p.a = 999
+            return p.a
+        }
+        func drawTheme(canvas: DashCanvas, powerFX: PowerFXState, reactiveFX: ReactiveThemeState, s: TelemetrySnapshot) {
+            let p = Pair(a: 42)
+            let b = p.bumped
+            canvas.drawText(text: "A=\\(p.a)_B=\\(b)", x: 10.0, y: 10.0, size: 14.0, weight: .bold, color: rgba(255.0, 255.0, 255.0, 1.0), align: .left)
+        }
+        """
+        let valProg = try FluxCompiler.compile(source: valueSemSrc, entryName: "drawTheme")
+        let valInst = try FluxRuntime.instantiate(program: valProg)
+        let canvas = RecordingDashCanvas()
+        let snap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: UnifiedRideSnapshot(speedKmh: 0.0), nowUptime: 1.0))
+        let err = FluxRuntime.renderTheme(
+            instance: valInst,
+            installId: "hot.test.valsem",
+            canvas: canvas,
+            powerFX: CanvasPowerFXState(),
+            reactiveFX: ReactiveThemeState(),
+            snapshot: snap
+        )
+        XCTAssertNil(err)
+        XCTAssertTrue(canvas.drawnTexts.contains("A=42_B=999"), "Struct computed property leaked mutation: \(canvas.drawnTexts)")
+
+        // 3. Corrupted `.fluxbc` with out-of-bounds constant index / jump target must be rejected safely.
+        let badFn = FluxBytecodeFunction(
+            name: "drawTheme",
+            paramCount: 4,
+            localCount: 4,
+            code: [.loadConst(9999), .ret],
+            lines: [1, 1]
+        )
+        let badProg = FluxProgram(
+            sourceSha256: valProg.sourceSha256,
+            structs: [],
+            enums: [],
+            globalCount: 0,
+            bytecode: FluxBytecodeModule(
+                constants: [],
+                names: [],
+                literalSpriteNames: [],
+                initGlobals: FluxBytecodeFunction(name: "$initGlobals", paramCount: 0, localCount: 0, code: [.loadNull, .ret], lines: [0, 0]),
+                functions: [badFn],
+                usesDynamicClockOrMutableState: false
+            ),
+            entryFunctionId: 0
+        )
+        let badCache = try badProg.encodeCacheData()
+        XCTAssertNil(FluxProgram.decodeCacheData(badCache, expectedSha256: valProg.sourceSha256))
     }
 }

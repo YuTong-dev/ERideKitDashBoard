@@ -21,6 +21,7 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var installedMap: [String: InstalledHotTheme] = [:]
     private var installedOrder: [String] = []
+    private var compiledPrograms: [String: FluxProgram] = [:]
     private var runtimeInstances: [String: FluxModuleInstance] = [:]
     private var lastErrors: [String: String] = [:]
     private var assetURLCache: [String: [String: URL]] = [:]
@@ -57,6 +58,41 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
 
     public func descriptor(forInstallID installID: String) -> ThemeDescriptor? {
         installedTheme(for: installID)?.toThemeDescriptor()
+    }
+
+    public func hasStaticLayer(forInstallID installID: String) -> Bool {
+        installedTheme(for: installID)?.manifest.hasStaticLayerEntry == true
+    }
+
+    public func allowsWholeFrameReuse(forInstallID installID: String) -> Bool {
+        compiledProgram(for: installID).map { !$0.bytecode.usesDynamicClockOrMutableState } ?? false
+    }
+
+    public func renderStaticTheme(
+        installID: String,
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot: CanvasTelemetrySnapshot
+    ) -> Bool {
+        guard let instance = executable(for: installID),
+              instance.program.staticEntryFunctionId != nil else {
+            return false
+        }
+        let overrideScreen = resolveDialectScreen(for: canvas.screen)
+        if let err = FluxRuntime.renderStaticTheme(
+            instance: instance,
+            installId: installID,
+            canvas: canvas,
+            powerFX: powerFX,
+            reactiveFX: reactiveFX,
+            snapshot: snapshot,
+            overrideScreen: overrideScreen
+        ) {
+            recordRuntimeError(err.localizedDescription, for: installID)
+            return false
+        }
+        return true
     }
 
     public func renderTheme(
@@ -197,11 +233,15 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
 
     // MARK: - Executable Loading & Compilation Cache
 
-    public func executable(for installId: String) -> FluxModuleInstance? {
-        if let cached = lock.withLock({ runtimeInstances[installId] }) {
+    /// Loads or compiles the immutable `FluxProgram` for `installId` without touching any
+    /// runtime instance execution lock (safe to share with isolated preview/thumbnail delegates).
+    public func compiledProgram(for installId: String) -> FluxProgram? {
+        guard let record = installedTheme(for: installId) else { return nil }
+        if let cached = lock.withLock({ compiledPrograms[installId] }),
+           cached.sourceSha256 == record.sourceSha256,
+           cached.engineVersion == FluxProgram.engineVersion {
             return cached
         }
-        guard let record = installedTheme(for: installId) else { return nil }
         let dir = themeDir(for: installId)
         let swiftURL = dir.appendingPathComponent("theme.swift")
         let cacheURL = dir.appendingPathComponent("program.fluxbc")
@@ -220,6 +260,7 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
                     source: source,
                     entryName: record.manifest.entry,
                     nitroEntryName: record.manifest.nitroEntry,
+                    staticEntryName: record.manifest.staticEntry,
                     aliases: mergedAliases
                 )
                 program = compiled
@@ -233,6 +274,17 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
         }
 
         guard let finalProgram = program else { return nil }
+        lock.withLock {
+            compiledPrograms[installId] = finalProgram
+        }
+        return finalProgram
+    }
+
+    public func executable(for installId: String) -> FluxModuleInstance? {
+        if let cached = lock.withLock({ runtimeInstances[installId] }) {
+            return cached
+        }
+        guard let finalProgram = compiledProgram(for: installId) else { return nil }
         do {
             let instance = try FluxRuntime.instantiate(program: finalProgram)
             lock.withLock {
@@ -244,6 +296,28 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
             recordRuntimeError(error.localizedDescription, for: installId)
             return nil
         }
+    }
+
+    /// Evicts cached `FluxModuleInstance`s and compiled programs for all hot themes except
+    /// `activeInstallID` (safe to invoke on theme switches or memory warnings).
+    public func evictInactiveRuntimeInstances(keeping activeInstallID: String?) {
+        lock.withLock {
+            if let keep = activeInstallID, !keep.isEmpty {
+                runtimeInstances = runtimeInstances.filter { $0.key == keep }
+                compiledPrograms = compiledPrograms.filter { $0.key == keep }
+            } else {
+                runtimeInstances.removeAll(keepingCapacity: false)
+                compiledPrograms.removeAll(keepingCapacity: false)
+            }
+        }
+    }
+
+    /// Creates a lock-isolated `HotThemeRenderDelegate` for theme gallery previews and
+    /// off-thread thumbnail generation. Shares immutable `FluxProgram` bytecode with this
+    /// store while instantiating its own `FluxModuleInstance`s so preview rendering never
+    /// blocks the active hardware casting `renderPump`.
+    public func makeIsolatedPreviewDelegate() -> any HotThemeRenderDelegate {
+        IsolatedHotThemePreviewDelegate(store: self)
     }
 
     // MARK: - Atomic Install / Update / Uninstall
@@ -351,6 +425,7 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
             source: parsed.swiftSource,
             entryName: manifest.entry,
             nitroEntryName: manifest.nitroEntry,
+            staticEntryName: manifest.staticEntry,
             aliases: mergedAliases
         )
         let instance = try FluxRuntime.instantiate(program: program)
@@ -364,6 +439,18 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
             vehicleHeadConnected: true
         )
         let smokeSnap = CanvasTelemetrySnapshot(signals: RenderSignals(snapshot: smokeRide, nowUptime: 10.0))
+        if program.staticEntryFunctionId != nil,
+           let staticErr = FluxRuntime.renderStaticTheme(
+               instance: instance,
+               installId: installId,
+               canvas: smokeCanvas,
+               powerFX: CanvasPowerFXState(),
+               reactiveFX: ReactiveThemeState(),
+               snapshot: smokeSnap,
+               overrideScreen: resolveDialectScreen(for: smokeCanvas.screen)
+           ) {
+            throw staticErr
+        }
         if let smokeErr = FluxRuntime.renderTheme(
             instance: instance,
             installId: installId,
@@ -426,6 +513,7 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
                 installedOrder.append(installId)
             }
             installedMap[installId] = record
+            compiledPrograms[installId] = program
             runtimeInstances[installId] = instance
             assetURLCache.removeValue(forKey: installId)
             lastErrors.removeValue(forKey: installId)
@@ -441,6 +529,7 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
         lock.withLock {
             installedMap.removeValue(forKey: installId)
             installedOrder.removeAll { $0 == installId }
+            compiledPrograms.removeValue(forKey: installId)
             runtimeInstances.removeValue(forKey: installId)
             assetURLCache.removeValue(forKey: installId)
             lastErrors.removeValue(forKey: installId)
@@ -545,5 +634,130 @@ public final class HotThemeStore: HotThemeRenderDelegate, @unchecked Sendable {
             files[rel] = data
         }
         return files
+    }
+}
+
+/// Lock-isolated preview delegate sharing immutable `FluxProgram`s from `HotThemeStore` while
+/// maintaining private `FluxModuleInstance`s so preview/thumbnail sweeps never stall live casting.
+private final class IsolatedHotThemePreviewDelegate: HotThemeRenderDelegate, @unchecked Sendable {
+    private weak var store: HotThemeStore?
+    private let lock = NSLock()
+    private var previewInstances: [String: FluxModuleInstance] = [:]
+    private var previewOrder: [String] = []
+    private static let maxCachedInstances = 6
+
+    init(store: HotThemeStore) {
+        self.store = store
+    }
+
+    func descriptor(forInstallID installID: String) -> ThemeDescriptor? {
+        store?.descriptor(forInstallID: installID)
+    }
+
+    func hasStaticLayer(forInstallID installID: String) -> Bool {
+        store?.hasStaticLayer(forInstallID: installID) ?? false
+    }
+
+    func allowsWholeFrameReuse(forInstallID installID: String) -> Bool {
+        store?.compiledProgram(for: installID).map { !$0.bytecode.usesDynamicClockOrMutableState } ?? false
+    }
+
+    func renderStaticTheme(
+        installID: String,
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot: CanvasTelemetrySnapshot
+    ) -> Bool {
+        guard let store,
+              let instance = previewInstance(for: installID, from: store),
+              instance.program.staticEntryFunctionId != nil else {
+            return false
+        }
+        let overrideScreen = store.resolveDialectScreen(for: canvas.screen)
+        return FluxRuntime.renderStaticTheme(
+            instance: instance,
+            installId: installID,
+            canvas: canvas,
+            powerFX: powerFX,
+            reactiveFX: reactiveFX,
+            snapshot: snapshot,
+            overrideScreen: overrideScreen
+        ) == nil
+    }
+
+    func renderTheme(
+        installID: String,
+        canvas: DashCanvas,
+        powerFX: CanvasPowerFXState,
+        reactiveFX: ReactiveThemeState,
+        snapshot: CanvasTelemetrySnapshot
+    ) {
+        guard let store else {
+            FluxRuntime.drawFailSafeSpeedHUD(canvas: canvas, snapshot: snapshot, errorSummary: "预览主题仓库已释放")
+            return
+        }
+        guard let instance = previewInstance(for: installID, from: store) else {
+            let reason = store.lastRuntimeError(for: installID) ?? "无法加载热加载主题预览实例"
+            FluxRuntime.drawFailSafeSpeedHUD(canvas: canvas, snapshot: snapshot, errorSummary: reason)
+            return
+        }
+        let overrideScreen = store.resolveDialectScreen(for: canvas.screen)
+        _ = FluxRuntime.renderTheme(
+            instance: instance,
+            installId: installID,
+            canvas: canvas,
+            powerFX: powerFX,
+            reactiveFX: reactiveFX,
+            snapshot: snapshot,
+            overrideScreen: overrideScreen
+        )
+    }
+
+    func renderBoost(
+        installID: String,
+        canvas: DashCanvas,
+        context: BoostEffectContext
+    ) -> Bool {
+        guard let store,
+              let instance = previewInstance(for: installID, from: store),
+              instance.program.boostFunctionId != nil else {
+            return false
+        }
+        let overrideScreen = store.resolveDialectScreen(for: canvas.screen)
+        return FluxRuntime.renderBoost(
+            instance: instance,
+            installId: installID,
+            canvas: canvas,
+            ctx: context,
+            overrideScreen: overrideScreen
+        ) == nil
+    }
+
+    private func previewInstance(for installID: String, from store: HotThemeStore) -> FluxModuleInstance? {
+        guard let program = store.compiledProgram(for: installID) else { return nil }
+        if let existing: FluxModuleInstance = lock.withLock({
+            guard let inst = previewInstances[installID],
+                  inst.program.sourceSha256 == program.sourceSha256,
+                  inst.program.engineVersion == program.engineVersion else {
+                return nil
+            }
+            return inst
+        }) {
+            return existing
+        }
+        guard let created = try? FluxRuntime.instantiate(program: program) else {
+            return nil
+        }
+        lock.withLock {
+            previewOrder.removeAll { $0 == installID }
+            previewOrder.append(installID)
+            previewInstances[installID] = created
+            while previewOrder.count > Self.maxCachedInstances {
+                let oldest = previewOrder.removeFirst()
+                previewInstances.removeValue(forKey: oldest)
+            }
+        }
+        return created
     }
 }

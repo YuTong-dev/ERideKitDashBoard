@@ -832,6 +832,7 @@ public final class ThemeRegistryClient: @unchecked Sendable {
             entryFile: m.entryFile,
             entry: m.entry,
             nitroEntry: m.nitroEntry,
+            staticEntry: m.staticEntry,
             previewPath: nil,
             packageSizeBytes: swiftRes.data.count,
             capabilities: m.capabilities,

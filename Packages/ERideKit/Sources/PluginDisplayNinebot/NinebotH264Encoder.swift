@@ -121,20 +121,25 @@ public final class NinebotH264Encoder: @unchecked Sendable {
     private let sessionLock = NSLock()
     private var session: VTCompressionSession?
     private let callbackBox = H264CallbackBox()
-    private let fps: Int
+    private var currentFPS: Int
+    private var currentBitrate: Int
+    private let maxKeyFrameIntervalSeconds: Double
 
     public init(
         width: Int,
         height: Int,
         fps: Int,
         bitrate: Int,
+        maxKeyFrameIntervalSeconds: Double = 2.5,
         profileLevel: CFString = kVTProfileLevel_H264_Baseline_AutoLevel,
         output: @escaping @Sendable (Result<H264EncodedFrame, Error>) -> Void
     ) throws {
         guard width >= 2, height >= 2, width <= 4096, height <= 4096 else {
             throw H264EncoderError.create(kVTParameterErr)
         }
-        self.fps = max(1, fps)
+        self.currentFPS = max(1, min(60, fps))
+        self.currentBitrate = max(250_000, bitrate)
+        self.maxKeyFrameIntervalSeconds = max(0.5, min(10.0, maxKeyFrameIntervalSeconds.isFinite ? maxKeyFrameIntervalSeconds : 2.5))
         callbackBox.handler = output
 
         let attributes: [CFString: Any] = [
@@ -175,19 +180,65 @@ public final class NinebotH264Encoder: @unchecked Sendable {
     }
 
     private func configure(_ created: VTCompressionSession, bitrate: Int, profileLevel: CFString) throws {
+        let safeBitrate = max(250_000, bitrate)
+        currentBitrate = safeBitrate
         try set(kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         try set(kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         try set(kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
-        try set(kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
-        try set(kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: max(fps, 15) as CFNumber)
-        try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 1 as CFNumber)
-        let byteLimit = max(1, bitrate * 3 / 2 / 8)
-        try set(kVTCompressionPropertyKey_DataRateLimits, value: [byteLimit, 1] as CFArray)
-        try? set(kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
+        try set(kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: safeBitrate))
+        try set(kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: currentFPS))
+        let gopFrames = max(15, Int((Double(currentFPS) * maxKeyFrameIntervalSeconds).rounded()))
+        try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: gopFrames))
+        try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: maxKeyFrameIntervalSeconds))
+        applyDataRateLimitsLocked(bitrate: safeBitrate)
+        try? set(kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
         try? set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
         let prepareStatus = VTCompressionSessionPrepareToEncodeFrames(created)
         guard prepareStatus == noErr else { throw H264EncoderError.prepare(prepareStatus) }
+    }
+
+    private func applyDataRateLimitsLocked(bitrate: Int) {
+        // Tighten peak burst envelope to 1.25x over a 0.5s window (with 1.0s fallback if rejected by codec).
+        let halfSecByteLimit = max(1, Int((Double(bitrate) * 1.25 / 8.0 * 0.5).rounded()))
+        let halfSecLimit: [NSNumber] = [NSNumber(value: halfSecByteLimit), NSNumber(value: 0.5)]
+        if (try? set(kVTCompressionPropertyKey_DataRateLimits, value: halfSecLimit as CFArray)) == nil {
+            let oneSecByteLimit = max(1, Int((Double(bitrate) * 1.25 / 8.0).rounded()))
+            let oneSecLimit: [NSNumber] = [NSNumber(value: oneSecByteLimit), NSNumber(value: 1.0)]
+            try? set(kVTCompressionPropertyKey_DataRateLimits, value: oneSecLimit as CFArray)
+        }
+    }
+
+    /// Hot-updates target bitrate and burst rate limits without rebuilding the `VTCompressionSession`.
+    @discardableResult
+    public func updateBitrate(_ newBitrate: Int) -> Bool {
+        let safe = max(250_000, newBitrate)
+        return sessionLock.withLock {
+            guard session != nil else { return false }
+            guard safe != currentBitrate else { return true }
+            guard (try? set(kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: safe))) != nil else {
+                return false
+            }
+            currentBitrate = safe
+            applyDataRateLimitsLocked(bitrate: safe)
+            return true
+        }
+    }
+
+    /// Hot-updates expected frame rate and GOP frame count without rebuilding the `VTCompressionSession`.
+    @discardableResult
+    public func updateExpectedFrameRate(_ newFPS: Int) -> Bool {
+        let safeFPS = max(1, min(60, newFPS))
+        return sessionLock.withLock {
+            guard session != nil else { return false }
+            guard safeFPS != currentFPS else { return true }
+            guard (try? set(kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: safeFPS))) != nil else {
+                return false
+            }
+            currentFPS = safeFPS
+            let gopFrames = max(15, Int((Double(safeFPS) * maxKeyFrameIntervalSeconds).rounded()))
+            try? set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: gopFrames))
+            return true
+        }
     }
 
     deinit { invalidate() }
@@ -203,7 +254,7 @@ public final class NinebotH264Encoder: @unchecked Sendable {
                 session,
                 imageBuffer: pixelBuffer,
                 presentationTimeStamp: presentationTime,
-                duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+                duration: CMTime(value: 1, timescale: CMTimeScale(currentFPS)),
                 frameProperties: properties,
                 sourceFrameRefcon: nil,
                 infoFlagsOut: &flags

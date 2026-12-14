@@ -487,6 +487,7 @@ public enum HotThemePackageParser {
         let mirrors = (parseStringArray(root["mirrors"]) ?? []).filter { $0.hasPrefix("https://") }
         let nitroEntry = (root["nitroEntry"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? (root["boostEntry"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let staticEntry = (root["staticEntry"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let preview = (root["preview"] as? String).flatMap { try? SafeZipExtractor.sanitizeRelativePath($0, allowDirectoryTrailingSlash: false) }?.nilIfEmpty
 
         let capObj = root["capabilities"] as? [String: Any] ?? [:]
@@ -538,6 +539,7 @@ public enum HotThemePackageParser {
             entryFile: cleanEntryFile,
             entry: entry,
             nitroEntry: nitroEntry,
+            staticEntry: staticEntry,
             preview: preview,
             assets: assets,
             capabilities: caps,
@@ -620,6 +622,7 @@ public enum HotThemePackageParser {
                 entryFile: path,
                 entry: entry,
                 nitroEntry: kv["nitroEntry"]?.nilIfEmpty ?? kv["boostEntry"]?.nilIfEmpty,
+                staticEntry: kv["staticEntry"]?.nilIfEmpty,
                 preview: previewPath,
                 assets: assetPaths,
                 capabilities: HotThemeCapabilityFlags(

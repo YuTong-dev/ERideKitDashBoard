@@ -660,4 +660,121 @@ final class PluginDisplayNinebotTests: XCTestCase {
             }
         }
     }
+
+    func testCongestionGovernorAIMDBitrateStepwiseFPSAndDVFSRamp() {
+        var gov = NinebotCongestionGovernor(
+            initialBitrateBps: 1_200_000,
+            minBitrateBps: 550_000,
+            maxBitrateBps: 1_450_000,
+            maxTargetFPS: 30
+        )
+        XCTAssertEqual(gov.targetBitrateBps, 1_200_000)
+        XCTAssertEqual(gov.effectiveFPSCap, 30)
+
+        // 1. Sustained high RTT (>180ms) triggers multiplicative bitrate decrease + stepwise FPS downshift.
+        gov.observeRTT(210.0, at: 10.0)
+        gov.observeRTT(220.0, at: 10.5)
+        XCTAssertTrue(gov.isInCooldown(at: 10.55))
+        XCTAssertLessThan(gov.targetBitrateBps, 1_200_000)
+        XCTAssertGreaterThanOrEqual(gov.targetBitrateBps, 550_000)
+        XCTAssertEqual(gov.effectiveFPSCap, 24)
+
+        // Additional severe congestion steps FPS down further along [30 -> 24 -> 18 -> 12].
+        gov.observeRTT(230.0, at: 12.2)
+        gov.observeRTT(240.0, at: 12.7)
+        XCTAssertEqual(gov.effectiveFPSCap, 18)
+
+        // 2. Healthy RTT (<70ms) raises one-shot recovery IDR signal and slowly recovers bitrate & FPS cap.
+        gov.observeRTT(35.0, at: 13.5)
+        XCTAssertTrue(gov.consumeRecoveryKeyframeRequest())
+        XCTAssertFalse(gov.consumeRecoveryKeyframeRequest())
+
+        let brBeforeRecovery = gov.targetBitrateBps
+        gov.observeRTT(30.0, at: 16.0)
+        gov.observeRTT(28.0, at: 16.5)
+        gov.observeRTT(25.0, at: 17.0)
+        XCTAssertGreaterThan(gov.targetBitrateBps, brBeforeRecovery)
+        XCTAssertLessThanOrEqual(gov.targetBitrateBps, 1_450_000)
+
+        // Raising/lowering user maxTargetFPS clamps effectiveFPSCap cleanly.
+        gov.setMaxTargetFPS(15)
+        XCTAssertLessThanOrEqual(gov.effectiveFPSCap, 15)
+
+        // 3. Consecutive oversized frames trim bitrate cleanly.
+        let brBeforeOversized = gov.targetBitrateBps
+        gov.recordEncodedFrame(packetCount: 22, isKeyframe: false, at: 20.0)
+        gov.recordEncodedFrame(packetCount: 25, isKeyframe: false, at: 20.1)
+        XCTAssertLessThanOrEqual(gov.targetBitrateBps, brBeforeOversized)
+
+        // 3b. 7-inch governor with higher packet limits must not falsely throttle normal 7-inch frames.
+        var gov7 = NinebotCongestionGovernor(
+            initialBitrateBps: 2_000_000,
+            minBitrateBps: 900_000,
+            maxBitrateBps: 2_200_000,
+            maxTargetFPS: 30,
+            maxKeyframePackets: 85,
+            maxPFramePackets: 34
+        )
+        gov7.recordEncodedFrame(packetCount: 55, isKeyframe: true, at: 20.0)
+        gov7.recordEncodedFrame(packetCount: 60, isKeyframe: true, at: 20.1)
+        gov7.recordEncodedFrame(packetCount: 24, isKeyframe: false, at: 20.2)
+        gov7.recordEncodedFrame(packetCount: 26, isKeyframe: false, at: 20.3)
+        XCTAssertEqual(gov7.targetBitrateBps, 2_000_000)
+
+        // 4. DVFS idle-wakeup ramp (>0.25s frame gap): 70% -> 100% over 0.40s & defers periodic IDR for 0.25s.
+        XCTAssertTrue(gov.shouldSendFrame(at: 30.0))
+        XCTAssertTrue(gov.shouldSendFrame(at: 30.40))
+        let rampStartBr = gov.effectiveBitrateBps(at: 30.40)
+        let rampMidBr = gov.effectiveBitrateBps(at: 30.60)
+        let rampEndBr = gov.effectiveBitrateBps(at: 30.85)
+        XCTAssertLessThanOrEqual(rampStartBr, rampMidBr)
+        XCTAssertLessThanOrEqual(rampMidBr, rampEndBr)
+        XCTAssertEqual(rampEndBr, gov.targetBitrateBps)
+        XCTAssertTrue(gov.shouldDeferPeriodicKeyframe(at: 30.50))
+        XCTAssertFalse(gov.shouldDeferPeriodicKeyframe(at: 30.70))
+    }
+
+    func testUDPPacingPlanRespectsFrameWindowBounds() {
+        let packetCounts = [1, 2, 3, 4, 8, 15, 24, 45, 90, 150]
+        let frameRates = [15.0, 24.0, 30.0, 60.0]
+
+        for fps in frameRates {
+            let interval = 1.0 / fps
+            for count in packetCounts {
+                let plan = NinebotUDPPacingPlan.compute(packetCount: count, frameIntervalSeconds: interval)
+                XCTAssertGreaterThanOrEqual(plan.batchSize, 1)
+                if count <= 3 {
+                    XCTAssertEqual(plan.interBatchDelayMicroseconds, 0)
+                    XCTAssertEqual(plan.totalPacingWindowSeconds, 0.0)
+                } else {
+                    XCTAssertLessThanOrEqual(
+                        plan.totalPacingWindowSeconds,
+                        interval * 0.60 + 1e-6,
+                        "Pacing window exceeded 60% of frame period for count=\(count), fps=\(fps)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testH264EncoderHotUpdateAndDisplayLifecycleTransitionSafety() throws {
+        let encoder = try NinebotH264Encoder(
+            width: 160,
+            height: 120,
+            fps: 15,
+            bitrate: 1_200_000,
+            maxKeyFrameIntervalSeconds: 2.5
+        ) { _ in }
+        XCTAssertTrue(encoder.updateBitrate(850_000))
+        XCTAssertTrue(encoder.updateExpectedFrameRate(24))
+        encoder.invalidate()
+        XCTAssertFalse(encoder.updateBitrate(700_000))
+        XCTAssertFalse(encoder.updateExpectedFrameRate(15))
+
+        let plugin = NinebotDisplayPlugin()
+        plugin.handleAppLifecycleTransition(inBackground: true)
+        plugin.handleAppLifecycleTransition(inBackground: false)
+        plugin.stop()
+        plugin.handleAppLifecycleTransition(inBackground: true)
+    }
 }

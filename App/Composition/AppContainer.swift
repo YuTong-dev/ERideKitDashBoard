@@ -101,6 +101,7 @@ final class AppContainer: ObservableObject {
         var displayDemandActive: Bool = false
         private var previewDispatchInFlight: Bool = false
         private var fullscreenDispatchInFlight: Bool = false
+        private var lastPreviewCaptureUptime: TimeInterval = 0
         private var lastHTTPJPEGUptime: TimeInterval = 0
         var frameGate = DashboardFrameGate()
 
@@ -228,6 +229,7 @@ final class AppContainer: ObservableObject {
         func wakeFrameGate(at now: TimeInterval) {
             lock.withLock {
                 frameGate.wakeImmediately(at: now)
+                lastPreviewCaptureUptime = 0
             }
         }
 
@@ -280,30 +282,44 @@ final class AppContainer: ObservableObject {
             }
         }
 
-        func shouldRenderFrame(
+        func shouldRenderVisualState(
             at now: TimeInterval,
             effectiveFPS: Int,
             idleGateEnabled: Bool,
-            speedKmh: Double?,
-            powerWatts: Double?,
+            snapshot: UnifiedRideSnapshot,
+            themeID: String,
             themeHasAmbientAnimation: Bool
         ) -> Bool {
             lock.withLock {
-                frameGate.shouldRenderFrame(
+                frameGate.shouldRenderVisualState(
                     at: now,
                     targetFPS: effectiveFPS,
                     idleGateEnabled: idleGateEnabled,
-                    speedKmh: speedKmh,
-                    powerWatts: powerWatts,
+                    snapshot: snapshot,
+                    themeID: themeID,
                     themeHasAmbientAnimation: themeHasAmbientAnimation
                 )
             }
         }
 
-        func tryBeginPreviewDispatch() -> Bool {
+        func nextFrameDelay(at now: TimeInterval) -> TimeInterval {
+            lock.withLock {
+                frameGate.nextFrameDelay(at: now)
+            }
+        }
+
+        func shouldCaptureUIPreview(now: TimeInterval) -> Bool {
+            lock.withLock {
+                guard !previewDispatchInFlight else { return false }
+                return (now - lastPreviewCaptureUptime) >= 0.10
+            }
+        }
+
+        func tryBeginPreviewDispatch(now: TimeInterval) -> Bool {
             lock.withLock {
                 guard !previewDispatchInFlight else { return false }
                 previewDispatchInFlight = true
+                lastPreviewCaptureUptime = now
                 return true
             }
         }
@@ -311,6 +327,13 @@ final class AppContainer: ObservableObject {
         func finishPreviewDispatch() {
             lock.withLock {
                 previewDispatchInFlight = false
+            }
+        }
+
+        func peekShouldEncodeHTTPJPEG(now: TimeInterval, hasViewers: Bool) -> Bool {
+            let interval = hasViewers ? 0.10 : 1.0
+            return lock.withLock {
+                (now - lastHTTPJPEGUptime) >= interval
             }
         }
 
@@ -336,11 +359,78 @@ final class AppContainer: ObservableObject {
         }
     }
 
+    private final class RenderPumpTimerBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var timer: DispatchSourceTimer?
+        private var wakeGeneration: UInt64 = 0
+
+        deinit { cancel() }
+
+        var currentGeneration: UInt64 {
+            lock.withLock { wakeGeneration }
+        }
+
+        func replace(with newTimer: DispatchSourceTimer) {
+            let old: DispatchSourceTimer? = lock.withLock {
+                let prev = timer
+                timer = newTimer
+                return prev
+            }
+            old?.cancel()
+        }
+
+        func wakeNow() {
+            lock.withLock {
+                wakeGeneration &+= 1
+                timer?.schedule(
+                    deadline: .now() + .milliseconds(1),
+                    repeating: .never,
+                    leeway: .milliseconds(1)
+                )
+            }
+        }
+
+        func scheduleIfNotWoken(after delaySeconds: TimeInterval, expectedGeneration: UInt64) {
+            let clamped = max(0.001, min(1.0, delaySeconds.isFinite ? delaySeconds : 0.016))
+            let ns = Int(clamped * 1_000_000_000.0)
+            lock.withLock {
+                guard wakeGeneration == expectedGeneration else { return }
+                timer?.schedule(
+                    deadline: .now() + .nanoseconds(ns),
+                    repeating: .never,
+                    leeway: .milliseconds(2)
+                )
+            }
+        }
+
+        func schedule(after delaySeconds: TimeInterval) {
+            let clamped = max(0.001, min(1.0, delaySeconds.isFinite ? delaySeconds : 0.016))
+            let ns = Int(clamped * 1_000_000_000.0)
+            lock.withLock {
+                timer?.schedule(
+                    deadline: .now() + .nanoseconds(ns),
+                    repeating: .never,
+                    leeway: .milliseconds(2)
+                )
+            }
+        }
+
+        func cancel() {
+            let old: DispatchSourceTimer? = lock.withLock {
+                let prev = timer
+                timer = nil
+                return prev
+            }
+            old?.cancel()
+        }
+    }
+
     private let renderBox = RenderBox()
     private let renderQueue = DispatchQueue(label: "com.eridekit.dashboard.renderPump", qos: .userInitiated)
     private let renderTickInFlightLock = NSLock()
     private var renderTickInFlight = false
-    private var renderPumpTimer: DispatchSourceTimer?
+    private let renderPumpTimerBox = RenderPumpTimerBox()
+    private var lastNotifiedDisplayBackground: Bool = false
 
     private var uiTimer: Timer?
     private var currentUITickInterval: TimeInterval = 0.05
@@ -394,13 +484,15 @@ final class AppContainer: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.renderer.evictHotThemeSprites(installId: installId)
+                self.renderer.clearStaticCaches()
+                self.fullscreenSurface.clearStaticCaches()
                 self.httpServer.setAvailableThemes(self.availableThemes)
                 self.sessionVM.bumpHotThemesRevision()
                 let cur = self.preferences.selectedThemeID
                 if cur.hasPrefix(ThemeSelection.hotPrefix), !self.hotThemeStore.isInstalled(cur) {
                     self.selectTheme(ThemeRegistry.defaultThemeID)
                 }
-                self.renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+                self.wakeRenderPumpNow()
             }
         }
         self.httpServer.setAvailableThemes(self.availableThemes)
@@ -852,9 +944,32 @@ final class AppContainer: ObservableObject {
             }
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
-            .sink { _ in
-                loggerForHTTP.log("收到系统内存警告，同步落盘诊断日志", category: "SESSION")
+            .sink { [weak self] _ in
+                loggerForHTTP.log("收到系统内存警告，清理瞬态渲染缓存并同步落盘诊断日志", category: "SESSION")
                 loggerForHTTP.flushArchive()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.renderer.clearTransientCaches()
+                    self.fullscreenSurface.clearTransientCaches()
+                    let activeTheme = self.canonicalThemeID(self.preferences.selectedThemeID)
+                    self.hotThemeStore.evictInactiveRuntimeInstances(
+                        keeping: activeTheme.hasPrefix(ThemeSelection.hotPrefix) ? activeTheme : nil
+                    )
+                }
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.notifyDisplayLifecycleTransition(inBackground: true)
+                }
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.notifyDisplayLifecycleTransition(inBackground: false)
+                }
             }
             .store(in: &cancellables)
         let box = renderBox
@@ -1003,6 +1118,7 @@ final class AppContainer: ObservableObject {
         let slotBindings = SlotPeripheralBindings.decode(from: profile)
 
         // 2. Slot 2: Display Output
+        lastNotifiedDisplayBackground = isInBackground
         if let display = PluginRegistry.makeDisplayOutput(for: profile) {
             bindDisplayCallbacks(display)
             displayOutput = display
@@ -1068,9 +1184,6 @@ final class AppContainer: ObservableObject {
                     guard let self, let client, self.controllerClient === client else { return }
                     self.persistResolvedControllerPeripheral(id: newID, name: newName)
                 }
-            }
-            client.onLog = { [weak self] msg in
-                self?.logger.log(msg, category: "CTRL")
             }
             let controllerSecret = loadControllerPassword(for: profile)
             let runtimeCtrlProfile = PluginRegistry.runtimeControllerProfile(from: profile, secret: controllerSecret)
@@ -1156,6 +1269,7 @@ final class AppContainer: ObservableObject {
 
     private func bindDisplayCallbacks(_ display: any DisplayOutputPort) {
         let box = renderBox
+        let timerBox = renderPumpTimerBox
         let dashRenderer = renderer
 
         display.onStatsChanged = { [weak self, weak display] stats in
@@ -1182,6 +1296,9 @@ final class AppContainer: ObservableObject {
         display.onDemandChanged = { [weak self, weak display] demanded in
             if let display {
                 box.setDisplayDemandActive(demanded, for: display)
+            }
+            if demanded {
+                timerBox.wakeNow()
             }
             Task { @MainActor [weak self, weak display] in
                 guard let self, let display, self.displayOutput === display else { return }
@@ -1590,27 +1707,46 @@ final class AppContainer: ObservableObject {
 
     // MARK: - Push-Driven Render Pump
 
+    private func notifyDisplayLifecycleTransition(inBackground: Bool) {
+        guard lastNotifiedDisplayBackground != inBackground else { return }
+        lastNotifiedDisplayBackground = inBackground
+        displayOutput?.handleAppLifecycleTransition(inBackground: inBackground)
+    }
+
+    private func wakeRenderPumpNow(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        renderBox.wakeFrameGate(at: now)
+        renderPumpTimerBox.wakeNow()
+    }
+
     private func startRenderPumpTimer() {
-        renderPumpTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: renderQueue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(16), leeway: .milliseconds(4))
+        let timerBox = renderPumpTimerBox
         let box = renderBox
         let dashRenderer = renderer
         let fsSurface = fullscreenSurface
         let server = httpServer
         let tVM = telemetryVM
         timer.setEventHandler { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                timerBox.cancel()
+                return
+            }
             let entered = self.renderTickInFlightLock.withLock { () -> Bool in
                 guard !self.renderTickInFlight else { return false }
                 self.renderTickInFlight = true
                 return true
             }
-            guard entered else { return }
+            guard entered else {
+                timerBox.schedule(after: 0.004)
+                return
+            }
+            let tickGen = timerBox.currentGeneration
+            var nextDelay: TimeInterval = 0.050
             defer {
                 self.renderTickInFlightLock.withLock {
                     self.renderTickInFlight = false
                 }
+                timerBox.scheduleIfNotWoken(after: nextDelay, expectedGeneration: tickGen)
             }
 
             autoreleasepool {
@@ -1623,7 +1759,10 @@ final class AppContainer: ObservableObject {
                 let needHTTP = state.httpPreviewActive && state.hasHTTPViewers
                 let needFullscreen = !state.appInBackground && state.fullscreenVisible && state.fullscreenScreenProfile != nil
                 let needPreview = !state.appInBackground && state.previewVisible
-                guard needStream || needHTTP || needPreview || needFullscreen else { return }
+                guard needStream || needHTTP || needPreview || needFullscreen else {
+                    nextDelay = 0.120
+                    return
+                }
 
                 let now = ProcessInfo.processInfo.systemUptime
                 let themeDesc = dashRenderer.hotThemeDelegate?.descriptor(forInstallID: state.themeID)
@@ -1641,20 +1780,25 @@ final class AppContainer: ObservableObject {
                 }
 
                 let effectiveIdleGate = needStream ? state.idleFrameGateEnabled : true
-                guard box.shouldRenderFrame(
+                guard box.shouldRenderVisualState(
                     at: now,
                     effectiveFPS: desiredFPS,
                     idleGateEnabled: effectiveIdleGate,
-                    speedKmh: state.signals.snapshot.speedKmh,
-                    powerWatts: state.signals.snapshot.powerWatts,
+                    snapshot: state.signals.snapshot,
+                    themeID: state.themeID,
                     themeHasAmbientAnimation: themeDesc.hasAmbientAnimation
-                ) else { return }
+                ) else {
+                    nextDelay = box.nextFrameDelay(at: now)
+                    return
+                }
 
                 var signals = state.signals
                 signals.nowUptime = now
 
                 if needStream || needHTTP || (needPreview && !needFullscreen) {
-                    let capturePreview = (needPreview && !needFullscreen) || state.httpPreviewActive
+                    let wantUIPreview = needPreview && !needFullscreen && box.shouldCaptureUIPreview(now: now)
+                    let wantHTTPPreview = state.httpPreviewActive && box.peekShouldEncodeHTTPJPEG(now: now, hasViewers: state.hasHTTPViewers)
+                    let capturePreview = wantUIPreview || wantHTTPPreview
                     if let rendered = dashRenderer.renderPixelBufferWithOptionalPreview(
                         themeID: state.themeID,
                         signals: signals,
@@ -1666,7 +1810,7 @@ final class AppContainer: ObservableObject {
                             display.submitFrame(frame)
                         }
                         if let cgImg = rendered.previewImage {
-                            if needPreview && !needFullscreen && box.tryBeginPreviewDispatch() {
+                            if wantUIPreview && box.tryBeginPreviewDispatch(now: now) {
                                 Task { @MainActor in
                                     tVM.updatePreviewImage(cgImg)
                                     box.finishPreviewDispatch()
@@ -1696,10 +1840,13 @@ final class AppContainer: ObservableObject {
                         box.finishFullscreenDispatch()
                     }
                 }
+
+                nextDelay = box.nextFrameDelay(at: ProcessInfo.processInfo.systemUptime)
             }
         }
+        timerBox.replace(with: timer)
+        timer.schedule(deadline: .now(), repeating: .never, leeway: .milliseconds(2))
         timer.resume()
-        renderPumpTimer = timer
     }
 
     // MARK: - Auto-Ride State Machine
@@ -2316,9 +2463,20 @@ final class AppContainer: ObservableObject {
     }
 
     func selectTheme(_ rawThemeID: String) {
+        let previous = canonicalThemeID(preferences.selectedThemeID)
         let canonical = canonicalThemeID(rawThemeID)
         preferences.selectedThemeID = canonical
-        renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+        if previous != canonical {
+            renderer.clearStaticCaches()
+            fullscreenSurface.clearStaticCaches()
+            if previous.hasPrefix(ThemeSelection.hotPrefix) {
+                renderer.evictHotThemeSprites(installId: previous)
+            }
+            hotThemeStore.evictInactiveRuntimeInstances(
+                keeping: canonical.hasPrefix(ThemeSelection.hotPrefix) ? canonical : nil
+            )
+        }
+        wakeRenderPumpNow()
         syncThemeAppearanceToVehicleHead()
         let desc = resolvedThemeDescriptor(forID: canonical)
         logger.log("切换仪表主题：\(desc.displayName)", category: "UI")
@@ -2340,7 +2498,7 @@ final class AppContainer: ObservableObject {
 
     func setPhoneDashboardHiDPIEnabled(_ enabled: Bool) {
         preferences.phoneDashboardHiDPIEnabled = enabled
-        renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+        wakeRenderPumpNow()
     }
 
     func setBoostEnabled(_ enabled: Bool) {
@@ -2352,12 +2510,15 @@ final class AppContainer: ObservableObject {
                 strobeDelaySec: preferences.boostStrobeDelaySec
             )
         )
-        renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+        wakeRenderPumpNow()
     }
 
     func setFullscreenScreenProfile(_ profile: DashScreenProfile?) {
         telemetryVM.updateFullscreenScreenProfile(profile)
         renderBox.setFullscreenScreenProfile(profile)
+        if profile != nil {
+            wakeRenderPumpNow()
+        }
     }
 
     func setDemoMode(_ enabled: Bool) {
@@ -2369,13 +2530,13 @@ final class AppContainer: ObservableObject {
                 evaluateAutoRide(now: now)
             }
         }
-        renderBox.wakeFrameGate(at: now)
+        wakeRenderPumpNow(at: now)
         updateTickLoopCadence()
     }
 
     func setKeepoutDebug(_ enabled: Bool) {
         preferences.keepoutDebugOverlay = enabled
-        renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+        wakeRenderPumpNow()
     }
 
     func setAppearanceMode(_ mode: AppAppearanceMode) {
@@ -2442,7 +2603,7 @@ final class AppContainer: ObservableObject {
         renderBox.setPreviewVisible(!isInBackground && (isDashboardTabSelected || isFullscreenPreviewVisible))
         navigationEngine.fullScreenMapCoverage = visible
         if visible {
-            renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+            wakeRenderPumpNow()
         } else {
             telemetryVM.updateFullscreenImage(nil)
             telemetryVM.updateFullscreenScreenProfile(nil)
@@ -2480,17 +2641,30 @@ final class AppContainer: ObservableObject {
         fx.displayedPowerW = sample.powerWatts ?? 0
         fx.powerFraction = max(0, min(1, (sample.powerWatts ?? 0) / max(500, signals.maxPowerWatts)))
         let rc = DashRenderContext(screenProfile: screenProfile, signals: signals, fx: fx)
-        let dashRenderer = renderer
+        let hotStore = hotThemeStore
         let descriptors = availableThemes
 
-        renderQueue.async {
-            for desc in descriptors {
-                if let img = dashRenderer.renderCGImage(themeID: desc.id, context: rc) {
-                    Task { @MainActor in
-                        completion(desc.id, img)
+        Task.detached(priority: .utility) {
+            let thumbRenderer = DashboardRenderer(fontCache: .shared, spriteCacheByteLimit: 12 * 1024 * 1024)
+            let isolatedDelegate = hotStore.makeIsolatedPreviewDelegate()
+            let thumbSurface = RenderSurfaceContext()
+            thumbRenderer.hotThemeDelegate = isolatedDelegate
+            thumbRenderer.spriteCache.setAssetURLResolver { [weak hotStore] key in
+                hotStore?.resolveAssetURL(scopedKey: key)
+            }
+            withExtendedLifetime(isolatedDelegate) {
+                for desc in descriptors {
+                    if Task.isCancelled { break }
+                    if let img = thumbRenderer.renderCGImage(themeID: desc.id, context: rc, surface: thumbSurface) {
+                        Task { @MainActor in
+                            completion(desc.id, img)
+                        }
                     }
                 }
             }
+            thumbRenderer.hotThemeDelegate = nil
+            thumbRenderer.clearTransientCaches(surface: thumbSurface)
+            thumbRenderer.clearSpriteCache()
         }
     }
 
@@ -2498,6 +2672,7 @@ final class AppContainer: ObservableObject {
         switch phase {
         case .active:
             isInBackground = false
+            notifyDisplayLifecycleTransition(inBackground: false)
             syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
             renderBox.setAppInBackground(false)
@@ -2508,7 +2683,7 @@ final class AppContainer: ObservableObject {
                 _ = keepAlive.start()
             }
             updateTickLoopCadence()
-            renderBox.wakeFrameGate(at: ProcessInfo.processInfo.systemUptime)
+            wakeRenderPumpNow()
         case .inactive:
             if needsBackgroundKeepAlive && preferences.keepAliveEnabled {
                 _ = keepAlive.start()
@@ -2516,6 +2691,7 @@ final class AppContainer: ObservableObject {
             logger.flushArchive()
         case .background:
             isInBackground = true
+            notifyDisplayLifecycleTransition(inBackground: true)
             syncControllerBackgroundStandby()
             syncBatteryBackgroundStandby()
             renderBox.setAppInBackground(true)

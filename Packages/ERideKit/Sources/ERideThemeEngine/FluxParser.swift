@@ -838,23 +838,48 @@ public enum FluxParser {
         }
 
         private func parseIfStmt() throws -> FluxStmt {
-            let line = next().line
-            let conditions = try parseConditionList()
-            let thenBody = try parseBlock()
-            var elseBody: [FluxStmt]? = nil
-            let savedPos = pos
-            skipSep()
-            if current.kind == .kwElse {
-                _ = next()
-                if current.kind == .kwIf {
-                    elseBody = [try parseIfStmt()]
+            var branches: [(conditions: [FluxBindingCondition], thenBody: [FluxStmt], line: Int)] = []
+            var trailingElse: [FluxStmt]? = nil
+
+            while true {
+                let line = next().line
+                let conditions = try parseConditionList()
+                let thenBody = try parseBlock()
+                branches.append((conditions: conditions, thenBody: thenBody, line: line))
+
+                let savedPos = pos
+                skipSep()
+                if current.kind == .kwElse {
+                    _ = next()
+                    if current.kind == .kwIf {
+                        continue
+                    } else {
+                        trailingElse = try parseBlock()
+                        break
+                    }
                 } else {
-                    elseBody = try parseBlock()
+                    pos = savedPos
+                    break
                 }
-            } else {
-                pos = savedPos
             }
-            return .ifStmt(conditions: conditions, thenBody: thenBody, elseBody: elseBody, line: line)
+
+            var currentElse = trailingElse
+            var idx = branches.count - 1
+            while idx >= 0 {
+                let b = branches[idx]
+                let node: FluxStmt = .ifStmt(
+                    conditions: b.conditions,
+                    thenBody: b.thenBody,
+                    elseBody: currentElse,
+                    line: b.line
+                )
+                if idx == 0 {
+                    return node
+                }
+                currentElse = [node]
+                idx -= 1
+            }
+            return .ifStmt(conditions: [], thenBody: [], elseBody: nil, line: 0)
         }
 
         private func parseSwitchStmt() throws -> FluxStmt {

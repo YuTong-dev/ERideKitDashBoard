@@ -14,6 +14,36 @@ enum ThemeClusterHelpers {
         withTopBloom: Bool = true,
         alpha: Double = 1.0
     ) {
+        if canvas.tryDrawCachedChromeBezel(
+            cx: cx,
+            cy: cy,
+            radius: radius,
+            outerWidth: outerWidth,
+            withTopBloom: withTopBloom,
+            alpha: alpha
+        ) {
+            return
+        }
+        drawMachinedChromeBezelVector(
+            canvas: canvas,
+            cx: cx,
+            cy: cy,
+            radius: radius,
+            outerWidth: outerWidth,
+            withTopBloom: withTopBloom,
+            alpha: alpha
+        )
+    }
+
+    static func drawMachinedChromeBezelVector(
+        canvas: DashCanvas,
+        cx: Double,
+        cy: Double,
+        radius: Double,
+        outerWidth: Double,
+        withTopBloom: Bool,
+        alpha: Double
+    ) {
         let lw = dMax(1.4, outerWidth)
         canvas.drawArc(
             cx: cx, cy: cy, radius: radius + lw * 0.62,

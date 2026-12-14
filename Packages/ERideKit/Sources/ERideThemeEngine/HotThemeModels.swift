@@ -199,6 +199,7 @@ public struct HotThemeManifest: Codable, Equatable, Sendable {
     public let entryFile: String
     public let entry: String
     public let nitroEntry: String?
+    public let staticEntry: String?
     public let preview: String?
     public let assets: [String]
     public let capabilities: HotThemeCapabilityFlags
@@ -223,6 +224,7 @@ public struct HotThemeManifest: Codable, Equatable, Sendable {
         entryFile: String,
         entry: String,
         nitroEntry: String? = nil,
+        staticEntry: String? = nil,
         preview: String? = nil,
         assets: [String] = [],
         capabilities: HotThemeCapabilityFlags = HotThemeCapabilityFlags(),
@@ -246,6 +248,7 @@ public struct HotThemeManifest: Codable, Equatable, Sendable {
         self.entryFile = entryFile
         self.entry = entry
         self.nitroEntry = nitroEntry
+        self.staticEntry = staticEntry
         self.preview = preview
         self.assets = assets
         self.capabilities = capabilities
@@ -258,6 +261,10 @@ public struct HotThemeManifest: Codable, Equatable, Sendable {
 
     public var hasCustomBoostEffect: Bool {
         nitroEntry?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    public var hasStaticLayerEntry: Bool {
+        staticEntry?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 }
 
@@ -363,6 +370,7 @@ public struct ThemeRegistryEntry: Codable, Equatable, Sendable, Identifiable {
     public let entryFile: String
     public let entry: String
     public let nitroEntry: String?
+    public let staticEntry: String?
     public let previewPath: String?
     public let packageSizeBytes: Int
     public let capabilities: HotThemeCapabilityFlags
@@ -394,6 +402,7 @@ public struct ThemeRegistryEntry: Codable, Equatable, Sendable, Identifiable {
         entryFile: String,
         entry: String,
         nitroEntry: String? = nil,
+        staticEntry: String? = nil,
         previewPath: String? = nil,
         packageSizeBytes: Int = 0,
         capabilities: HotThemeCapabilityFlags = HotThemeCapabilityFlags(),
@@ -422,6 +431,7 @@ public struct ThemeRegistryEntry: Codable, Equatable, Sendable, Identifiable {
         self.entryFile = entryFile
         self.entry = entry
         self.nitroEntry = nitroEntry
+        self.staticEntry = staticEntry
         self.previewPath = previewPath
         self.packageSizeBytes = packageSizeBytes
         self.capabilities = capabilities

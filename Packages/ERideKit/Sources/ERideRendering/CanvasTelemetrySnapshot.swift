@@ -90,6 +90,10 @@ public struct CanvasTelemetrySnapshot: Equatable, Sendable {
     public var isCharging: Bool
     public var speedHistory: [Double]
     public var timestamp: Date
+    /// Monotonic high-resolution render clock (`RenderSignals.nowUptime`) used to drive smooth
+    /// frame-rate-independent animations (`snapshotClockSec`) without wall-clock quantization stalls.
+    /// Zero when unavailable (in which case `snapshotClockSec` falls back to `timestamp`).
+    public var renderUptime: Double
     public var isSimulated: Bool
     public var dashboardConnected: Bool
     public var maxScaleKmh: Double
@@ -185,18 +189,19 @@ public struct CanvasTelemetrySnapshot: Equatable, Sendable {
             batKind = .none
         }
 
-        let clockSec = s.timestamp.timeIntervalSinceReferenceDate
-        let refUptime = (signals.nowUptime.isFinite && signals.nowUptime > 0)
-            ? signals.nowUptime
-            : (s.uptime.isFinite ? s.uptime : 0)
+        let activeRenderUptime = (signals.nowUptime.isFinite && signals.nowUptime > 0.0) ? signals.nowUptime : 0.0
+        let clockBase = activeRenderUptime > 0.0 ? activeRenderUptime : s.timestamp.timeIntervalSinceReferenceDate
+        let refUptime = activeRenderUptime > 0.0
+            ? activeRenderUptime
+            : (s.uptime.isFinite ? s.uptime : 0.0)
 
         let weatherSnap: CanvasWeatherSnapshot
         if let w = s.weather {
             let rebasedSince: Double
             if w.alertSinceUptime.isFinite && w.alertSinceUptime > 0 && refUptime >= w.alertSinceUptime {
-                rebasedSince = clockSec - (refUptime - w.alertSinceUptime)
+                rebasedSince = clockBase - (refUptime - w.alertSinceUptime)
             } else if w.alertSinceUptime.isFinite && w.alertSinceUptime > 0 {
-                rebasedSince = clockSec
+                rebasedSince = clockBase
             } else {
                 rebasedSince = 0.0
             }
@@ -258,6 +263,7 @@ public struct CanvasTelemetrySnapshot: Equatable, Sendable {
         self.isCharging = s.phoneIsCharging
         self.speedHistory = s.speedHistory.filter(\.isFinite)
         self.timestamp = s.timestamp
+        self.renderUptime = activeRenderUptime
         self.isSimulated = s.isSimulated
         self.dashboardConnected = s.displayConnected
         self.maxScaleKmh = safeScale
@@ -277,7 +283,10 @@ public struct CanvasTelemetrySnapshot: Equatable, Sendable {
 }
 
 public func snapshotClockSec(_ s: CanvasTelemetrySnapshot) -> Double {
-    s.timestamp.timeIntervalSinceReferenceDate
+    if s.renderUptime.isFinite && s.renderUptime > 0.0 {
+        return s.renderUptime
+    }
+    return s.timestamp.timeIntervalSinceReferenceDate
 }
 
 public func snapshotClockText(_ s: CanvasTelemetrySnapshot) -> String {

@@ -346,19 +346,42 @@ public indirect enum FluxResolvedStmt: Codable, Equatable, Sendable {
     case returnStmt(FluxResolvedExpr?)
 }
 
-/// Compiled, slot-indexed FluxVM module ready for execution or `.fluxbc` disk caching.
+/// Compiled, bytecode-backed FluxVM module ready for execution or `.fluxbc` disk caching.
 public struct FluxProgram: Codable, Equatable, Sendable {
     public static let cacheMagic: [UInt8] = [0x46, 0x58, 0x42, 0x43] // "FXBC"
-    public static let engineVersion: Int = 2
+    public static let engineVersion: Int = 3
 
     public let engineVersion: Int
     public let sourceSha256: String
     public let structs: [FluxCompiledStruct]
     public let enums: [FluxCompiledEnum]
-    public let globals: [FluxCompiledGlobal]
-    public let functions: [FluxCompiledFunc]
+    public let globalCount: Int
+    public let bytecode: FluxBytecodeModule
     public let entryFunctionId: Int
+    public let staticEntryFunctionId: Int?
     public let boostFunctionId: Int?
+
+    public init(
+        engineVersion: Int = FluxProgram.engineVersion,
+        sourceSha256: String,
+        structs: [FluxCompiledStruct],
+        enums: [FluxCompiledEnum],
+        globalCount: Int,
+        bytecode: FluxBytecodeModule,
+        entryFunctionId: Int,
+        staticEntryFunctionId: Int? = nil,
+        boostFunctionId: Int? = nil
+    ) {
+        self.engineVersion = engineVersion
+        self.sourceSha256 = sourceSha256
+        self.structs = structs
+        self.enums = enums
+        self.globalCount = globalCount
+        self.bytecode = bytecode
+        self.entryFunctionId = entryFunctionId
+        self.staticEntryFunctionId = staticEntryFunctionId
+        self.boostFunctionId = boostFunctionId
+    }
 
     public func encodeCacheData() throws -> Data {
         let json = try JSONEncoder().encode(self)
@@ -376,9 +399,113 @@ public struct FluxProgram: Codable, Equatable, Sendable {
         let body = Data(bytes[5..<bytes.count])
         guard let prog = try? JSONDecoder().decode(FluxProgram.self, from: body),
               prog.engineVersion == engineVersion,
-              prog.sourceSha256 == expectedSha256 else {
+              prog.sourceSha256 == expectedSha256,
+              prog.validateBytecodeIntegrity() else {
             return nil
         }
         return prog
+    }
+
+    /// Validates all bytecode indices, slot bounds, and jump targets on cache load so a
+    /// corrupted `.fluxbc` file transparently falls back to recompilation instead of trapping.
+    public func validateBytecodeIntegrity() -> Bool {
+        guard globalCount >= 0 else { return false }
+        let fnCount = bytecode.functions.count
+        guard entryFunctionId >= 0 && entryFunctionId < fnCount else { return false }
+        if let sid = staticEntryFunctionId, (sid < 0 || sid >= fnCount) { return false }
+        if let bid = boostFunctionId, (bid < 0 || bid >= fnCount) { return false }
+
+        for st in structs {
+            for fnId in st.computedPropFuncs.values where fnId < 0 || fnId >= fnCount {
+                return false
+            }
+        }
+        for en in enums {
+            for fnId in en.computedPropFuncs.values where fnId < 0 || fnId >= fnCount {
+                return false
+            }
+        }
+        for c in bytecode.constants {
+            if case .userEnum(let tid, let cIdx) = c {
+                guard tid >= 0 && tid < enums.count && cIdx >= 0 else { return false }
+            }
+        }
+
+        func validateFunction(_ fn: FluxBytecodeFunction) -> Bool {
+            guard fn.paramCount >= 0,
+                  fn.localCount >= fn.paramCount,
+                  fn.code.count == fn.lines.count else {
+                return false
+            }
+            let codeLen = fn.code.count
+            let constLen = bytecode.constants.count
+            let nameLen = bytecode.names.count
+            for op in fn.code {
+                switch op {
+                case .loadConst(let idx):
+                    guard idx >= 0 && idx < constLen else { return false }
+                case .loadNull, .pop, .unaryNeg, .unaryNot,
+                     .add, .sub, .mul, .div, .mod,
+                     .eq, .notEq, .lt, .ltEq, .gt, .gtEq,
+                     .bitAnd, .bitOr, .bitXor, .shl, .shr, .assertBool,
+                     .getIndex, .setIndex, .arrayAppendExpr, .contains, .rectInsetBy, .ret:
+                    break
+                case .loadLocal(let slot), .storeLocal(let slot), .storeLocalCopy(let slot),
+                     .compoundAssignLocal(let slot, _), .arrayAppendLocal(let slot):
+                    guard slot >= 0 && slot < fn.localCount else { return false }
+                case .loadGlobal(let slot), .storeGlobalCopy(let slot),
+                     .compoundAssignGlobal(let slot, _), .arrayAppendGlobal(let slot):
+                    guard slot >= 0 && slot < globalCount else { return false }
+                case .jump(let target), .jumpIfNotTrue(let target), .jumpIfTrue(let target),
+                     .jumpIfFalseKeepBool(let target), .jumpIfTrueKeepBool(let target),
+                     .jumpIfNotNilKeep(let target):
+                    guard target >= 0 && target <= codeLen else { return false }
+                case .jumpIfNilOrBindLocal(let slot, let target):
+                    guard slot >= 0 && slot < fn.localCount, target >= 0 && target <= codeLen else { return false }
+                case .forRangeInit(let iterSlot, let upperSlot, _, let exitTarget):
+                    guard iterSlot >= 0 && iterSlot < fn.localCount,
+                          upperSlot >= 0 && upperSlot < fn.localCount,
+                          exitTarget >= 0 && exitTarget <= codeLen else { return false }
+                case .forRangeStep(let iterSlot, let upperSlot, let bodyTarget):
+                    guard iterSlot >= 0 && iterSlot < fn.localCount,
+                          upperSlot >= 0 && upperSlot < fn.localCount,
+                          bodyTarget >= 0 && bodyTarget < codeLen else { return false }
+                case .forEachInit(let seqSlot, let idxSlot, let exitTarget):
+                    guard seqSlot >= 0 && seqSlot < fn.localCount,
+                          idxSlot >= 0 && idxSlot < fn.localCount,
+                          exitTarget >= 0 && exitTarget <= codeLen else { return false }
+                case .forEachLoad(let seqSlot, let idxSlot, let varSlot):
+                    guard seqSlot >= 0 && seqSlot < fn.localCount,
+                          idxSlot >= 0 && idxSlot < fn.localCount,
+                          varSlot >= 0 && varSlot < fn.localCount else { return false }
+                case .forEachStep(let seqSlot, let idxSlot, let bodyTarget):
+                    guard seqSlot >= 0 && seqSlot < fn.localCount,
+                          idxSlot >= 0 && idxSlot < fn.localCount,
+                          bodyTarget >= 0 && bodyTarget < codeLen else { return false }
+                case .makeArray(let count), .stringInterp(let count):
+                    guard count >= 0 else { return false }
+                case .makeStruct(let typeId, let argCount):
+                    guard typeId >= 0 && typeId < structs.count,
+                          argCount == structs[typeId].fieldNames.count else { return false }
+                case .getField(let nameId, let fieldIndex, _), .setField(let nameId, let fieldIndex, _):
+                    guard nameId >= 0 && nameId < nameLen else { return false }
+                    if let fieldIndex, fieldIndex < 0 { return false }
+                case .callUser(let funcId, let argCount):
+                    guard funcId >= 0 && funcId < fnCount,
+                          argCount == bytecode.functions[funcId].paramCount else { return false }
+                case .callHostFunc(_, let argCount),
+                     .callCanvas(_, let argCount),
+                     .callPath(_, let argCount):
+                    guard argCount >= 0 else { return false }
+                }
+            }
+            return true
+        }
+
+        guard validateFunction(bytecode.initGlobals) else { return false }
+        for fn in bytecode.functions where !validateFunction(fn) {
+            return false
+        }
+        return true
     }
 }
