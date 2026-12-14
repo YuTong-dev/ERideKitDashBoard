@@ -23,6 +23,7 @@ Mandatory confirmation:
   - [ ] Slot 2: `DisplayOutputPort`
   - [ ] Slot 3: `MotorControllerDriver`
   - [ ] Slot 4: `SmartBMSDriver`
+  - [ ] Theme Dialect: `ThemeMarketDialectPlugin`
   - [ ] N/A (Tests / Docs Only)
 - **Target SwiftPM Module(s)**: `Packages/ERideKit/Sources/Plugin...` *(or `N/A (Docs Only)`)*
 - **Protocol / Hardware Summary** *(put `N/A (Docs Only)` if documentation-only)*:
@@ -37,7 +38,7 @@ Mandatory confirmation:
 - **Files Changed**: `<total>` (`<production>` production / `<test>` test / `<docs>` docs)
 - **Net Production Lines Changed**: `<added/modified LOC>` (excluding captured hex vectors)
 - **Boundary Confirmations**:
-  - [ ] `0` lines modified in `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`) *(or attach pre-approved maintainer reference: `N/A`)*
+  - [ ] `0` lines modified in `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`) *(or attach pre-approved maintainer reference: `N/A`)*
   - [ ] `0` UI feature additions in `App/` (`App/` changes: `0` files for bugfixes/tests/docs, or strictly mechanical `PluginRegistry` registration `<= 2` files / `<= 60` LOC)
   - [ ] Single-concern scope: 1 hardware plugin or 1 compatibility bugfix only
 

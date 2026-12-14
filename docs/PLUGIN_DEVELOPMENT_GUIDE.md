@@ -6,7 +6,7 @@ This guide defines the authoritative technical rules for implementing or fixing 
 
 ## 1. SwiftPM Package Topology (`Packages/ERideKit/Package.swift`)
 
-`Packages/ERideKit` (`swift-tools-version: 5.9`, platforms `.iOS(.v16)` and `.macOS(.v13)`) contains **18 library products** and **17 standalone test targets** (zero `TEST_HOST`). Eleven libraries are `Plugin*` adapters. `PluginDisplayNinebot` is the only plugin that also depends on `CKCP`. `Package.swift` is the inventory:
+`Packages/ERideKit` (`swift-tools-version: 5.9`, platforms `.iOS(.v16)` and `.macOS(.v13)`) contains **32 library products** and **31 standalone test targets** (zero `TEST_HOST`, 550+ SwiftPM tests). Twenty-four libraries are isolated `Plugin*` adapters (3 vehicle heads, 3 display outputs, 8 motor controllers, 9 smart BMS / battery meters, and 1 theme-market dialect). `PluginDisplayNinebot` is the only plugin that also depends on `CKCP`. `Package.swift` is the inventory:
 
 ```text
                        ┌──────────────────────┐
@@ -16,9 +16,11 @@ This guide defines the authoritative technical rules for implementing or fixing 
         ┌─────────────────────────┼─────────────────────────┐
         │                         │                         │
    Kernel Planes             Plugin Modules            C Libraries
-  (ERideRadio, ERideCore,   (11 Plugin* targets;      (CKCP — MIT,
+  (ERideRadio, ERideCore,   (24 Plugin* targets;      (CKCP — MIT,
    ERideRendering,           PluginDisplayNinebot      no Swift deps)
-   ERideNavigation,          also depends on CKCP)
+   ERideThemeEngine ->       also depends on CKCP)
+     ERideRendering,
+   ERideNavigation,
    ERidePreviewServer)
 ```
 
@@ -26,46 +28,47 @@ This guide defines the authoritative technical rules for implementing or fixing 
 1. **Mandatory `Plugin*` Naming & `NO_UI_MODULES` Registration**: Every new adapter module under `Packages/ERideKit/Sources/` MUST use the `Plugin` prefix (`Plugin*`, so `Tools/arch_guard.py` Rule 4's `Sources/Plugin*` glob applies automatically) and MUST be added to `NO_UI_MODULES` in `Tools/arch_guard.py`.
 2. **`Plugin*` targets MUST depend ONLY on `ERideDomain`** (plus `CKCP` only when wrapping the C KCP implementation).
 3. **Zero cross-plugin dependencies**: `PluginA` MUST NEVER import `PluginB`.
-4. **Zero kernel internals in plugins**: `Plugin*` targets MUST NEVER import `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, or `ERidePreviewServer`.
+4. **Zero kernel internals in plugins**: `Plugin*` targets MUST NEVER import `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideThemeEngine`, `ERideNavigation`, or `ERidePreviewServer`.
 5. **Zero UI frameworks in plugins**: `Plugin*` targets MUST NEVER import `UIKit` or `SwiftUI`.
 6. **Zero `CBCentralManager` in plugins**: Only `ERideRadio` (`BLERadioBroker`) may import/instantiate `CBCentralManager`.
 
 ---
 
-## 2. The Four Hardware Slot Contracts (`ERideDomain`)
+## 2. Hardware Slot & Dialect Contracts (`ERideDomain`)
 
-All hardware contracts live in `Packages/ERideKit/Sources/ERideDomain/{Ports,Capabilities,CommandGuard,TelemetryModels,VehicleProfile}.swift`.
+All hardware and theme-dialect contracts live in `Packages/ERideKit/Sources/ERideDomain/{Ports,Capabilities,CommandGuard,TelemetryModels,VehicleProfile,ThemeMarketDialect}.swift`.
 
 | Slot | `PluginSlotKind` | Active Protocol | Host / Broker | `TelemetryDomain` |
 |---|---|---|---|---|
-| **Slot 1** | `.vehicleHead` | `VehicleHeadPlugin` (`Ports.swift:291-315`) | `AppContainer` + `BLERadioBrokerProtocol` | `.vehicleHead` |
-| **Slot 2** | `.displayOutput` | `DisplayOutputPort` (`Ports.swift:492-512`) | `AppContainer` + `LocalNetworkContext` | N/A (display) |
-| **Slot 3** | `.motorController` | `MotorControllerDriver` (`Ports.swift:323-346`) | `ERideCore.GenericControllerClient` | `.controller` |
-| **Slot 4** | `.batteryAndRange` | `SmartBMSDriver` (`Ports.swift:363-385`) | `ERideCore.GenericBatteryClient` | `.batteryBMS` |
+| **Slot 1** | `.vehicleHead` | `VehicleHeadPlugin` (`Ports.swift:376`) | `AppContainer` + `BLERadioBrokerProtocol` | `.vehicleHead` |
+| **Slot 2** | `.displayOutput` | `DisplayOutputPort` (`Ports.swift:824`) | `AppContainer` + `LocalNetworkContext` | N/A (display) |
+| **Slot 3** | `.motorController` | `MotorControllerDriver` (`Ports.swift:518`) | `ERideCore.GenericControllerClient` | `.controller` |
+| **Slot 4** | `.batteryAndRange` | `SmartBMSDriver` (`Ports.swift:663`) | `ERideCore.GenericBatteryClient` | `.batteryBMS` |
+| **Theme Dialect** | N/A (registry) | `ThemeMarketDialectPlugin` | `ERideThemeEngine.HotThemeStore` & `ThemeRegistryClient` | N/A (theme) |
 
 ### 2.1 Slot 1 — `VehicleHeadPlugin`
-- Manages BLE connection lifecycle via `BLERadioBrokerProtocol.openSession(slot: .vehicleHead, profile:permission:guardPolicy:)` (`Ports.swift:240`).
+- Manages BLE connection lifecycle via `BLERadioBrokerProtocol.openSession(slot: .vehicleHead, profile:permission:guardPolicy:)` (`Ports.swift:304`).
 - **Pairing vs. Telemetry Isolation**: If a protocol includes pairing/write opcodes (such as `0x5C` in Ninebot), physically separate the read-only telemetry session (`BLELinkPermission.readOnlyTelemetry`) from any short-lived pairing session (`BLELinkPermission.explicitUserPairing`) so telemetry runtime code never contains pairing write logic.
 - Optional capabilities (`Capabilities.swift`): `DisplayWakeCapability`, `NativeOverlayAppearanceCapability`, `FieldYieldSubscriber`.
 
 ### 2.2 Slot 2 — `DisplayOutputPort`
-- Pure Foundation + system media/network frameworks (`VideoToolbox`, `AVFoundation`, `CoreImage`, `Network`, POSIX sockets).
+- Pure Foundation + pure-CPU CoreGraphics / ImageIO + system media/network frameworks (`VideoToolbox`, `AVFoundation`, `Network`, POSIX sockets). **Never** use Metal / GPU `CIContext` in display rendering or scaling (breaks iOS background casting).
 - Declares `deliveryMode: DisplayDeliveryMode` (`.pushDriven(targetFps: Int)` or `.pullDriven`).
 - Emits `DisplayStats` via `onStatsChanged` and dynamic resolution changes via `onScreenProfileChanged` (`DashScreenProfile`).
-- **Host Display Wiring Note**: `AppContainer.bindDisplayCallbacks(_:)` (`App/Composition/AppContainer.swift`) already binds `onStatsChanged`, `onScreenProfileChanged`, `onDemandChanged`, `onPullFrameRequested`, and `onLog`. However, display startup in `AppContainer` still special-cases `NinebotDisplayPlugin.pluginID`, so enabling a new display plugin in `AppContainer` requires maintainer-approved host changes.
+- Optionally implements `handleAppLifecycleTransition(inBackground: Bool)` (default no-op extension in `Ports.swift`) to proactively reset `VTCompressionSession` across iOS background/foreground transitions.
+- **Host Display Wiring**: `AppContainer.bindDisplayCallbacks(_:)` binds `onStatsChanged`, `onScreenProfileChanged`, `onDemandChanged`, `onPullFrameRequested`, and `onLog`, and `AppContainer.startStreaming` resolves display runtime settings generically through `PluginRegistry.resolveDisplaySettings(for:display:)` (covering Ninebot, Zeeho PXC, and OpenCast).
 
 ### 2.3 Slot 3 — `MotorControllerDriver`
-- Stateless/lightweight protocol driver hosted by `ERideCore.GenericControllerClient` (`GenericControllerClient.swift:5-741`), which handles scanning, `BLERadioBrokerProtocol` leasing, `attemptToken` isolation, watchdog, backoff, and polling (`50...2000` ms).
+- Stateless/lightweight protocol driver hosted by `ERideCore.GenericControllerClient`, which handles scanning, `BLERadioBrokerProtocol` leasing, `attemptToken` isolation, dual-channel/fallback GATT channels (`BLEGATTChannel`), pre-subscribe auth writes (`BLEPreSubscribeWrite`), background standby, watchdog, backoff, and adaptive polling (`50...2000` ms).
 - Implement `initialHandshakeCommands()`, `pollCommand(speedKmh:powerWatts:nowUptime:)`, `ingestNotification(data:characteristicUUID:timestamp:uptime:)`, and `resetSession()`.
-- Optional capability: `AutoParamSyncCapability` (`Capabilities.swift:75-77`) to emit `AutoSyncedVehicleParams` (`polePairs`, `wheelDiameterInches`, `gearRatio`, `suggestedCircumferenceMeters`, `controllerModelName`).
+- Optional capability: `AutoParamSyncCapability` to emit `AutoSyncedVehicleParams` (`polePairs`, `wheelDiameterInches`, `gearRatio`, `suggestedCircumferenceMeters`, `controllerModelName`). `AppContainer` applies discovered parameters conservatively via `profile.calibration.applyingAutoParams(...)` without overwriting manual calibrations.
 - `GenericControllerClient.enrichPowerEvidence` automatically maps `linkProfile.isAlwaysPowered == true` to `.motionDerived` power evidence (`|powerWatts| >= 30` or `speed >= 2.0` or `rpm != 0`) and switched controllers to `.ignitionSwitched`.
 
 ### 2.4 Slot 4 — `SmartBMSDriver` vs. `BatteryPlugin`
-- **Target `SmartBMSDriver` (`Ports.swift:363-385`)**: Hosted by `ERideCore.GenericBatteryClient` (`L7-671`), supporting both GATT polling (`100...10_000` ms) and passive BLE advertisement parsing (`ingestAdvertisement(_:uptime:)`).
-- **`BatteryPlugin` (`Ports.swift:353-360`) is unused** in `ERideCore` and `App/` — do not target it for new BMS drivers.
-- **Anti-False-Trigger Rule**: `GenericBatteryClient.emitSanitizedObservation` (`L587-602`) strictly overwrites every observation's `powerEvidence` to `PowerEvidence(..., state: .unknown, tier: .ineligible, reason: "bms_ineligible")`. BMS drivers must never assume they trigger auto-ride start.
-- **Write Characteristic Note**: `GenericBatteryClient.sendCommand(_:)` (`L528`) writes to `driver.linkProfile.writeCharacteristicUUIDs.first`.
-- `BatteryPackSpec` + `ERideCore.BatteryResolver` / `VoltageBatteryEstimator` always remain active for voltage-based SOC fallback (`20.0...135.0` V) and range calculation (`RangeCalculationMode`).
+- **Target `SmartBMSDriver` (`Ports.swift:663`)**: Hosted by `ERideCore.GenericBatteryClient`, supporting multi-channel GATT (`BLELinkProfile.additionalChannels` + `tryNextChannel()`), dual-handle write/notify pairs, quiet polling (`100...10_000` ms), `BMSTelemetrySummary`, and passive BLE advertisement parsing (`ingestAdvertisement(_:uptime:)`).
+- **`BatteryPlugin` (`Ports.swift:653`) is unused** in `ERideCore` and `App/` — do not target it for new BMS drivers.
+- **Anti-False-Trigger Rule**: `GenericBatteryClient.emitSanitizedObservation` strictly overwrites every observation's `powerEvidence` to `PowerEvidence(..., state: .unknown, tier: .ineligible, reason: "bms_ineligible")`. BMS drivers must never assume they trigger auto-ride start.
+- `BatteryPackSpec` + `ERideCore.BatteryResolver` / hybrid energy-integration & OCV `VoltageBatteryEstimator` always remain active for voltage-based SOC fallback (`20.0...135.0` V) and range calculation (`RangeCalculationMode`).
 
 ### 2.5 Configuration, Secrets, and Anti-Blind-Connect Rules
 1. **Per-Plugin Config (`VehicleProfile.pluginConfigs[pluginID]`)**:
@@ -96,10 +99,10 @@ All hardware contracts live in `Packages/ERideKit/Sources/ERideDomain/{Ports,Cap
 
 Every commit and MR MUST pass `python3 Tools/arch_guard.py` with exit code `0`.
 
-### Module Groups (`Tools/arch_guard.py:25-41`)
-- **`KERNEL_MODULES`**: `ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`
+### Module Groups (`Tools/arch_guard.py:25-64`)
+- **`KERNEL_MODULES`**: `ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`
 - **`CORE_MODULES`**: `ERideDomain`, `ERideCore`
-- **`NO_UI_MODULES`**: `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, and all 11 current `Plugin*` modules (`PluginBatteryANTBMS`, `PluginBatteryDalyBMS`, `PluginBatteryJKBMS`, `PluginControllerFarDriver`, `PluginControllerLingbo`, `PluginVehicleNinebot`, `PluginVehicleM365`, `PluginVehicleOpenCAN`, `PluginDisplayNinebot`, `PluginDisplayZeeho`, `PluginDisplayOpenCast`; see `Tools/arch_guard.py`) *(new `Plugin*` modules must be added here)*
+- **`NO_UI_MODULES`**: `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`, and all 24 current `Plugin*` modules (`PluginBattery{ANT,Daly,JBD,JK,Lanbao,Luxing,TianPower,Yanyang}BMS`, `PluginBatteryXiaohaBLE`, `PluginController{APT,AUSI,BST,FarDriver,Lingbo,SPD,Suniu,Yanxin}`, `PluginVehicle{Ninebot,M365,OpenCAN}`, `PluginDisplay{Ninebot,Zeeho,OpenCast}`, `PluginThemeMarketNinebot`; see `Tools/arch_guard.py`) *(new `Plugin*` modules must be added here)*
 
 ### Rule Reference Table
 
@@ -153,7 +156,7 @@ func sendRawHex(_ hex: String) {
 
 - **Plugin Registration (`App/Composition/PluginRegistry.swift`)**:
   - Each plugin exposes `public static let pluginID` and `public static let settingsDescriptor = PluginSettingsDescriptor(...)`.
-  - Register the descriptor in `PluginRegistry.allDescriptors` and instantiate via `makeVehicleHead(for:)`, `makeDisplayOutput(for:)`, `makeControllerDriver(for:)`, or `makeBatteryDriver(for:)`. The battery factory already constructs the JK, ANT, and Daly drivers.
+  - Register the descriptor in `PluginRegistry.allDescriptors` and instantiate via `makeVehicleHead(for:)`, `makeDisplayOutput(for:)`, `makeControllerDriver(for:)`, `makeBatteryDriver(for:)`, or `themeMarketDialects`.
 - **Adding a New `Plugin*` SwiftPM Target**:
   1. Get a Draft MR approved first (`CONTRIBUTING.md`). Name the module under `Packages/ERideKit/Sources/` with the mandatory `Plugin` prefix (`Plugin*`, so `Tools/arch_guard.py` Rule 4's `Sources/Plugin*` glob applies automatically), and add the library product, target (depending only on `ERideDomain` / `CKCP`), and standalone test target in `Packages/ERideKit/Package.swift`.
   2. Add the target name to `NO_UI_MODULES` in `Tools/arch_guard.py`. That list already contains every current `Plugin*` target.
@@ -164,7 +167,7 @@ func sendRawHex(_ hex: String) {
      ```
   4. Keep `Tests/ERideKitE2ETests/Package.swift` and `Tests/ERideKitE2ETests/run_e2e.py` (`EXPECTED_LIBS`, `EXPECTED_TEST_TARGETS`, `expected_target_deps`) synchronized for any pre-approved new module.
   5. **Mechanical Target-List Registration Only**: Manifest-sync edits to `Tools/arch_guard.py` (`NO_UI_MODULES`), `Tools/generate_project.py` (`ERIDEKIT_PRODUCTS`), and `Tests/ERideKitE2ETests/{Package.swift,run_e2e.py}` (`EXPECTED_LIBS`, `EXPECTED_TEST_TARGETS`, `expected_target_deps`) are **strictly restricted to mechanical target-list registration entries** — weakening or altering any static guard rule, build check, or E2E assertion is **strictly prohibited**.
-- **Host boundary**: do not mix broad `App/` refactors into a plugin MR (`docs/MR_STANDARDS.md`). Current host facts, which override older roadmap notes: `VehicleBuilderSheetView` already edits `batteryPluginID`; `PluginRegistry.makeBatteryDriver(for:)` constructs JK, ANT, and Daly; `AppContainer.bindDisplayCallbacks` assigns `onPullFrameRequested` and `onDemandChanged`; `GarageView.routeForPlugin` uses dedicated sheets only for Ninebot vehicle, Ninebot display, and Lingbo controller, and `genericPlugin` for every other id. Display startup still special-cases `NinebotDisplayPlugin.pluginID`. `onAutoParamsDiscovered` currently logs `controllerModelName` and does not write calibration.
+- **Host boundary**: do not mix broad `App/` refactors into a plugin MR (`docs/MR_STANDARDS.md`). Current host facts: `VehicleBuilderSheetView` edits all 4 slots; `GarageView.routeForPlugin` routes all 8 controllers to `ControllerSlotSheetView`, all 9 BMS plugins to `BMSSettingsSheetView`, and provides dedicated option-based sheets for Ninebot Vehicle/Display, M365, OpenCAN, Zeeho Display, and OpenCast Display (falling back to `GenericPluginConfigSheetView` only for unrecognized custom plugin IDs). `AppContainer.startStreaming` resolves display settings generically through `PluginRegistry.resolveDisplaySettings(for:display:)`, and `onAutoParamsDiscovered` applies parameters conservatively via `profile.calibration.applyingAutoParams(...)`.
 
 ---
 

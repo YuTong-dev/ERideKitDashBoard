@@ -10,16 +10,16 @@ At the current project stage, `ERideKitDashBoard` accepts **compatibility code M
 
 | Category | Status | Examples |
 |---|---|---|
-| **New hardware / protocol compatibility adapter** | **ACCEPTED** | A clean-room `VehicleHeadPlugin`, `DisplayOutputPort`, `MotorControllerDriver`, or `SmartBMSDriver` inside `Packages/ERideKit/Sources/Plugin*` + `Packages/ERideKit/Tests/Plugin*Tests`, plus strictly mechanical `PluginRegistry` registration if pre-approved. |
+| **New hardware / protocol compatibility adapter** | **ACCEPTED** | A clean-room `VehicleHeadPlugin`, `DisplayOutputPort`, `MotorControllerDriver`, `SmartBMSDriver`, or `ThemeMarketDialectPlugin` inside `Packages/ERideKit/Sources/Plugin*` + `Packages/ERideKit/Tests/Plugin*Tests`, plus strictly mechanical `PluginRegistry` registration if pre-approved. |
 | **Protocol / BLE compatibility bugfix** | **ACCEPTED** | Frame parsing fix, CRC/checksum fix, BLE service/characteristic UUID fix, MTU reassembly fix, `matchConfidence` anti-collision fix, or `CommandGuardPolicy` tightening inside an existing `Plugin*` module. |
 | **Compatibility tests & doc fixes** | **ACCEPTED** | Offline unit tests, captured hex replay fixtures, 10k-iteration fuzz tests, or documentation corrections for plugin compatibility. |
 | **New core features** | **REJECTED** | New riding modes, cloud sync, social/account features, new navigation providers, new HTTP server endpoints, new dashboard themes or widgets unrelated to a plugin's `DashScreenProfile`. |
-| **Core architecture changes** | **REJECTED** | Redesigning `ERideDomain` ports, `ERideCore` (`AutoRideSessionController`, `FieldArbiter`, `TelemetryHub`, `BatteryResolver`, `RideHistoryStore`), `ERideRadio` (`BLERadioBroker`, `DeviceLeaseTable`), `ERideRendering`, `ERideNavigation`, or `ERidePreviewServer`. |
+| **Core architecture changes** | **REJECTED** | Redesigning `ERideDomain` ports, `ERideCore` (`AutoRideSessionController`, `FieldArbiter`, `TelemetryHub`, `BatteryResolver`, `RideHistoryStore`, `RideLogArchiveStore`), `ERideRadio` (`BLERadioBroker`, `DeviceLeaseTable`), `ERideRendering`, `ERideThemeEngine`, `ERideNavigation`, or `ERidePreviewServer`. |
 | **Main `App/` UI feature additions** | **REJECTED** | Adding tabs, redesigning `MainDashboardView`, `FullscreenDashboardView`, `SettingsSheetView`, `RideDetailView`, `NavigationSheetView`, `ViewModels/`, or introducing UI features unrelated to plugin binding. |
 | **Mixed / bundled MRs** | **REJECTED** | Combining a compatibility fix with unrelated refactoring, formatting churn, or multiple hardware vendors in a single MR. |
 | **Clean-room / hygiene violations** | **REJECTED** | Any MR touching `ref/`, `reverse/`, `build/`, `Config/Local.xcconfig`, `.DS_Store`, `*.ipa`, `*.apk`, `xcuserdata/`, or adding `DEVELOPMENT_TEAM` to `ERideKitDashBoard.xcodeproj/project.pbxproj`. |
 
-> **Rule**: If a compatibility plugin requires a missing host or kernel capability (for example, writing `AutoSyncedVehicleParams` into `VehicleProfile.calibration`; `AppContainer` currently only logs the controller model name), **do not** bundle that rewrite into the plugin MR. Say so in the Draft MR before modifying `KERNEL_MODULES` or `App/` UI. Pull-frame callbacks and the Slot 4 BMS picker already exist; do not treat the roadmap's older "not wired" notes as current.
+> **Rule**: If a compatibility plugin requires a missing host or kernel capability (for example, an `ERideRadio` opt-in seam for bound Nordic UART on `.controller`), **do not** bundle that rewrite into the plugin MR. Say so in the Draft MR before modifying `KERNEL_MODULES` or `App/` UI. Pull-frame callbacks, generalized display startup, multi-channel GATT BMS/controller clients, conservative `applyingAutoParams`, and option-based plugin settings sheets already exist; do not re-implement them.
 
 ---
 
@@ -30,7 +30,7 @@ Every MR must obey the **Single-Concern Rule**: **1 MR = 1 hardware plugin adapt
 ### 2.1 Core & `App/` Churn Guardrail
 
 - **Compatibility Bugfix MR (existing plugin)**:
-  - `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`): **0 lines changed**.
+  - `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`): **0 lines changed**.
   - `App/`: **0 files changed**.
 - **New Hardware Adapter MR**:
   - `KERNEL_MODULES`: **0 lines changed**.

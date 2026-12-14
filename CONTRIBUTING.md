@@ -20,9 +20,9 @@ Read the documents relevant to your role before starting work:
 
 ## 2. Project License & Clean-Room Rules
 
-- **Overall License**: `GNU General Public License v3.0 or later` (`GPL-3.0-or-later`), see `LICENSE`.
-- **Bundled C Library**: `Packages/ERideKit/Sources/CKCP/` wraps `skywind3000/kcp` under the `MIT` license (`Packages/ERideKit/Sources/CKCP/KCP-LICENSE.txt`) via a pure module map (zero bridging header).
-- **Upstream Attributions**: `PluginDisplayNinebot` acknowledges `xmz28/CarWithin` and `xmz28/ninebot_pro` (`GPL-3.0-or-later`) for streaming packetization/encoding references, and OpenNinebot / NinebotKey community documentation for Enc2 BLE protocol references.
+- **Overall License**: `GNU General Public License v3.0 or later` (`GPL-3.0-or-later`), see `LICENSE` and `NOTICE` (files adapted from `GPL-3.0-only` upstream components remain subject to GNU GPL v3.0 as documented in `NOTICE`).
+- **Bundled C Library & Font**: `Packages/ERideKit/Sources/CKCP/` wraps `skywind3000/kcp` under the `MIT` license (`Packages/ERideKit/Sources/CKCP/KCP-LICENSE.txt`) via a pure module map (zero bridging header); `ChakraPetch-Bold.ttf` under `ERideRendering/Resources/Fonts/` is licensed under `SIL OFL 1.1`.
+- **Upstream Attributions**: Complete third-party attributions (`zyfzsi/NinebotDash`, `xmz28/CarWithin`, `xmz28/ninebot_pro`, `skywind3000/kcp`, community protocol specs) are recorded in `NOTICE`.
 - **Clean-Room Requirement**:
   - Never inspect, copy, or derive code from local excluded directories (`ref/`, especially `ref/NinebotDash`, or `reverse/`), proprietary OEM binaries, or `AGPL-3.0` upstream applications.
   - All contributions MUST be clean-room `GPL-3.0-or-later` implementations derived from publicly documented wire specifications, `GPL-3.0`-compatible specs, or user-owned hardware captures.
@@ -36,32 +36,36 @@ ERideKitDashBoard/
 ├── AGENTS.md                            # External AI agent entry & rulebook
 ├── CONTRIBUTING.md                      # This contributor guide
 ├── LICENSE                              # GPL-3.0-or-later
+├── NOTICE                               # Third-party upstream attributions & license notices
 ├── README.md                            # Project overview & quick commands
+├── .github/workflows/ci-macos.yml       # Apple Silicon (macos-15) 4-job parallel CI workflow
 ├── ERideKitDashBoard.xcodeproj/         # Generated deterministically by Tools/generate_project.py
 ├── Packages/ERideKit/                   # SwiftPM microkernel + plugins (iOS 16+ / macOS 13+)
-│   ├── Package.swift                    # 18 library products + 17 standalone test targets
+│   ├── Package.swift                    # 32 library products + 31 standalone test targets
 │   ├── Sources/
 │   │   ├── CKCP/                        # MIT C KCP + KCP-LICENSE.txt
-│   │   ├── ERideDomain/                 # Pure Foundation contracts, 4D ports, CommandGuard
-│   │   ├── ERideRadio/                  # Sole CBCentralManager, DeviceLeaseTable, BLELinkSession
-│   │   ├── ERideCore/                   # GenericControllerClient, GenericBatteryClient, FieldArbiter, BatteryResolver, AutoRide
-│   │   ├── ERideRendering/              # DashScreenProfiles, ReactiveLayout, themes
-│   │   ├── ERideNavigation/             # Cycling navigation & weather alerts
+│   │   ├── ERideDomain/                 # Pure Foundation contracts, 4D ports, dialect ports, CommandGuard
+│   │   ├── ERideRadio/                  # Sole CBCentralManager, DeviceLeaseTable, multi-channel BLELinkSession
+│   │   ├── ERideCore/                   # GenericControllerClient, GenericBatteryClient, FieldArbiter, BatteryResolver, AutoRide, 7-day log archive
+│   │   ├── ERideRendering/              # DashCanvas, lossless LRU vector/sprite caches, 11 reactive themes, FrameGate
+│   │   ├── ERideThemeEngine/            # FluxSwift v1 compiler, v3 flat bytecode VM, HotThemeStore, SafeZipExtractor
+│   │   ├── ERideNavigation/             # Mercator-locked cycling navigation, DarkMapTileProcessor & weather alerts
 │   │   ├── ERidePreviewServer/          # Token-authenticated local MJPEG preview server
-│   │   └── Plugin*/                     # 11 adapters; the inventory is Package.swift
-│   └── Tests/                           # 17 standalone XCTest targets (zero TEST_HOST)
+│   │   └── Plugin*/                     # 24 isolated adapters (3 vehicle, 3 display, 8 controller, 9 BMS, 1 theme dialect)
+│   └── Tests/                           # 31 standalone XCTest targets (zero TEST_HOST, 550+ tests)
 ├── App/                                 # Thin 5-Tab iOS SwiftUI host shell
 │   ├── Composition/                     # AppContainer, PluginRegistry, SlotPeripheralBindings
 │   ├── Platform/                        # BackgroundKeepAlive, LocationMotionProvider, Notifications
 │   ├── ViewModels/                      # Session, Telemetry, Garage, Calibration, Navigation, History
-│   └── UI/                              # 5-Tab SwiftUI views & plugin settings sheets
+│   └── UI/                              # 5-Tab SwiftUI views, Theme Gallery/Market & option-based PluginSheets/
 ├── Config/
 │   ├── Base.xcconfig                    # PRODUCT_BUNDLE_IDENTIFIER = com.eridekit.dashboard
 │   └── Local.xcconfig.example           # Copy to Local.xcconfig for local device signing
 ├── Tools/
 │   ├── arch_guard.py                    # 7 static architecture & compliance rules
-│   └── generate_project.py              # Reproducible .xcodeproj generator (--check)
-├── Tests/ERideKitE2ETests/              # End-to-end verification suite (run_e2e.py)
+│   ├── generate_project.py              # Reproducible .xcodeproj generator (--check)
+│   └── ERidePreviewCLI/                 # Standalone offline theme renderer & PNG regression exporter
+├── Tests/ERideKitE2ETests/              # End-to-end verification suite (run_e2e.py: Channel A/B/C)
 └── docs/
     ├── PHASE2_ROADMAP.md                # Phase 2 multi-option hardware roadmap
     ├── PLUGIN_DEVELOPMENT_GUIDE.md      # Plugin module guidelines
@@ -76,10 +80,10 @@ ERideKitDashBoard/
 At the current stage, this repository accepts **compatibility code MRs only**:
 
 - **Welcome**:
-  - New clean-room hardware/protocol compatibility adapters within `Packages/ERideKit/Sources/Plugin*` (Slot 1 `VehicleHeadPlugin`, Slot 2 `DisplayOutputPort`, Slot 3 `MotorControllerDriver`, Slot 4 `SmartBMSDriver`) and corresponding `Packages/ERideKit/Tests/Plugin*Tests`.
+  - New clean-room hardware/protocol compatibility adapters within `Packages/ERideKit/Sources/Plugin*` (Slot 1 `VehicleHeadPlugin`, Slot 2 `DisplayOutputPort`, Slot 3 `MotorControllerDriver`, Slot 4 `SmartBMSDriver`, or `ThemeMarketDialectPlugin`) and corresponding `Packages/ERideKit/Tests/Plugin*Tests`.
   - Protocol parsing bugfixes, CRC/checksum corrections, BLE UUID/write-mode fixes, `CommandGuardPolicy` tightening, and compatibility documentation improvements.
 - **Not Accepted (Closed Without Merge)**:
-  - New core features, `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`) architecture changes, main `App/` UI feature additions, or mixed refactoring MRs.
+  - New core features, `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`) architecture changes, main `App/` UI feature additions, or mixed refactoring MRs.
 
 See `docs/MR_STANDARDS.md` for full acceptance/rejection boundaries and diff size limits.
 

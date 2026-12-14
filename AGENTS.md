@@ -21,11 +21,13 @@ Early design notes (`ARCHITECTURE`, `MULTI_VENDOR_ARCHITECTURE`, `NINEBOT_DEBUG_
 
 Use these files instead:
 
-- `Packages/ERideKit/Package.swift` (18 library products, 17 test targets; recount the file if this sentence drifts)
+- `Packages/ERideKit/Package.swift` (32 library products, 31 test targets; 7 kernel modules, 1 C module `CKCP`, and 24 `Plugin*` adapters — recount the file if this sentence drifts)
 - `Tools/arch_guard.py`
 - `Tools/generate_project.py`
+- `Tools/ERidePreviewCLI/`
+- `.github/workflows/ci-macos.yml`
 - `App/`
-- `README.md`
+- `README.md` & `NOTICE`
 - `docs/PHASE2_ROADMAP.md`, `docs/PLUGIN_DEVELOPMENT_GUIDE.md`, `docs/MR_STANDARDS.md`, `docs/MR_TEMPLATE.md`
 
 `docs/PHASE2_ROADMAP.md` is a planning record. Plugins already named in `Package.swift` are implemented. Do not build them again from the roadmap, and do not trust stale line numbers in that file without reopening the source.
@@ -40,10 +42,10 @@ A Merge Request is the only required public entry. Open a **Draft** MR for a new
 
 This repository **accepts compatibility code MRs ONLY**.
 
-- **ACCEPTED**: Hardware/protocol compatibility adapters (`VehicleHeadPlugin`, `DisplayOutputPort`, `MotorControllerDriver`, `SmartBMSDriver`) and protocol/GATT/codec bugfixes strictly inside `Packages/ERideKit/Sources/Plugin*` and `Packages/ERideKit/Tests/Plugin*Tests` (plus strictly mechanical plugin registration after the Draft MR is approved).
+- **ACCEPTED**: Hardware/protocol compatibility adapters (`VehicleHeadPlugin`, `DisplayOutputPort`, `MotorControllerDriver`, `SmartBMSDriver`, or `ThemeMarketDialectPlugin`) and protocol/GATT/codec bugfixes strictly inside `Packages/ERideKit/Sources/Plugin*` and `Packages/ERideKit/Tests/Plugin*Tests` (plus strictly mechanical plugin registration after the Draft MR is approved).
 - **REJECTED (Closed Without Merge)**:
   - Any **feature MR** (new core features, new riding/nav/server capabilities, new dashboard themes or UI widgets).
-  - Any **core architecture change** to `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`).
+  - Any **core architecture change** to `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`).
   - Any **main `App/` UI feature addition**, ViewModel redesign, layout change, or unapproved `App/Composition/` / `App/Platform/` modification (`AppContainer.swift`, etc.).
   - Any **mixed MR** combining a compatibility fix with unrelated refactoring, formatting churn, or multi-vendor bundling.
 
@@ -72,10 +74,10 @@ See `docs/MR_STANDARDS.md` for exact scope/size limits and the Accepted vs. Reje
 
 Every agent MUST obey all 7 static rules enforced by `Tools/arch_guard.py`:
 
-- **DO NOT** modify `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`) **OR ANY file under `App/`** (including `App/Composition/AppContainer.swift`, `App/Platform/`, `App/ViewModels/`, and `App/UI/`) in compatibility MRs — except strictly mechanical plugin descriptor/factory registration in `App/Composition/PluginRegistry.swift` for pre-approved new adapters (`<= 2` files and `<= 60` net lines changed, matching `docs/MR_STANDARDS.md`).
-- **DO NOT** introduce `// arch-guard:allow` suppression comments (Rules 1, 3, or 5) in compatibility MRs without explicit maintainer pre-approval (zero usages exist in Phase 1 production or test Swift code).
+- **DO NOT** modify `KERNEL_MODULES` (`ERideDomain`, `ERideCore`, `ERideRadio`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`) **OR ANY file under `App/`** (including `App/Composition/AppContainer.swift`, `App/Platform/`, `App/ViewModels/`, and `App/UI/`) in compatibility MRs — except strictly mechanical plugin descriptor/factory registration in `App/Composition/PluginRegistry.swift` for pre-approved new adapters (`<= 2` files and `<= 60` net lines changed, matching `docs/MR_STANDARDS.md`).
+- **DO NOT** introduce `// arch-guard:allow` suppression comments (Rules 1, 3, or 5) in compatibility MRs without explicit maintainer pre-approval (zero usages exist in production or test Swift code).
 - **DO NOT** introduce vendor identifiers (`ninebot`, `lingbo`, `segway`, `zeeho`, `fardriver`, `yadea`, `niu`) into `KERNEL_MODULES` (Rule 1 — string literals are checked too).
-- **DO NOT** import `UIKit`, `SwiftUI`, `CoreBluetooth`, or `CoreGraphics` in `CORE_MODULES` (`ERideDomain`, `ERideCore`); **DO NOT** import `UIKit` or `SwiftUI` in `NO_UI_MODULES` (`ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `Plugin*`); **NEVER** instantiate `CBCentralManager` outside `ERideRadio` (Rule 2 — zero opt-outs).
+- **DO NOT** import `UIKit`, `SwiftUI`, `CoreBluetooth`, or `CoreGraphics` in `CORE_MODULES` (`ERideDomain`, `ERideCore`); **DO NOT** import `UIKit` or `SwiftUI` in `NO_UI_MODULES` (`ERideRendering`, `ERideNavigation`, `ERidePreviewServer`, `ERideThemeEngine`, `Plugin*`); **NEVER** instantiate `CBCentralManager` outside `ERideRadio` (Rule 2 — zero opt-outs).
 - **DO** ensure every `Plugin*` module uses the `Plugin` prefix (`Plugin*`, registered in `NO_UI_MODULES` in `Tools/arch_guard.py`) and depends **ONLY** on `ERideDomain` (plus `CKCP` only if C KCP is strictly required) — zero cross-plugin imports (`PluginA -> PluginB` is forbidden).
 - **DO NOT** use `precondition(`, `preconditionFailure(`, `fatalError(`, or `try!` in non-test code (Rule 3).
 - **DO NOT** index `Data` or `Data.SubSequence` with integer subscripts or `.subdata(...)` in `Packages/ERideKit/Sources/Plugin*` — always convert to `[UInt8](data)` first (Rule 4 — zero opt-outs).

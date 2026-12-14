@@ -1,7 +1,12 @@
 # ERideKitDashBoard Phase 2 Multi-Option Roadmap
 
-> **Document Status**: Planning record, not an inventory. `Packages/ERideKit/Package.swift` is the inventory: **18 library products**, **17 test targets**, **11 `Plugin*` modules**.
-> **Already implemented** (do not build these again): `PluginVehicleM365`, `PluginVehicleOpenCAN`, `PluginDisplayZeeho`, `PluginDisplayOpenCast`, `PluginControllerFarDriver`, `PluginBatteryJKBMS`, `PluginBatteryANTBMS`, `PluginBatteryDalyBMS`, plus the original `PluginVehicleNinebot`, `PluginDisplayNinebot`, and `PluginControllerLingbo`.
+> **Document Status**: Planning record, not an inventory. `Packages/ERideKit/Package.swift` is the inventory: **32 library products**, **31 test targets**, **7 kernel modules** (including `ERideThemeEngine`), **1 C module (`CKCP`)**, and **24 `Plugin*` modules**.
+> **Already implemented** (do not build these again):
+> - Slot 1 (`VehicleHeadPlugin`, 3): `PluginVehicleNinebot`, `PluginVehicleM365`, `PluginVehicleOpenCAN`
+> - Slot 2 (`DisplayOutputPort`, 3): `PluginDisplayNinebot`, `PluginDisplayZeeho`, `PluginDisplayOpenCast`
+> - Slot 3 (`MotorControllerDriver`, 8): `PluginControllerLingbo`, `PluginControllerFarDriver`, `PluginControllerAPT`, `PluginControllerSPD`, `PluginControllerYanxin`, `PluginControllerSuniu`, `PluginControllerAUSI`, `PluginControllerBST`
+> - Slot 4 (`SmartBMSDriver`, 9): `PluginBatteryJKBMS`, `PluginBatteryANTBMS`, `PluginBatteryDalyBMS`, `PluginBatteryJBDBMS`, `PluginBatteryTianPowerBMS`, `PluginBatteryYanyangBMS`, `PluginBatteryLanbaoBMS`, `PluginBatteryLuxingBMS`, `PluginBatteryXiaohaBLE`
+> - Theme Market Dialect (`ThemeMarketDialectPlugin`, 1): `PluginThemeMarketNinebot`
 > **Line numbers in this file are historical.** Re-open the source before editing. Corrections in §2.2 override older sentences further down.
 > **License & Clean-Room Policy**: Strict **`GPL-3.0-or-later`** clean-room compliance. All Phase 2 modules MUST be implemented from publicly documented wire specifications, user-owned hardware captures, or `GPL-3.0`-compatible open-source firmware specs. It is **strictly forbidden** to inspect, copy, or derive code from `ref/` (including `ref/NinebotDash`), `reverse/`, proprietary vendor apps, or `AGPL-3.0` upstream applications (e.g., `OpenCfMoto` / `CarAALink` source code — wire-protocol specs only).
 
@@ -9,9 +14,9 @@
 
 ## 1. Executive Summary & Scope Boundary
 
-Phase 1 established the vendor-neutral microkernel (`ERideDomain`, `ERideRadio`, `ERideCore`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`). Later commits landed the plugins named in the status block above. Slot 4 is no longer an empty shell: `GenericBatteryClient` hosts `PluginBatteryJKBMS`, `PluginBatteryANTBMS`, and `PluginBatteryDalyBMS`.
+Phase 1 established the vendor-neutral microkernel (`ERideDomain`, `ERideRadio`, `ERideCore`, `ERideRendering`, `ERideNavigation`, `ERidePreviewServer`). Later Phase 2 commits added `ERideThemeEngine` (FluxVM v3 flat bytecode sandbox & hot-loaded theme store), 11 built-in reactive themes, 7-day rolling diagnostic log archives, zero-JSON option-based plugin settings sheets, lossless rendering caches, Ninebot P2 streaming flow control, and **24 `Plugin*` modules** across all 4 hardware slots plus theme dialects (including 8 motor controllers and 9 Smart BMS / metering drivers).
 
-The option sections below remain useful for candidates that are **not** in `Package.swift` (`PluginVehicleSIGLEV`, `PluginDisplayRTSP`, `PluginControllerVESC`, `PluginControllerSIGPower`, `PluginBatteryJBDBMS`) and for collision / clean-room notes on the plugins that already landed. A landed option is marked in its heading.
+The option sections below remain useful for candidates that are **not yet** in `Package.swift` (`PluginVehicleSIGLEV`, `PluginDisplayRTSP`, `PluginControllerVESC`, `PluginControllerSIGPower`) and for collision / clean-room notes on the plugins that already landed. Every landed option is marked in its heading.
 
 ---
 
@@ -36,14 +41,13 @@ Re-checked against the current tree. These override older "not wired yet" senten
    - **Impact**: Permitted on `.vehicleHead` (Option 1B), but **blocked on `.controller`** (affects stock VESC NUS in Option 3B unless bridged or explicitly extended via a future `ERideRadio` opt-in seam).
 
 2. **Display pipeline (`App/Composition/AppContainer.swift`)**
-   - `bindDisplayCallbacks` assigns `onStatsChanged`, `onScreenProfileChanged`, `onDemandChanged`, `onPullFrameRequested`, and `onLog`. Pull callbacks are wired. `PluginDisplayZeeho` and `PluginDisplayOpenCast` already exist.
-   - Display startup still special-cases `NinebotDisplayPlugin.pluginID`. A new display plugin is not automatic; extending that path is a separate maintainer-approved host change.
+   - `bindDisplayCallbacks` assigns `onStatsChanged`, `onScreenProfileChanged`, `onDemandChanged`, `onPullFrameRequested`, and `onLog`. Pull callbacks and `handleAppLifecycleTransition(inBackground:)` are wired. `PluginDisplayNinebot`, `PluginDisplayZeeho`, and `PluginDisplayOpenCast` all start generically via `PluginRegistry.resolveDisplaySettings(for:display:)`.
 
-3. **Slot 4 picker and battery factory**
-   - `VehicleBuilderSheetView` already binds a BMS picker to `batteryPluginID`.
-   - `PluginRegistry.makeBatteryDriver(for:)` constructs `PluginBatteryJKBMS`, `PluginBatteryANTBMS`, and `PluginBatteryDalyBMS`. It returns `nil` only for an unknown id.
-   - `GarageView.routeForPlugin` opens dedicated sheets only for Ninebot vehicle, Ninebot display, and Lingbo controller. Every other plugin id uses `genericPlugin`.
-   - `GenericBatteryClient.sendCommand` still writes `writeCharacteristicUUIDs.first`. That limitation still matters for multi-characteristic BMS hardware.
+3. **Slot 3 & Slot 4 pickers, multi-channel GATT, and zero-JSON option sheets**
+   - `VehicleBuilderSheetView` edits all 4 hardware slots.
+   - `PluginRegistry.makeControllerDriver(for:)` constructs all 8 controller drivers (`Lingbo`, `FarDriver`, `APT`, `SPD`, `Yanxin`, `Suniu`, `AUSI`, `BST`), and `makeBatteryDriver(for:)` constructs all 9 BMS/meter drivers (`JK`, `ANT`, `Daly`, `JBD`, `TianPower`, `Yanyang`, `Lanbao`, `Luxing`, `Xiaoha BLE`).
+   - `GarageView.routeForPlugin` routes all controllers to `ControllerSlotSheetView`, all BMS plugins to `BMSSettingsSheetView`, and provides dedicated option-based sheets for Ninebot Vehicle/Display, M365, OpenCAN, Zeeho Display, and OpenCast Display (keeping `GenericPluginConfigSheetView` only as a fallback for future unrecognized IDs).
+   - `GenericControllerClient` and `GenericBatteryClient` both support multi-channel GATT (`BLELinkProfile.additionalChannels` + `tryNextChannel()`), and `AppContainer.onAutoParamsDiscovered` applies `AutoSyncedVehicleParams` conservatively via `profile.calibration.applyingAutoParams(...)` without overwriting manual calibration.
 
 4. **`Tools/arch_guard.py` `NO_UI_MODULES`**
    - The list is explicit and already names every current `Plugin*` target, not only the original three.
@@ -270,7 +274,7 @@ All Slot 3 candidates conform to `MotorControllerDriver` (`ERideDomain/Ports.swi
 - **Clean-Room `GPL-3.0-or-later` Feasibility**: **High** — `syssi/esphome-daly-bms` (`GPL-3.0`) public spec.
 - **Status**: implemented. See §2.2. `sendCommand` still writes `writeCharacteristicUUIDs.first`.
 
-### Option 4D: JBD / Xiaoxiang / Overkill Solar Smart BMS (`PluginBatteryJBDBMS`)
+### Option 4D: JBD / Xiaoxiang / Overkill Solar Smart BMS (`PluginBatteryJBDBMS`) — Landed
 
 - **Proposed `pluginID`**: `"battery.jbd_bms"`
 - **Target Hardware & Public Specification**:
@@ -282,7 +286,7 @@ All Slot 3 candidates conform to `MotorControllerDriver` (`ERideDomain/Ports.swi
 - **Collision Risks & Mitigations**:
   - `FF00` is occasionally used by non-BMS UART modules (e.g., some controllers); mitigate with `JBD` / `xiaoxiang` / `LLT` / `SMART-BMS` name whitelist + `boundPeripheralID`.
 - **Clean-Room `GPL-3.0-or-later` Feasibility**: **High** — public JBD / Overkill Solar protocol documentation.
-- **Prerequisites**: not implemented. Add a new `makeBatteryDriver` case and the mechanical registration lists. Do not rebuild the Slot 4 picker. `sendCommand` still writes `writeCharacteristicUUIDs.first`.
+- **Status**: implemented and registered alongside `PluginBatteryTianPowerBMS`, `PluginBatteryYanyangBMS`, `PluginBatteryLanbaoBMS`, `PluginBatteryLuxingBMS`, and `PluginBatteryXiaohaBLE`. See §2.2 for current multi-channel GATT and `BMSSettingsSheetView` support.
 
 ---
 
