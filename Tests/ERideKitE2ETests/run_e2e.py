@@ -2762,7 +2762,8 @@ def check_a9_phase2_host_shell(repo_root: pathlib.Path) -> CheckResult:
 
     if battery_sheet_path.is_file():
         bs_txt = strip_swift_comments(battery_sheet_path.read_text(encoding="utf-8", errors="replace"), strip_strings=False)
-        if "BLEScannerSheetView(" not in bs_txt or ".batteryBMS" not in bs_txt or "GenericPluginConfigSheetView(" not in bs_txt:
+        has_bms_config_link = "GenericPluginConfigSheetView(" in bs_txt or "BMSSettingsSheetView(" in bs_txt
+        if "BLEScannerSheetView(" not in bs_txt or ".batteryBMS" not in bs_txt or not has_bms_config_link:
             violations.append("BatterySlotSheetView.swift missing Smart BMS scanner/config navigation links")
 
     if generic_sheet_path.is_file():
