@@ -135,7 +135,7 @@ struct SettingsSheetView: View {
                     Text("• 蓝牙仅以只读或白名单开屏模式通信，不修改控制器动力或限速参数。\n• 配对凭证与导航 Key 仅保存在本机 Keychain，日志自动脱敏绝不上传。\n• 骑行中请专注路况，切勿低头操作手机。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    LabeledContent("版本", value: "ERideDash 1.0.0 (GPL-3.0-or-later)")
+                    LabeledContent("版本", value: "ERideDash 1.1.0 (GPL-3.0-or-later)")
                 }
             }
             .navigationTitle("设置")

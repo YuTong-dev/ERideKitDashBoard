@@ -598,7 +598,7 @@ final class AppContainer: ObservableObject {
             retentionDays: LogArchiveStore.defaultRetentionDays,
             preloadRecentCount: 300
         )
-        let shortVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let shortVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
         let buildVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         logger.log(
             "========== App 启动 (ERideDash \(shortVer) build \(buildVer), 已载入上次留档 \(preloadedCount) 条) ==========",
