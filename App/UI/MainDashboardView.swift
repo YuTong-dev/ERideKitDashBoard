@@ -17,6 +17,7 @@ struct MainDashboardView: View {
 
     @State private var showFullscreen = false
     @State private var showThemeGallery = false
+    @State private var showThemeMarket = false
     @State private var showCalibration = false
     @State private var showResetTripConfirm = false
 
@@ -131,6 +132,9 @@ struct MainDashboardView: View {
             .sheet(isPresented: $showThemeGallery) {
                 ThemeGallerySheet(sessionVM: sessionVM)
             }
+            .sheet(isPresented: $showThemeMarket) {
+                ThemeMarketSheet(sessionVM: sessionVM)
+            }
             .sheet(isPresented: $showCalibration) {
                 CalibrationSheetView(
                     calibrationVM: calibrationVM,
@@ -171,7 +175,7 @@ struct MainDashboardView: View {
                 Circle()
                     .fill(Color.accentColor.opacity(0.14))
                     .frame(width: 74, height: 74)
-                Image(systemName: "gauge.with.dots.needle.67percent")
+                Image(systemName: "gauge.medium")
                     .font(.system(size: 34, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
             }
@@ -198,19 +202,32 @@ struct MainDashboardView: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                AppHaptics.selection()
-                sessionVM.setDemoMode(!sessionVM.demoModeEnabled)
-            } label: {
-                Label(
-                    sessionVM.demoModeEnabled ? "关闭演示模式预览" : "先用演示模式预览主题",
-                    systemImage: sessionVM.demoModeEnabled ? "eye.slash" : "play.circle"
-                )
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.accentColor)
-                .padding(.vertical, 6)
+            HStack(spacing: 16) {
+                Button {
+                    AppHaptics.selection()
+                    sessionVM.setDemoMode(!sessionVM.demoModeEnabled)
+                } label: {
+                    Label(
+                        sessionVM.demoModeEnabled ? "关闭演示模式" : "演示模式预览",
+                        systemImage: sessionVM.demoModeEnabled ? "eye.slash" : "play.circle"
+                    )
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    AppHaptics.selection()
+                    showThemeMarket = true
+                } label: {
+                    Label("社区主题市场", systemImage: "bag")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(22)
         .frame(maxWidth: .infinity)
@@ -421,11 +438,21 @@ struct MainDashboardView: View {
 
     private var themeCarouselStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 12) {
                 Text("仪表主题")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button {
+                    AppHaptics.selection()
+                    showThemeMarket = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bag")
+                        Text("主题市场")
+                    }
+                    .font(.caption.weight(.semibold))
+                }
                 Button("全部 \(sessionVM.availableThemes.count) 套") {
                     AppHaptics.selection()
                     showThemeGallery = true
@@ -571,7 +598,7 @@ struct MainDashboardView: View {
                 let wakeActive = sessionVM.displayWakeState.isActive
                 secondaryActionButton(
                     title: wakeActive ? "退出仪表开屏" : "唤醒仪表开屏",
-                    icon: wakeActive ? "tv.fill" : "tv.badge.wifi",
+                    icon: wakeActive ? "tv.fill" : "tv",
                     active: wakeActive,
                     tint: .green
                 ) {
@@ -936,7 +963,7 @@ private struct LiveVehicleTelemetryCard: View {
 
             if let tpms = snap.tirePressure, tpms.hasSamples {
                 HStack(spacing: 6) {
-                    Image(systemName: tpms.hasAnyAlert ? "exclamationmark.triangle.fill" : "gauge.with.dots.needle.33percent")
+                    Image(systemName: tpms.hasAnyAlert ? "exclamationmark.triangle.fill" : "gauge.low")
                         .font(.caption)
                         .foregroundStyle(tpms.hasAnyAlert ? .red : Color.accentColor)
                     Text("胎压：\(tpms.detailedSummary)")

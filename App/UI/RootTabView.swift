@@ -66,7 +66,7 @@ struct RootTabView: View {
                 }
             )
             .tabItem {
-                Label("仪表", systemImage: "gauge.with.dots.needle.67percent")
+                Label("仪表", systemImage: "gauge.medium")
             }
             .tag(Tab.dashboard)
 

@@ -334,7 +334,7 @@ struct GarageView: View {
                 statusColor: profile.vehiclePluginID == nil
                     ? .secondary
                     : (garageVM.vehicleHeadAuthenticated ? .green : bleSlotStatusColor(garageVM.vehicleHeadState)),
-                icon: "key.radiowaves.forward.fill",
+                icon: "key.fill",
                 primaryActionTitle: profile.vehiclePluginID == nil
                     ? "在编辑中装配"
                     : (profile.vehiclePluginID == NinebotTelemetrySession.pluginID ? "配对与设置" : "参数与设置"),

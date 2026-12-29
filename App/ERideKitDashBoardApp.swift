@@ -27,7 +27,7 @@ struct ERideKitDashShortcuts: AppShortcutsProvider {
                 "启动 \(.applicationName) 仪表"
             ],
             shortTitle: "打开 ERideDash",
-            systemImageName: "gauge.with.dots.needle.67percent"
+            systemImageName: "gauge.medium"
         )
     }
 }

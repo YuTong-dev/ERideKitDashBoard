@@ -133,7 +133,7 @@ struct VehicleBuilderSheetView: View {
         slotPickerCard(
             index: 1,
             title: "槽位 1 · 车机 / 车身通信",
-            icon: "key.radiowaves.forward.fill",
+            icon: "key.fill",
             tint: .cyan,
             descriptors: PluginRegistry.descriptors(for: .vehicleHead),
             selection: Binding(

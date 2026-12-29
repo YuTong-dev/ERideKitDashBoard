@@ -117,8 +117,13 @@ struct ThemeGallerySheet: View {
                         AppHaptics.selection()
                         showThemeMarket = true
                     } label: {
-                        Label("主题市场", systemImage: "storefront")
+                        HStack(spacing: 4) {
+                            Image(systemName: "bag")
+                            Text("市场")
+                        }
+                        .font(.subheadline.weight(.semibold))
                     }
+                    .accessibilityLabel("社区主题市场")
                     Button("应用") {
                         AppHaptics.notify(.success)
                         sessionVM.selectTheme(previewThemeID)
